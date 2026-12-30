@@ -4116,6 +4116,24 @@
         
       
       
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Notes, People and Series
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
       <a href="./" class="md-nav__link md-nav__link--active">
         
   
@@ -4132,6 +4150,36 @@
   
 
       </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#tracked-work" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tracked work
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
       
     </li>
   
@@ -7149,6 +7197,25 @@
     
   
   
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#tracked-work" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tracked work
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
 </nav>
                   </div>
                 </div>
@@ -7195,6 +7262,11 @@
 <td>How to work with each person: what they care about, how they like information, how they decide</td>
 </tr>
 <tr>
+<td><strong>Tracked work</strong></td>
+<td><code>meeting-tracked</code></td>
+<td>With the <a href="../../tracker/">tracker service</a>: what was said, proposed as epics and items where work is tracked</td>
+</tr>
+<tr>
 <td><strong>Series</strong></td>
 <td><code>meeting-themes</code></td>
 <td>For meetings on one link: what keeps coming up, and what was settled, shifted or still open</td>
@@ -7205,7 +7277,47 @@
 <li><strong>Write them again</strong> on the page rewrites any of them, after switching models, say. A failed rewrite keeps the old ones.</li>
 <li>Threads gather per person across meetings: what they said they would do, and whether they did.</li>
 <li>Guides are only about how someone works, never health, family, politics or religion.</li>
-<li>The writers are agent rows under "meetings" in Overseer's Agents: edit their prompt and model there. Each call is metered in AI spend (<code>meetings:notes</code>, <code>meetings:guide</code>, <code>meetings:themes</code>).</li>
+<li>The writers are agent rows under "meetings" in Overseer's Agents: edit their prompt and model there. Each call is metered in AI spend (<code>meetings:notes</code>, <code>meetings:guide</code>, <code>meetings:themes</code>, <code>meetings:tracked</code>).</li>
+</ul>
+<h2 id="tracked-work">Tracked work</h2>
+<p>With the <a href="../../tracker/">tracker service</a> and at least one source, each meeting is sorted into the place your work is already tracked. An epic is a topic: a milestone, on GitHub. An item is one thing under it: an issue. One meeting can feed several epics, and an epic can gather lines from any series.</p>
+<table>
+<thead>
+<tr>
+<th>What was said</th>
+<th>What is proposed</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A topic with no epic yet, open or closed</td>
+<td>A new epic</td>
+</tr>
+<tr>
+<td>Something new under a topic</td>
+<td>A new item, under its epic or the one proposed with it</td>
+</tr>
+<tr>
+<td>More about an item that is there</td>
+<td>A comment on it</td>
+</tr>
+<tr>
+<td>An item is finished</td>
+<td>The item closed</td>
+</tr>
+<tr>
+<td>An item a meeting opened has not come up in the last three meetings of its series</td>
+<td>A comment asking if it is still wanted, once</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Nothing is sent until it is approved.</strong> Each is a card on the approval queue, in the meeting's <strong>Tracked</strong> tab in Overseer and on the tracker's Overview.</li>
+<li><strong>Every card cites its lines</strong>, each opening the meeting there. The lines stay in the app: only the card's own words are sent.</li>
+<li><strong>Nothing twice.</strong> What is there, waiting or turned down is not proposed again.</li>
+<li><strong>Sort it again</strong> replaces the meeting's undecided cards and keeps the decided ones, and an epic another meeting's item waits on.</li>
+<li><strong>Deleting a meeting</strong> withdraws the same cards and takes its lines off every card that quoted them.</li>
+<li>With auth, only an admin's meetings are sorted, since changing tracked work is an admin's, and their cards are theirs to decide.</li>
 </ul>
 
 

@@ -7490,6 +7490,14 @@
 <td>Write the notes again, in the background; <code>409</code> while the bot is in, when nothing was said, or while a writer is at it</td>
 </tr>
 <tr>
+<td><code>GET /api/v1/meetings/admin/{id}/tracked</code></td>
+<td>With the tracker service: the cards it proposed there, each with its lines, and why the last pass failed if it did</td>
+</tr>
+<tr>
+<td><code>POST /api/v1/meetings/admin/{id}/tracked</code></td>
+<td>Sort it again, in the background, in place of its undecided cards; <code>409</code> without a model or a source, when nothing was said, or while it is being sorted</td>
+</tr>
+<tr>
 <td><code>DELETE /api/v1/meetings/admin/{id}</code></td>
 <td>Delete the meeting with its transcript, notes and speakers; <code>409</code> while the bot is in it</td>
 </tr>

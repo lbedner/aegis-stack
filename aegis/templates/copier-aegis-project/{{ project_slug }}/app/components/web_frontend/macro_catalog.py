@@ -261,6 +261,20 @@ EXAMPLES: dict[str, dict[str, str]] = {
               {"label": "Profiles", "url": "#macro-section_tabs", "active": True},
               {"label": "Models", "url": "#macro-section_tabs"},
             ], "Example tabs") }}""",
+        "tab_button": """
+            {% set card = "rounded border border-aegis-border p-3 text-left text-sm aria-selected:border-aegis-teal aria-selected:bg-aegis-teal/5" %}
+            <div data-tabs="example-cards" class="space-y-3">
+              <div role="tablist" class="grid grid-cols-2 gap-3">
+                {% call tab_button("overview", "overview", classes=card) %}
+                  Overview
+                {% endcall %}
+                {% call tab_button("details", "overview", classes=card) %}
+                  Details
+                {% endcall %}
+              </div>
+              {% call tab_panel("overview", "overview", classes="text-sm") %}Overview panel.{% endcall %}
+              {% call tab_panel("details", "overview", classes="text-sm") %}Details panel.{% endcall %}
+            </div>""",
         "tabbed": """
             {% call tabbed("example", [("notes", "Notes"), ("transcript", "Transcript")]) %}
               {% call tab_panel("notes", "notes") %}<p class="text-sm">The notes.</p>{% endcall %}

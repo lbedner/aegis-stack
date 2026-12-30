@@ -263,7 +263,7 @@ def test_what_ships(folder: str, files: str) -> None:
             "menu_heading menu_item modal_scrim page_header pick_item pick_menu "
             "popover_panel progress progress_said ranked_rows resource_bar "
             "section_tabs segment_bar sidebar_icon sparkline stat_row stat_tile stats_strip "
-            "status_dot tab_bar tab_item tab_panel tabbed theme_toggle timeline",
+            "status_dot tab_bar tab_button tab_item tab_panel tabbed theme_toggle timeline",
         ),
         (
             "table.html",
@@ -615,3 +615,110 @@ def test_the_chat_surface_ships_with_ai_not_with_the_overseer() -> None:
     surface = {f"{WEB}/{name}" for name in names.split()}
     assert surface.isdisjoint(SERVICES["auth"].files.extras["include_htmx"])
     assert surface <= set(SERVICES["ai"].files.extras["include_htmx"])
+
+
+def test_tab_button_and_tab_panel_keep_tabbed_compatible_and_allow_custom_layouts() -> (
+    None
+):
+    """``tabbed`` keeps its exact markup via ``tab_button``, while pages can
+    lay tabs out as cards with ``tab_button`` and ``tab_panel(classes=...)``."""
+    from jinja2 import Environment, FileSystemLoader
+
+    env = Environment(loader=FileSystemLoader(str(TREE / "templates")))
+    for flt in (
+        "health_tone",
+        "highlight",
+        "code",
+        "markdown",
+        "figure",
+        "pct",
+        "button_attrs",
+        "money",
+        "exactly",
+        "dollars",
+        "cents_to_input",
+        "short_date",
+        "docstring",
+        "message",
+        "answer_tone",
+        "counted",
+        "color_tone",
+    ):
+        env.filters[flt] = lambda v, *_a, **_k: v
+
+    # Backwards-compatible default rendering through tabbed() and tab_panel().
+    default_html = env.from_string(
+        '{% from "components/macros/layout.html" import tabbed, tab_panel %}'
+        '{% call tabbed("example", [("notes", "Notes"), ("transcript", "Transcript")]) %}'
+        '{% call tab_panel("notes", "notes") %}<p>The notes.</p>{% endcall %}'
+        '{% call tab_panel("transcript", "notes") %}<p>The transcript.</p>{% endcall %}'
+        "{% endcall %}"
+    ).render()
+    assert (
+        '<button type="button" role="tab" data-tab="notes" aria-selected="true" '
+        'class="tab">Notes</button>' in default_html
+    )
+    assert (
+        '<button type="button" role="tab" data-tab="transcript" aria-selected="false" '
+        'class="tab">Transcript</button>' in default_html
+    )
+    assert (
+        '<div role="tabpanel" data-tab-panel="notes" class="space-y-6">'
+        "<p>The notes.</p></div>" in default_html
+    )
+    assert (
+        '<div role="tabpanel" data-tab-panel="transcript" class="space-y-6" hidden>'
+        "<p>The transcript.</p></div>" in default_html
+    )
+
+    # Card-style tabs built from tab_button and tab_panel alone.
+    card_html = env.from_string(
+        '{% from "components/macros/layout.html" import tab_button, tab_panel %}'
+        '<div data-tabs="cards">'
+        '  <div role="tablist" class="grid grid-cols-2 gap-3">'
+        '    {% call tab_button("a", "b", classes="card-tab") %}<strong>Alpha</strong>{% endcall %}'
+        '    {% call tab_button("b", "b", classes="card-tab") %}<strong>Beta</strong>{% endcall %}'
+        "  </div>"
+        '  {% call tab_panel("a", "b", classes="grid grid-cols-2 gap-4") %}A{% endcall %}'
+        '  {% call tab_panel("b", "b", classes="grid grid-cols-2 gap-4") %}B{% endcall %}'
+        "</div>"
+    ).render()
+    assert (
+        '<button type="button" role="tab" data-tab="a" aria-selected="false" '
+        'class="card-tab"><strong>Alpha</strong></button>' in card_html
+    )
+    assert (
+        '<button type="button" role="tab" data-tab="b" aria-selected="true" '
+        'class="card-tab"><strong>Beta</strong></button>' in card_html
+    )
+    assert (
+        '<div role="tabpanel" data-tab-panel="a" class="grid grid-cols-2 gap-4" hidden>'
+        "A</div>" in card_html
+    )
+    assert (
+        '<div role="tabpanel" data-tab-panel="b" class="grid grid-cols-2 gap-4">'
+        "B</div>" in card_html
+    )
+
+    # Macro catalog lists and renders tab_button cleanly.
+    catalog_src = _source("macro_catalog.py")
+    assert '"tab_button":' in catalog_src
+    tree = ast.parse(catalog_src)
+    examples_node = next(
+        n.value
+        for n in tree.body
+        if isinstance(n, ast.AnnAssign)
+        and isinstance(n.target, ast.Name)
+        and n.target.id == "EXAMPLES"
+    )
+    examples = ast.literal_eval(examples_node)
+    rendered_example = env.from_string(
+        '{% from "components/macros/layout.html" import tab_button, tab_panel %}'
+        + examples["layout"]["tab_button"]
+    ).render()
+    assert 'role="tab"' in rendered_example and 'data-tab="' in rendered_example
+    # Tailwind reads the templates, not the catalog: what marks the picked
+    # card has to be named in one of them to be in the stylesheet.
+    picked = set(re.findall(r"aria-selected:[\w/-]+", rendered_example))
+    assert picked
+    assert picked <= set(_source("templates/components/macros/layout.html").split())

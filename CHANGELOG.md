@@ -109,6 +109,9 @@
 - **`make missed-breaks` breaks Aegis's own code in small random ways and lists
   the breaks no test notices.** `scripts/break_code.py` does the same to a
   generated project. Same seed, same breaks, so two runs compare.
+- **A page can lay its tabs out its own way** (#1952), as cards for example.
+  `tab_button` is one tab with the look you give it, and `tab_panel` takes
+  `classes`. `tabbed` looks as it did.
 
 ### Changed
 

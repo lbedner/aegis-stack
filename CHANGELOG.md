@@ -136,6 +136,15 @@
 
 ### Fixed
 
+- **Guest sign-in's human check waits for its token and renders again after an
+  htmx swap** (#2441). `humanCheck` now loads Turnstile with
+  `?render=explicit` from a shared promise and renders each widget from its
+  data attributes, disables the form's submit buttons until the callback fires
+  (and again on expiry or error), and enables them while clearing the promise
+  if the script fails to load so the server's refusal answers instead of a dead
+  button. `turnstile.passed` logs a warning with `"no token sent"` or
+  Cloudflare's `error-codes`, and the `guest_human` message asks the visitor to
+  try again instead of judging them.
 - **File icons are easy to see in Overseer's light theme** (#1900). Icons drawn
   for a dark background, such as Jinja's and Vercel's, were pale on a light
   page. Where the icon set has a light version, it is shown.

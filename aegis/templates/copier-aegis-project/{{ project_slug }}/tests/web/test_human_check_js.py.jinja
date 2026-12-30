@@ -1,0 +1,294 @@
+{%- if include_auth and include_htmx -%}
+"""Guest sign-in's human check (static/js/auth.js, run in node).
+
+Turnstile renders explicitly from a shared script-load promise so a widget
+swapped in by htmx still mounts, keeps its form's submit buttons disabled
+until a token arrives (and again on expiry or error), and unlocks them if
+Cloudflare's script fails to load so the server answers instead of a dead
+button.
+"""
+
+from pathlib import Path
+
+from tests.web.node import EVENTS, run
+
+AUTH_JS = Path("app/components/web_frontend/static/js/auth.js")
+EXPECTED_SRC = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"
+
+HARNESS = (
+    EVENTS
+    + """
+const components = {};
+const scripts = [];
+const rendered = [];
+
+const makeButton = (type) => ({ type, disabled: false });
+const makeForm = (buttons) => ({
+  querySelectorAll: (sel) =>
+    sel.includes('submit')
+      ? buttons.filter((b) => b.type === 'submit' || b.type === undefined)
+      : buttons,
+});
+const makeWidget = (dataset, buttons, connected = true) => {
+  const form = makeForm(buttons);
+  return {
+    dataset,
+    isConnected: connected,
+    closest: (sel) => (sel === 'form' ? form : null),
+  };
+};
+
+global.window = { location: { pathname: '/login', search: SEARCH } };
+global.document = {
+  addEventListener: on,
+  head: {
+    appendChild: (s) => { scripts.push(s); return s; },
+  },
+  createElement: (tag) => {
+    const el = { tag, dataset: {}, removed: false };
+    el.remove = () => {
+      el.removed = true;
+      const idx = scripts.indexOf(el);
+      if (idx >= 0) scripts.splice(idx, 1);
+    };
+    return el;
+  },
+  querySelector: () => null,
+};
+global.Alpine = { data: (name, make) => { components[name] = make; } };
+
+const flush = () => new Promise((r) => setImmediate(r));
+const mount = (el) => {
+  const instance = components.humanCheck();
+  instance.$el = el;
+  instance.init();
+  return instance;
+};
+const loadTurnstile = () => {
+  window.turnstile = {
+    render: (el, opts) => { rendered.push({ el, opts }); },
+  };
+};
+
+require(AUTH_JS);
+fire('alpine:init', {});
+
+(async () => {
+  await (SCENARIO)();
+})();
+"""
+)
+
+
+def _run_scenario(scenario: str, search: str = "") -> object:
+    script = HARNESS.replace("SEARCH", repr(search)).replace("SCENARIO", scenario)
+    return run(script, AUTH_JS=AUTH_JS)
+
+
+def test_loads_explicit_script_once_and_renders_each_widget() -> None:
+    out = _run_scenario(
+        """async () => {
+          const b1 = [makeButton('submit'), makeButton('submit'), makeButton('button')];
+          const b2 = [makeButton('submit')];
+          const w1 = makeWidget({ sitekey: 'k1', theme: 'dark', appearance: 'interaction-only' }, b1);
+          const w2 = makeWidget({ sitekey: 'k2', theme: 'light', appearance: 'always' }, b2);
+
+          mount(w1);
+          mount(w2);
+          const beforeLoad = {
+            scriptCount: scripts.length,
+            src: scripts[0] && scripts[0].src,
+            async: scripts[0] && scripts[0].async,
+            dataset: scripts[0] && scripts[0].dataset,
+            b1: b1.map((b) => b.disabled),
+            b2: b2.map((b) => b.disabled),
+            renderedCount: rendered.length,
+          };
+
+          loadTurnstile();
+          scripts[0].onload();
+          await flush();
+
+          const afterRender = {
+            renderedCount: rendered.length,
+            opts: rendered.map((r) => ({
+              sitekey: r.opts.sitekey,
+              theme: r.opts.theme,
+              appearance: r.opts.appearance,
+            })),
+            b1: b1.map((b) => b.disabled),
+            b2: b2.map((b) => b.disabled),
+          };
+
+          rendered[0].opts.callback('tok-1');
+          const afterCallback = {
+            b1: b1.map((b) => b.disabled),
+            b2: b2.map((b) => b.disabled),
+          };
+
+          rendered[0].opts['expired-callback']();
+          const afterExpired = b1.map((b) => b.disabled);
+
+          rendered[0].opts.callback('tok-2');
+          rendered[0].opts['error-callback']();
+          const afterError = b1.map((b) => b.disabled);
+
+          // Simulate an htmx swap mounting a fresh widget after the script loaded.
+          const b3 = [makeButton('submit')];
+          const w3 = makeWidget({ sitekey: 'k3', theme: 'dark', appearance: 'interaction-only' }, b3);
+          mount(w3);
+          await flush();
+
+          console.log(JSON.stringify({
+            beforeLoad,
+            afterRender,
+            afterCallback,
+            afterExpired,
+            afterError,
+            afterSwap: {
+              scriptCount: scripts.length,
+              renderedCount: rendered.length,
+              sitekey: rendered[2] && rendered[2].opts.sitekey,
+              b3Disabled: b3[0].disabled,
+            },
+          }));
+        }"""
+    )
+    assert out == {
+        "beforeLoad": {
+            "scriptCount": 1,
+            "src": EXPECTED_SRC,
+            "async": True,
+            "dataset": {"turnstile": ""},
+            "b1": [True, True, False],
+            "b2": [True],
+            "renderedCount": 0,
+        },
+        "afterRender": {
+            "renderedCount": 2,
+            "opts": [
+                {
+                    "sitekey": "k1",
+                    "theme": "dark",
+                    "appearance": "interaction-only",
+                },
+                {
+                    "sitekey": "k2",
+                    "theme": "light",
+                    "appearance": "always",
+                },
+            ],
+            "b1": [True, True, False],
+            "b2": [True],
+        },
+        "afterCallback": {
+            "b1": [False, False, False],
+            "b2": [True],
+        },
+        "afterExpired": [True, True, False],
+        "afterError": [True, True, False],
+        "afterSwap": {
+            "scriptCount": 1,
+            "renderedCount": 3,
+            "sitekey": "k3",
+            "b3Disabled": True,
+        },
+    }
+
+
+def test_script_load_failure_enables_buttons_and_clears_promise() -> None:
+    out = _run_scenario(
+        """async () => {
+          const b1 = [makeButton('submit')];
+          const w1 = makeWidget({ sitekey: 'k1', theme: 'dark', appearance: 'interaction-only' }, b1);
+          mount(w1);
+          const first = scripts[0];
+          const disabledWhileLoading = b1[0].disabled;
+
+          first.onerror();
+          await flush();
+          const afterError = {
+            disabled: b1[0].disabled,
+            removed: first.removed,
+            scriptCount: scripts.length,
+          };
+
+          const b2 = [makeButton('submit')];
+          const w2 = makeWidget({ sitekey: 'k2', theme: 'dark', appearance: 'interaction-only' }, b2);
+          mount(w2);
+          const second = scripts[0];
+          const retriedWithNewScript = Boolean(second && second !== first);
+
+          loadTurnstile();
+          second.onload();
+          await flush();
+
+          console.log(JSON.stringify({
+            disabledWhileLoading,
+            afterError,
+            retriedWithNewScript,
+            renderedAfterRetry: rendered.map((r) => r.opts.sitekey),
+            b2Disabled: b2[0].disabled,
+          }));
+        }"""
+    )
+    assert out == {
+        "disabledWhileLoading": True,
+        "afterError": {"disabled": False, "removed": True, "scriptCount": 0},
+        "retriedWithNewScript": True,
+        "renderedAfterRetry": ["k2"],
+        "b2Disabled": True,
+    }
+
+
+def test_onload_without_turnstile_global_enables_buttons_and_clears_promise() -> None:
+    out = _run_scenario(
+        """async () => {
+          const b1 = [makeButton('submit')];
+          mount(makeWidget({ sitekey: 'k1', theme: 'dark', appearance: 'interaction-only' }, b1));
+          const first = scripts[0];
+          first.onload();
+          await flush();
+
+          const b2 = [makeButton('submit')];
+          mount(makeWidget({ sitekey: 'k2', theme: 'dark', appearance: 'interaction-only' }, b2));
+          console.log(JSON.stringify({
+            firstEnabled: !b1[0].disabled,
+            firstRemoved: first.removed,
+            retried: scripts.length === 1 && scripts[0] !== first,
+          }));
+        }"""
+    )
+    assert out == {"firstEnabled": True, "firstRemoved": True, "retried": True}
+
+
+def test_detached_widget_is_not_rendered_after_script_loads() -> None:
+    out = _run_scenario(
+        """async () => {
+          const b1 = [makeButton('submit')];
+          const w1 = makeWidget({ sitekey: 'k1', theme: 'dark', appearance: 'interaction-only' }, b1);
+          mount(w1);
+          w1.isConnected = false;
+          loadTurnstile();
+          scripts[0].onload();
+          await flush();
+          console.log(JSON.stringify({ renderedCount: rendered.length }));
+        }"""
+    )
+    assert out == {"renderedCount": 0}
+
+
+def test_guest_human_error_says_to_try_again_not_a_verdict_on_the_visitor() -> None:
+    out = _run_scenario(
+        """async () => {
+          const form = components.loginForm();
+          form.init();
+          console.log(JSON.stringify(form.error));
+        }""",
+        search="?error=guest_human",
+    )
+    assert isinstance(out, str)
+    assert "human" not in out.lower()
+    assert "try again" in out.lower()
+    assert out == "Could not start a guest session. Try again."
+{%- endif %}

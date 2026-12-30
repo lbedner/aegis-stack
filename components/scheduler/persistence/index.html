@@ -7629,11 +7629,10 @@
 </span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a><span class="w">        </span>└─<span class="w"> </span>report_gen:<span class="w"> </span>Weekly<span class="w"> </span>on<span class="w"> </span>Monday<span class="w"> </span>→<span class="w"> </span><span class="k">in</span><span class="w"> </span>3d
 </span></code></pre></div>
 <h2 id="keeping-the-jobstore-in-sync-with-code">Keeping the Jobstore in Sync With Code</h2>
-<p>Each service's <code>JOBS</code>, in <code>app/services/&lt;service&gt;/scheduled_jobs.py</code>, is the source of truth for its jobs. On each start, <code>create_scheduler()</code> re-registers them all, and with a persistent jobstore the stored rows are reconciled against code three ways:</p>
+<p>Each service's <code>JOBS</code>, in <code>app/services/&lt;service&gt;/scheduled_jobs.py</code>, is the source of truth for its jobs. On each start, <code>create_scheduler()</code> re-registers them all, and with a persistent jobstore the stored rows are reconciled against code two ways:</p>
 <ul>
 <li><strong>Changed schedule</strong> - every entry is scheduled with <code>replace_existing=True</code>, so an edited trigger overwrites the persisted row on the next restart.</li>
-<li><strong>Removed job</strong> - <code>_drop_unknown_persisted_jobs()</code> deletes persisted rows whose ID is no longer registered in code, so a job you delete stops firing instead of running forever from its stored row.</li>
-<li><strong>Un-importable job</strong> - <code>_cleanup_stale_jobs()</code> drops persisted jobs whose function can no longer be imported, which handles a Docker volume carrying jobs from a previous project configuration.</li>
+<li><strong>Removed job</strong> - <code>drop_unknown_persisted_jobs()</code> deletes persisted rows whose ID is no longer registered in code, so a job you delete stops firing instead of running forever from its stored row. Each is written to a JSON file in <code>DATABASE_BACKUP_DIR</code> first, whether or not its code can still be imported, and the sweep deletes nothing if that file cannot be written: it logs the jobs whole instead, because APScheduler itself deletes a job it cannot import as it starts.</li>
 </ul>
 <p>To change a schedule, edit the entry's trigger in its service's <code>scheduled_jobs.py</code>, commit, and redeploy:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="n">ServiceJob</span><span class="p">(</span>

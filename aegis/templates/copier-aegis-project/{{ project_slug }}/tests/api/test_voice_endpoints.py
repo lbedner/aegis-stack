@@ -294,6 +294,7 @@ class TestTranscribeSaysWhyItCouldNot:
     """The app's own refusal is the answer, itself or as the cause; any
     other failure is only said to have happened."""
 
+    @pytest.mark.usefixtures("sign_in_off")
     @pytest.mark.parametrize(
         ("failure", "detail"),
         [

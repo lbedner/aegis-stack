@@ -69,3 +69,16 @@ def test_a_project_from_before_the_shared_rule_still_gets_a_port(
         "def _find_free_port(start):\n    return start + 1\n"
     )
     assert local_overseer_url(tmp_path) == "http://localhost:8124/dashboard/"
+
+
+def test_a_link_never_fails_what_was_built(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A resolver that finds no free port says so when the stack is served;
+    the link printed after a build names the base."""
+    monkeypatch.setenv("WEBSERVER_PORT_BASE", "8123")
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts/resolve_ports.py").write_text(
+        "def webserver_port():\n    raise RuntimeError('no free port')\n"
+    )
+    assert local_overseer_url(tmp_path) == "http://localhost:8123/dashboard/"

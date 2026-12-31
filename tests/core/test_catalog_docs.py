@@ -4,6 +4,8 @@ described anew shows everywhere at once. A hand edit inside a table's
 markers, or a spec the tables do not list, fails here."""
 
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -141,3 +143,21 @@ def test_a_readme_without_the_markers_is_left_alone(tmp_path: Path) -> None:
     (project / "README.md").write_text("# mine\n")
     catalog_docs.fill_readme(project)
     assert (project / "README.md").read_text() == "# mine\n"
+
+
+def test_the_readme_is_read_as_utf8_wherever_it_is(tmp_path: Path) -> None:
+    """Not in the system's own encoding: a Japanese or Chinese Windows
+    cannot read the README's dashes and tree lines in its own."""
+    project = _project(tmp_path, {"include_blog": True})
+    fill = (
+        "import warnings; from pathlib import Path;"
+        "from aegis.core.catalog_docs import fill_readme;"
+        "warnings.simplefilter('error', EncodingWarning);"
+        f"fill_readme(Path({str(project)!r}))"
+    )
+    ran = subprocess.run(
+        [sys.executable, "-X", "warn_default_encoding", "-c", fill],
+        capture_output=True,
+        text=True,
+    )
+    assert ran.returncode == 0, ran.stderr

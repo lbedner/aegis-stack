@@ -114,7 +114,10 @@ def _connection(url: str | None, scratch_dir: Path | None) -> Iterator[Connectio
 {% endif %}
     with tempfile.TemporaryDirectory() as tmp:
         root = scratch_dir or Path(tmp)
-        engine = create_engine(f"sqlite:///{root / 'scratch.sqlite'}")
+        # NullPool here too: Windows cannot delete a file still open.
+        engine = create_engine(
+            f"sqlite:///{root / 'scratch.sqlite'}", poolclass=NullPool
+        )
 
         @event.listens_for(engine, "connect")
         def _attach(dbapi_conn: Any, _record: Any) -> None:

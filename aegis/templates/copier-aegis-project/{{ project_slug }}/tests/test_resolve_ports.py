@@ -126,6 +126,21 @@ class TestBothLoopbacks:
         assert _is_free(port) is True
 
 
+def test_no_answer_in_time_is_settled_by_taking_the_port(
+    busy: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows is slower to refuse a connection than the probe waits: read as
+    busy, that left ``make serve`` no port at all."""
+
+    def silent(*_: object) -> None:
+        raise TimeoutError
+
+    free = _free_port()
+    monkeypatch.setattr(socket.socket, "connect", silent)
+    assert _is_free(free) is True
+    assert _is_free(busy) is False
+
+
 @pytest.mark.parametrize(
     ("outcomes", "free"),
     [

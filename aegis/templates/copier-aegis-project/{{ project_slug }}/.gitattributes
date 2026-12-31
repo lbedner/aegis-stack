@@ -1,0 +1,2 @@
+# Run inside the containers, which cannot run them with Windows line endings.
+*.sh text eol=lf

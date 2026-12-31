@@ -203,6 +203,38 @@ jobs:
         test -d app/components/frontend
         test -f app/entrypoints/webserver.py
 
+  # What only Windows shows: an open or read-only file cannot be deleted, a
+  # refused connection takes two seconds, and a pipe cannot carry every
+  # character. One project made and migrated, and the tests of those. Not one
+  # of the checks ``main`` requires: red here is to be read, and blocks nothing.
+  windows:
+    needs: repo
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - *get-repo
+    - *unpack-repo
+
+    - *install-uv
+    - *set-up-python
+    - *install-dependencies
+
+    - name: The init command
+      run: uv run pytest -v tests/cli/test_init_command.py
+
+    - name: Create a project
+      run: uv run aegis init on-windows --dev --no-interactive --yes --components "database,htmx,redis,scheduler,worker"
+
+    - name: Its migrations are applied, its ports are found
+      run: |
+        unset UV_PYTHON  # the tool's; the project has its own
+        cd on-windows
+        uv run alembic -c alembic/alembic.ini current | grep "(head)"
+        uv run pytest -v tests/test_migrate_fix.py tests/test_resolve_ports.py
+
   # The two security jobs were a workflow of their own, and two more clones
   # on every push. Their names are required checks: keep them.
   codeql:

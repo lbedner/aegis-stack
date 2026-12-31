@@ -29,9 +29,12 @@ def _webserver_port(project_path: Path) -> int:
     if not resolver.exists():
         return base
     found = runpy.run_path(str(resolver))
-    if "webserver_port" in found:
-        return found["webserver_port"]()
-    return found["_find_free_port"](base)
+    try:
+        if "webserver_port" in found:
+            return found["webserver_port"]()
+        return found["_find_free_port"](base)
+    except RuntimeError:  # none free: ``make serve`` says so, a link does not
+        return base
 
 
 def local_url(project_path: Path, path: str) -> str:

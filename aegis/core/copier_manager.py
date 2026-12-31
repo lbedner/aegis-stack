@@ -437,9 +437,7 @@ def load_answers_for_init(source: Path) -> tuple[Path, dict[str, Any], list[str]
     Raises ``FileNotFoundError`` when missing, ``OSError`` when unreadable,
     ``yaml.YAMLError`` when malformed YAML, or ``ValueError`` when not a mapping.
     """
-    answers_file = (
-        source / AnswerKeys.ANSWERS_FILENAME if source.is_dir() else source
-    )
+    answers_file = source / AnswerKeys.ANSWERS_FILENAME if source.is_dir() else source
     if not answers_file.exists() or not answers_file.is_file():
         raise FileNotFoundError(str(answers_file))
 

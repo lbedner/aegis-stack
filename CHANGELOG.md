@@ -139,6 +139,9 @@
 
 ### Fixed
 
+- **The Meetings page no longer puts its list below a whole month.** Under the
+  send form, the calendar and the meetings the bot was sent to are now a tab
+  each: Calendar, shown first, and Activity (#2674).
 - **`aegis add` refuses an option a component does not take.** `redis[foo]` and
   `database[bogus]` added the component as if the brackets were not there. They
   are now refused with the reason `aegis init` gives.

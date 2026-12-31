@@ -144,6 +144,9 @@
   failure and timeout lines, so a silent `httpx.ReadTimeout("")` always
   names the exception type.
 - Overseer shows Valkey's name and version on the Clients tile and Version row (#2621).
+- **A call on separate hearing, thinking and speaking models answers at the
+  agent's temperature.** Only the reply cap was sent, so the same agent answered
+  at its own temperature typed and at the model's default on a call (#2620).
 - **A cleared number on Overseer's agent or memory form saves its default.**
   Clearing Priority or Token estimate on a context module, or Temperature or
   Max tokens on an agent, saved a 500 or was refused; a blank now saves the

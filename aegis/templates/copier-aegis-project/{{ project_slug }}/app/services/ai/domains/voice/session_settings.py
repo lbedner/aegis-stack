@@ -20,15 +20,22 @@ def session_settings(
     instructions: str | None = None,
     chained: bool = False,
     steering: list[str] | None = None,
+    temperature: float | None = None,
 ) -> dict[str, Any]:
-    """The session's settings for its provider (a chain's: its reply cap). Each
+    """The session's settings for its provider (a chain's: its reply cap and
+    the agent's ``temperature``, which a hosted model is not sent). Each
     speaks hers where its vendor is her engine (``voice``: settings sounding as
     the active voice), else its own; at the voice's speed where the engine's row
     says it steers one (``steering``), and OpenAI's transcribing the caller
     only when asked (Gemini does by default)."""
     if chained:  # it hears and speaks in the voice's own models
-        return {"max_tokens": max_output_tokens} if max_output_tokens else {}
-    settings: dict[str, Any] = {}
+        settings: dict[str, Any] = {}
+        if max_output_tokens:
+            settings["max_tokens"] = max_output_tokens
+        if temperature is not None:  # 0.0 is a temperature
+            settings["temperature"] = temperature
+        return settings
+    settings = {}
     speaks = call_voice(model, voice.TTS_PROVIDER, voice.TTS_VOICE)
     if model.startswith("openai:"):
         if speaks:

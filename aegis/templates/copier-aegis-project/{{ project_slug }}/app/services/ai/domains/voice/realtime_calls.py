@@ -166,7 +166,7 @@ async def realtime_for(
     # A call answers as its agent without taking the thread: typed turns
     # after it would answer as the voice model.
     config = await held_agent(conversation, agent_slug, hand_over=False)
-    slug = config.slug
+    slug, temperature = config.slug, config.temperature
     # GPT-Live's voice takes the call manners as its own (``session_settings``),
     # at the call length; its backend, which writes what the voice says,
     # takes the call's section. Told nothing, it answered as typed, and the
@@ -213,7 +213,7 @@ async def realtime_for(
         # month" was read as this one (2026-12-23).
         instructions="\n\n".join(filter(None, (history, today_line()))),
         model_settings=session_settings(
-            model, voice, max_output_tokens, spoken, chained, steering
+            model, voice, max_output_tokens, spoken, chained, steering, temperature
         ),
         toolsets=[CALL_TOOLS] if hang_up else [],
         # GPT-Live's voice: its thread as past turns (``_seeded``). Every

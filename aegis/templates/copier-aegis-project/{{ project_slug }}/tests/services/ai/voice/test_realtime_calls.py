@@ -381,6 +381,21 @@ class TestACallKnowsWhoSheIs:
         assert chained["model"].model_name == "gpt-5.5"
 
     @pytest.mark.asyncio
+    async def test_a_chained_call_answers_at_the_agents_temperature(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The one a typed turn sends: without it the same agent answered at
+        its model's default on a call."""
+        from app.services.ai.domains.chat import agent_loader
+
+        saved = agent_loader.default_agent_config().temperature
+        _, chained = await _built(monkeypatch, model="ollama:qwen3.8:27b", chained=True)
+        _, hosted = await _built(monkeypatch)
+
+        assert chained["model_settings"]["temperature"] == saved
+        assert "temperature" not in hosted["model_settings"]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("model", ["openai:gpt-live-1", "google:gemini-3.8-live"])
     async def test_the_model_that_speaks_is_told_how_to_say_the_list(
         self, monkeypatch: pytest.MonkeyPatch, model: str
@@ -1108,6 +1123,36 @@ class TestTheSettings:
             1200,
             instructions="Keep it short.",
         ) == {"openai_voice": "cedar", "openai_live_instructions": "Keep it short."}
+
+    @pytest.mark.parametrize(
+        ("temperature", "sent"),
+        [(0.4, {"temperature": 0.4}), (0.0, {"temperature": 0.0}), (None, {})],
+    )
+    def test_a_chained_call_carries_the_agents_temperature(
+        self, temperature: float | None, sent: dict[str, float]
+    ) -> None:
+        """Beside its reply cap, whichever of the two is set; 0.0 is one."""
+        for cap, capped in ((1200, {"max_tokens": 1200}), (None, {})):
+            assert (
+                session_settings(
+                    "ollama:qwen3.8:27b",
+                    _voice(),
+                    cap,
+                    chained=True,
+                    temperature=temperature,
+                )
+                == capped | sent
+            )
+
+    @pytest.mark.parametrize(
+        "model",
+        ["openai:gpt-realtime-2.1", "openai:gpt-live-1", "google:gemini-3.8-live"],
+    )
+    def test_a_hosted_realtime_call_is_sent_no_temperature(self, model: str) -> None:
+        """Their settings are as they were: only a chain takes one."""
+        assert session_settings(
+            model, _voice(), 1200, temperature=0.4
+        ) == session_settings(model, _voice(), 1200)
 
 
 # Saves a turn, then reads the conversation back to check it: two reads

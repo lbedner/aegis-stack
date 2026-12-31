@@ -252,6 +252,71 @@ class TestJobs:
             == "/overseer/components/scheduler/history?job=database_backup"
         )
 
+    async def test_a_paused_job_shows_as_paused_and_can_be_run(
+        self, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from datetime import datetime
+
+        from app.services.scheduler.task_monitor import TaskHealthMonitor
+
+        monitor = TaskHealthMonitor()
+        if not hasattr(monitor, "task_manager"):
+            pytest.skip("stored jobs exist only with a persistent scheduler")
+
+        from app.services.scheduler.models import ScheduledTask
+
+        async def listed() -> list[ScheduledTask]:
+            return [
+                ScheduledTask(
+                    job_id="database_backup",
+                    name="Daily Database Backup",
+                    function="app.services.system.backup:backup_database_job",
+                    schedule="Cron: hour=2, minute=0, second=0",
+                    trigger_type="cron",
+                    next_run_time=datetime.fromisoformat(SOON),
+                    status="active",
+                ),
+                ScheduledTask(
+                    job_id="nightly",
+                    name="Nightly",
+                    function="app.jobs:nightly",
+                    schedule="Every 5m",
+                    trigger_type="interval",
+                    next_run_time=None,
+                    status="paused",
+                ),
+            ]
+
+        monkeypatch.setattr(monitor.task_manager, "list_tasks", listed)
+        metadata = (await monitor._get_persistent_metadata()).model_dump()
+        scheduler = ComponentStatus(
+            name="scheduler",
+            message="Scheduler running with 2 tasks",
+            metadata=metadata,
+        )
+        sign_in(app, monkeypatch, status_with(scheduler))
+
+        async def executions(**kwargs: Any) -> tuple[list[dict[str, Any]], int]:
+            return EXECUTIONS, 60
+
+        async def no_stats(**_: Any) -> dict[str, Any]:
+            return {}
+
+        monkeypatch.setattr(overseer_scheduler, "load_executions", executions)
+        monkeypatch.setattr(overseer_scheduler, "load_job_stats", no_stats)
+        on_session(app, REQUEST_SESSION)
+        with TestClient(app) as client:
+            rows = _rows(_get(client, "jobs"))
+            cells = [[text(td) for td in row.cssselect("td")[1:]] for row in rows]
+            assert cells[-1][0] == "Nightly"
+            assert cells[-1][3] == "Paused"
+            assert cells[-1][1] == "-"
+            detail = select(_get(client, "jobs"), "tr[data-detail]")[-1]
+            run = one(detail, "button[hx-get]")
+            assert (
+                run.get("hx-get") == "/partials/overseer/scheduler/confirm/run/nightly"
+            )
+
 
 class TestJobDetail:
     """Each job's run stats and a way to its history, beyond the Flet modal."""

@@ -159,6 +159,9 @@ class UpcomingTask(BaseModel):
     schedule: str = Field(..., description="Human-readable schedule description")
     function: str = Field("", description="Function reference (module.function)")
     description: str | None = Field(None, description="Function docstring")
+    status: Literal["active", "paused"] = Field(
+        "active", description="Current task status"
+    )
 
 
 class SchedulerHealthMetadata(BaseModel):

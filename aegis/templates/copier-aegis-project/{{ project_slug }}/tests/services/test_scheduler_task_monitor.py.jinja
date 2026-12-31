@@ -1,0 +1,54 @@
+{%- if scheduler_backend != "memory" %}
+"""Scheduler health metadata lists every stored job, paused ones included."""
+
+from datetime import UTC, datetime
+
+import pytest
+
+from app.services.scheduler.models import ScheduledTask
+from app.services.scheduler.task_monitor import TaskHealthMonitor
+
+SOON = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+
+
+def _task(
+    job_id: str,
+    *,
+    status: str,
+    next_run: datetime | None,
+    name: str,
+) -> ScheduledTask:
+    return ScheduledTask(
+        job_id=job_id,
+        name=name,
+        function="app.jobs:run",
+        schedule="Every 5m",
+        trigger_type="interval",
+        next_run_time=next_run,
+        status=status,  # type: ignore[arg-type]
+    )
+
+
+async def test_a_paused_job_with_no_next_run_stays_in_the_job_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monitor = TaskHealthMonitor()
+    stored = [
+        _task("backup", status="active", next_run=SOON, name="Daily backup"),
+        _task("nightly", status="paused", next_run=None, name="Nightly"),
+    ]
+
+    async def listed() -> list[ScheduledTask]:
+        return stored
+
+    monkeypatch.setattr(monitor.task_manager, "list_tasks", listed)
+    metadata = await monitor._get_persistent_metadata()
+
+    assert metadata.total_tasks == 2
+    assert metadata.active_tasks == 1
+    assert metadata.paused_tasks == 1
+    assert [task.job_id for task in metadata.upcoming_tasks] == ["backup", "nightly"]
+    paused = metadata.upcoming_tasks[1]
+    assert paused.status == "paused"
+    assert paused.next_run == ""
+{%- endif %}

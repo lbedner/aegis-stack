@@ -7355,8 +7355,36 @@
 <h2 id="how-the-bot-runs-a-meeting">How the bot runs a meeting</h2>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>requested -&gt; joining -&gt; waiting -&gt; in_call -&gt; left
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>                           |          |
-</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>                           +----------+--&gt; failed (with the reason)
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>                           v          v
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>                         missed    cut_off
 </span></code></pre></div>
+<p>A meeting ends one of four ways, all but the first with the reason:</p>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>How it ended</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>left</code></td>
+<td>The bot was in the call until it was over, or was asked to leave</td>
+</tr>
+<tr>
+<td><code>missed</code></td>
+<td>It never got in: nobody admitted it, the host refused it, or the call was over first</td>
+</tr>
+<tr>
+<td><code>cut_off</code></td>
+<td>It was in the call when the app stopped or the computer slept</td>
+</tr>
+<tr>
+<td><code>failed</code></td>
+<td>Something broke, at any step: no join button, the page crashed. The only one shown in red</td>
+</tr>
+</tbody>
+</table>
 <ol>
 <li>It opens the meeting in the browser container and asks to join. It waits up to five minutes to be let in.</li>
 <li>Once in, it turns on Meet's captions (its own view only) and posts in the chat that it is taking notes.</li>
@@ -7366,7 +7394,8 @@
 <p>Then the notes are written (<a href="../notes/">Notes, People and Series</a>).</p>
 <h2 id="where-it-runs">Where it runs</h2>
 <p><code>meetings join</code> runs it in the terminal. The pages and the API hand it to the worker's <code>meetings</code> queue, so a webserver restart leaves the call alone; the queue's concurrency is how many calls run at once. Without a worker it runs in the webserver.</p>
-<p>A process that dies mid-call is caught by its heartbeat: within a minute the meeting is marked <code>failed</code>.</p>
+<p>A process that dies is caught by its heartbeat: within a minute the meeting is <code>cut_off</code>, or <code>missed</code> if the bot was not in the call yet.</p>
+<p>The computer has to stay awake for the call. Asleep for a minute or more, the bot notices on waking: the reason says for how long it was held up, a call it was in ends when it was last there, and it does not ask to join (or stops waiting) once its calendar says the meeting is over.</p>
 <h2 id="when-meet-changes">When Meet changes</h2>
 <p>Everything the bot knows about Meet's page lives in <code>app/services/meetings/domains/bot/meet.py</code>. Each control is found by its label, with Meet's keyboard shortcuts as a fallback. What the bot did with each control is kept on the meeting and shown as an "On Meet" row under its status (<em>Join · Captions · Chat (by shortcut) · Mic (not found)</em>), only what went wrong marked, so a renamed button is easy to spot.</p>
 <h2 id="its-card-and-its-voice">Its card and its voice</h2>

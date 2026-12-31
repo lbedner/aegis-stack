@@ -126,12 +126,15 @@ def apply_to_settings(settings: Any, *, model_id: str, provider: str | None) -> 
 async def clear_active_override(
     db: AsyncSession, settings: Any, *, owner_user_id: int | None = None
 ) -> bool:
-    """Delete the stored selection and point live settings back at .env.
+    """Delete the stored selection; the install's points live settings back
+    at .env.
 
     The inverse of ``set_active_override`` + ``apply_to_settings``, and the
     reason it must exist: a row written once otherwise shadows every later
     .env edit, so a rebuild that "should have" changed the model silently
-    changes nothing. Writes; the caller commits. True when a row was removed.
+    changes nothing. One user's row is theirs alone: removing it leaves the
+    live settings as they are. Writes; the caller commits. True when a row was
+    removed.
     """
     remember_env_defaults(settings)
     selection = await get_active_override(db, owner_user_id=owner_user_id)
@@ -139,7 +142,8 @@ async def clear_active_override(
         return False
     await db.delete(selection)
     await db.flush()
-    _back_to_env(settings)
+    if owner_user_id is None:
+        _back_to_env(settings)
     return True
 
 

@@ -9,6 +9,11 @@
 
 ### Added
 
+- **An app's own users can choose the model that answers them.** List the ids
+  they may pick in `AI_USER_MODELS`, and save a choice with `set_user_model`.
+  A signed-in user's turns on the app's own chat page then run on it, and are
+  priced at it. The install's model, guests and Overseer's chat are unchanged.
+  See [the LLM catalog](https://docs.aegis-stack.io/services/ai/llm-catalog/).
 - **GitHub says when something changes, in place of being asked.** Add a webhook
   to a repo and the tracker reads it within seconds of an issue, milestone or
   pull request changing there, and an open Tracker page shows it. One route,
@@ -142,6 +147,9 @@
   again on every database stack. The `everything`
   stack also carries object storage and voice now: some queries repeat only
   where those meet other services, and no stack built the two together.
+- **A generated README credits Aegis Stack with a badge.** One "Powered by Aegis
+  Stack" badge, linked to https://aegis-stack.io, replaces the "Generated with"
+  line at the end. Delete the line if you do not want it (#2599).
 
 ### Fixed
 
@@ -162,6 +170,11 @@
 - **The Meetings page no longer puts its list below a whole month.** Under the
   send form, the calendar and the meetings the bot was sent to are now a tab
   each: Calendar, shown first, and Activity (#2674).
+- **`aegis add` checks `scheduler[...]` and `worker[...]` against the same
+  backend choices as `aegis init`.** Invalid backends like `scheduler[bogus]`
+  and `worker[bogus]` are now refused with `aegis init`'s message before
+  anything is printed as added or written, and `--backend` is checked against
+  the same choices (#2707).
 - **`aegis add` refuses an option a component does not take.** `redis[foo]` and
   `database[bogus]` added the component as if the brackets were not there. They
   are now refused with the reason `aegis init` gives.

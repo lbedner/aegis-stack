@@ -153,11 +153,11 @@
 
 ### Fixed
 
-- **The microphone says why it could not hear you.** A hearing server still
-  downloading its model, or one whose address is not set, answered only
-  "Transcription failed", though the app knew. `/ai/transcribe` now says so, and
-  so do the microphone in chat and Overseer's Voice page, which use it. Any other
-  failure's text still goes only to the log (#2619).
+- **A generated README says where the worker, scheduler and blog are.** The
+  worker's tasks are under `app/components/worker/tasks`, the scheduler runs
+  as its own service, and posts are read at `/api/v1/blog/posts`. It named a
+  folder and a page that do not exist, and gave the worker the scheduler's
+  `tasks` commands (#2615).
 - **The health routes say which build answered.** `/health/detailed` and
   `/health/dashboard` always gave `version` "0.1.0" and the project name from
   the day it was generated. They now give the app's own name and its
@@ -610,6 +610,11 @@
   LangChain its files stay out and the chat shows no phone. Speech,
   transcription and voice profiles stay, and a voice is no longer refused
   there for not being one the default call engine speaks.
+- **The microphone says why it could not hear you.** A hearing server still
+  downloading its model, or one whose address is not set, answered only
+  "Transcription failed", though the app knew. `/ai/transcribe` now says so, and
+  so do the microphone in chat and Overseer's Voice page, which use it. Any other
+  failure's text still goes only to the log (#2619).
 - **The voice dialog links to the microphone's settings where a chat takes no
   calls.** How a reply is heard and what plays while it works were behind Call
   settings, shown only with calls.

@@ -9,6 +9,7 @@ from typing import Any
 
 from fastapi import FastAPI
 import pytest
+from sqlalchemy.exc import IntegrityError
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.rag import knowledge
@@ -89,6 +90,17 @@ async def test_a_file_indexed_before_chunks_said_when_says_none(
     (base,) = await knowledge.current(async_db_session)
 
     assert base.sources[0].indexed_at is None
+
+
+async def test_a_name_is_one_knowledge_bases(async_db_session: AsyncSession) -> None:
+    async_db_session.add_all([KnowledgeBase(name="food"), KnowledgeBase(name="food")])
+
+    with pytest.raises(IntegrityError, match="(?i)unique"):
+        await async_db_session.flush()
+
+
+def test_a_source_is_not_loaded_until_it_is_said_to_be() -> None:
+    assert KnowledgeBaseSource(knowledge_base_id=1, name="x").loaded is False
 
 
 async def test_the_records_list_what_the_index_holds(

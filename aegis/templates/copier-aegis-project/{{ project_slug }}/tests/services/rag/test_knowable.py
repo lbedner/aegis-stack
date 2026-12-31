@@ -13,11 +13,12 @@ from tests._ontology import model_of
 
 AI = PartNode(kind=Kind.SERVICE, name="ai", category=Category.APP)
 RAG = PartNode(kind=Kind.SERVICE, name="ai.rag", category=Category.APP, owner=AI.id)
+BACKEND = PartNode(kind=Kind.COMPONENT, name="backend", category=Category.COMPUTE)
 
 
 @pytest.fixture(autouse=True)
 def twin(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(knowable, "current", lambda: model_of([AI, RAG], []))
+    monkeypatch.setattr(knowable, "current", lambda: model_of([AI, RAG, BACKEND], []))
 
 
 def test_each_part_says_what_it_holds_by_file_type() -> None:
@@ -32,12 +33,22 @@ def test_each_part_says_what_it_holds_by_file_type() -> None:
 
 
 def test_a_pick_reads_its_parts_files_of_the_types_ticked() -> None:
-    code = knowable.paths_of([AI.id], [".py"])
+    code = set(knowable.paths_of([AI.id], [".py"]))
+    others = set(knowable.paths_of([BACKEND.id], [".py"]))
 
-    root = str(source_index.ROOT / "app")
-    assert str(source_index.ROOT / "app/services/rag/knowable.py") in code
-    assert all(p.startswith(root) and p.endswith(".py") for p in code)
+    app = str(source_index.ROOT / "app")
+    assert f"{app}/services/rag/knowable.py" in code
+    assert f"{app}/components/backend/main.py" in others
+    assert not code & others
+    assert all(p.startswith(app) and p.endswith(".py") for p in code)
     assert knowable.paths_of([AI.id], [".nothing"]) == []
+
+
+def test_the_docs_are_a_pick_of_their_own() -> None:
+    docs = knowable.paths_of([knowable.DOCS], [".md"])
+
+    assert docs
+    assert all(p.startswith(str(source_index.ROOT / "docs")) for p in docs)
 
 
 def test_what_is_left_out_is_never_read() -> None:

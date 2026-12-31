@@ -9,6 +9,7 @@ from typing import Any
 
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_evals.evaluators import EvaluatorContext
 import pytest
 from sqlmodel import delete
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -17,7 +18,8 @@ from app.core.db import get_async_session
 from app.models import conversation as stored
 from app.services.ai.domains.evals import datasets
 from app.services.ai.domains.evals.cases import NewCase
-from app.services.ai.domains.evals.datasets import add, names, text
+from app.services.ai.domains.evals.datasets import CaseInput, add, names, text
+from app.services.ai.domains.evals.evaluators import TRACE
 from app.services.ai.models import ConversationMessage, MessageRole
 from app.services.ai.models.evals import EvalDatasetRecord
 from app.services.ai.service import AIService
@@ -43,6 +45,23 @@ cases:
           tool: delete
           times: 0
 """
+
+
+def answered(
+    output: str = "", trace: list[dict[str, Any]] | None = None, message: str = "hi"
+) -> EvaluatorContext:
+    """A case's turn as a check reads it: its answer, and its tool trace."""
+    return EvaluatorContext(
+        name="case",
+        inputs=CaseInput(message=message),
+        metadata=None,
+        expected_output=None,
+        output=output,
+        duration=1.0,
+        _span_tree=None,
+        attributes={} if trace is None else {TRACE: trace},
+        metrics={},
+    )
 
 
 async def keep(name: str, written: str, *, replace: bool = False) -> None:
@@ -121,16 +140,25 @@ WRITTEN = {
     "cases": [
         {
             "name": "reads the letter",
-            "inputs": {"message": "what does the letter say?", "agent": None, "script": []},
+            "inputs": {
+                "message": "what does the letter say?",
+                "agent": None,
+                "script": [],
+            },
             "metadata": {"why": "a letter is read, not guessed"},
             "expected_output": None,
-            "evaluators": [{"ToolCalls": {"tool": "paper"}}, {"ToolCorrectness": ["paper"]}],
+            "evaluators": [
+                {"ToolCalls": {"tool": "paper"}},
+                {"ToolCorrectness": ["paper"]},
+            ],
         },
         {
             "name": "checks health",
             "inputs": {"message": "is redis ok?"},
             "metadata": {"why": "health is read"},
-            "evaluators": [{"ToolCalls": {"tool": "health", "args": {"component": "redis"}}}],
+            "evaluators": [
+                {"ToolCalls": {"tool": "health", "args": {"component": "redis"}}}
+            ],
         },
         {
             "name": "counts calls",
@@ -151,7 +179,9 @@ def writing(
     told: list[str] = []
 
     def answer(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        told.extend(str(p.content) for m in messages for p in m.parts if hasattr(p, "content"))
+        told.extend(
+            str(p.content) for m in messages for p in m.parts if hasattr(p, "content")
+        )
         return ModelResponse(parts=[TextPart(json.dumps(written))])
 
     async def in_force(settings: Any) -> tuple[Any, str]:
@@ -159,6 +189,27 @@ def writing(
 
     monkeypatch.setattr(generator, "model_for_active", in_force)
     return told
+
+
+def checking(
+    monkeypatch: pytest.MonkeyPatch, success: bool, provider: str | None = None
+) -> None:
+    """What asking whether a model can run a dataset answers. The jobs are
+    imported here: they are only where runs are kept."""
+    from app.services.ai.domains.evals import jobs
+    from app.services.ai.domains.llm.llm_service import SetModelResult
+
+    async def check_model(session: object, model_id: str) -> SetModelResult:
+        return SetModelResult(
+            success=success,
+            model_id=model_id,
+            vendor=None,
+            provider_updated=provider is not None,
+            message="" if success else f"{model_id!r} is not a chat model.",
+            provider=provider,
+        )
+
+    monkeypatch.setattr(jobs, "check_model", check_model)
 
 
 # A case said as fields, for ``mini``.
@@ -172,7 +223,9 @@ BALANCE = NewCase(
     avoids=["sorry"],
 )
 # A turn's trace: ``paper`` called once.
-PAPER_ONCE: list[dict[str, object]] = [{"tool": "paper", "args": "{}", "result": "hello"}]
+PAPER_ONCE: list[dict[str, object]] = [
+    {"tool": "paper", "args": "{}", "result": "hello"}
+]
 
 
 async def turn(

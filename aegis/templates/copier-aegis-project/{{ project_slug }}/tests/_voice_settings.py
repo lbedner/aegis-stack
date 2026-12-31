@@ -4,6 +4,7 @@ service or config from them: every voice setting at its default
 setting it lacks, and the config takes what it makes up as the value.
 """
 
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -21,3 +22,8 @@ def voice_settings(**given: Any) -> MagicMock:
     # Its default is the stack's (inference[kokoro_fastapi] sets one).
     defaults["SPEECH_BASE_URL"] = None
     return MagicMock(**(defaults | given))
+
+
+def speaking() -> SimpleNamespace:
+    """The AI service with its speech built, which a change of voice clears."""
+    return SimpleNamespace(_stt_service=object(), _tts_service=object())

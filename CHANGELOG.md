@@ -595,6 +595,17 @@
   reviews under it; a comment already in that state is put right on the next
   push. A long earlier review, or a change that touches a great many parts,
   could take the comment past GitHub's limit, so nothing was posted.
+- **A missing AI key is asked for by the name the app reads.** With OpenRouter
+  picked and no key, the message said to set `OPENROUTER_API_KEY`. The app
+  reads `OPEN_ROUTER_API_KEY`, and did not start with the other in `.env`. The
+  name is in `.env.example` and the provider docs now, and an error about any
+  provider says `openrouter`, not `AIProvider.OPENROUTER`.
+- **Illiana's example of drawing a chart is one she can draw.** It left out
+  what the chart measures, so a script written like it was refused and had to
+  be written again.
+- **A meeting that ends while Illiana's live call is being opened again
+  ends.** The new call came up with nothing left to close it, so it stayed
+  open and the meeting waited on it for good. It is hung up as it comes up.
 
 ## [0.23.1] - 2026-12-23
 

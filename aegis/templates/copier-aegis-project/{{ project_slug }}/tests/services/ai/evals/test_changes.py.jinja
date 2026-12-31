@@ -17,9 +17,13 @@ from ._mini import BALANCE, DATASET
 pytestmark = pytest.mark.queryspy(allow_n_plus_one=True)
 
 
-async def _card(session: AsyncSession, row: Any) -> list[tuple[str, str]]:
+async def _proposed(
+    session: AsyncSession, kind: str, payload: dict[str, Any]
+) -> tuple[Any, list[tuple[str, str]]]:
+    """A change as an agent files it, and what its card says."""
+    row = await change_queue.propose(session, kind, payload, owner_user_id=None)
     card = await change_queue.card(session, row)
-    return [(line.label, line.value) for line in card.display]
+    return row, [(line.label, line.value) for line in card.display]
 
 
 async def test_a_proposed_case_joins_its_dataset_once_approved(
@@ -27,11 +31,11 @@ async def test_a_proposed_case_joins_its_dataset_once_approved(
 ) -> None:
     await add(async_db_session, "mini", DATASET)
 
-    row = await change_queue.propose(
-        async_db_session, changes.ADD_CASE, BALANCE.model_dump(mode="json"), owner_user_id=None
+    row, card = await _proposed(
+        async_db_session, changes.ADD_CASE, BALANCE.model_dump(mode="json")
     )
 
-    assert await _card(async_db_session, row) == [
+    assert card == [
         ("Dataset", "mini"),
         ("Case", "a balance is read"),
         ("Asks", "what is my balance?"),
@@ -56,11 +60,11 @@ async def test_a_case_for_a_dataset_there_is_none_of_says_so(
 ) -> None:
     new = BALANCE.model_copy(update={"dataset": "money", "about": "Money is read.", "why": None})
 
-    row = await change_queue.propose(
-        async_db_session, changes.ADD_CASE, new.model_dump(mode="json"), owner_user_id=None
+    _, card = await _proposed(
+        async_db_session, changes.ADD_CASE, new.model_dump(mode="json")
     )
 
-    assert (await _card(async_db_session, row))[0] == ("Dataset", "money (new: Money is read.)")
+    assert card[0] == ("Dataset", "money (new: Money is read.)")
 
 
 async def test_a_proposed_run_starts_once_approved(
@@ -75,12 +79,11 @@ async def test_a_proposed_run_starts_once_approved(
     monkeypatch.setattr(jobs, "start_evals", start)
     await add(async_db_session, "mini", DATASET)
 
-    row = await change_queue.propose(
-        async_db_session, changes.START_RUN, {"dataset": "mini", "note": "after the fix"},
-        owner_user_id=None,
+    row, card = await _proposed(
+        async_db_session, changes.START_RUN, {"dataset": "mini", "note": "after the fix"}
     )
 
-    assert await _card(async_db_session, row) == [
+    assert card == [
         ("Dataset", "mini"),
         ("Model", "the one in force"),
         ("Note", "after the fix"),
@@ -96,12 +99,11 @@ async def test_a_proposed_run_starts_once_approved(
 async def test_a_run_of_no_dataset_says_it_is_missing(
     async_db_session: AsyncSession,
 ) -> None:
-    row = await change_queue.propose(
-        async_db_session, changes.START_RUN, {"dataset": "gone", "model": "gpt-x"},
-        owner_user_id=None,
+    _, card = await _proposed(
+        async_db_session, changes.START_RUN, {"dataset": "gone", "model": "gpt-x"}
     )
 
-    assert await _card(async_db_session, row) == [
+    assert card == [
         ("Dataset", "gone (missing)"),
         ("Model", "gpt-x"),
     ]

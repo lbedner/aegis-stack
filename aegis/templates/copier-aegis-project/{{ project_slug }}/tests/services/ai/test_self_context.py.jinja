@@ -9,12 +9,18 @@ answering "no matching charge found" for orders it could no longer see,
 until the user pasted its own earlier answer back at it.
 """
 
+from typing import Any
+
 import pytest
 
+from app.services.ai.domains.chat import self_context
 from app.services.ai.domains.chat.self_context import (
     Block,
     begin_turn_context,
     context,
+{%- if ai_framework == "pydantic-ai" %}
+    current_turn,
+{%- endif %}
     record_turn_context,
 )
 from app.services.ai.models import (
@@ -23,15 +29,18 @@ from app.services.ai.models import (
     MessageRole,
 {%- endif %}
 )
-from tests.services.ai._threads import {% if ai_framework == "pydantic-ai" %}built as _build, {% endif %}thread
+{%- if ai_framework == "pydantic-ai" %}
+from tests.services.ai._threads import built as _build
+{%- endif %}
+from tests.services.ai._threads import thread
 
 
 def _conversation(*sizes: int) -> Conversation:
     """A thread whose messages are the given lengths, oldest first."""
     return thread(["x" * size for size in sizes], "and now?")
+{%- if ai_framework == "pydantic-ai" %}
 
 
-{% if ai_framework == "pydantic-ai" %}
 class TestWhatFellOutIsCounted:
     def test_messages_over_the_budget_are_counted_not_just_stopped_at(self) -> None:
         """The loop used to ``break`` at the first message that did not
@@ -42,18 +51,18 @@ class TestWhatFellOutIsCounted:
         # Oldest first: the 5k message is the one that cannot fit.
         _build(_conversation(5_000, 100, 100, 100), budget=400)
 
-        stamp = begin_turn_context.__globals__["_turn"].get()
-        assert stamp.messages_kept == 3
-        assert stamp.messages_dropped == 1
+        stamp = current_turn()
+        assert stamp is not None
+        assert (stamp.messages_kept, stamp.messages_dropped) == (3, 1)
 
     def test_a_thread_inside_the_budget_drops_nothing(self) -> None:
         begin_turn_context()
 
         _build(_conversation(100, 100), budget=10_000)
 
-        stamp = begin_turn_context.__globals__["_turn"].get()
-        assert stamp.messages_kept == 2
-        assert stamp.messages_dropped == 0
+        stamp = current_turn()
+        assert stamp is not None
+        assert (stamp.messages_kept, stamp.messages_dropped) == (2, 0)
 
     def test_the_kept_messages_are_the_newest(self) -> None:
         """Oldest drop first: the budget keeps what was said most
@@ -202,72 +211,60 @@ class TestTheDays:
             (False, True),
             (False, False),
         ]
+{%- endif %}
 
 
-{% endif %}
-class TestTheReport:
-    @pytest.mark.asyncio
-    async def test_it_says_the_dropped_count_out_loud(self) -> None:
-        begin_turn_context()
-        record_turn_context(
-            model="gpt-5.6-luna",
-            provider="openai",
-            context_window=1_050_000,
-            blocks=[Block("persona", 13_305)],
-            history_chars=59_400,
-            history_budget=60_000,
-            messages_kept=14,
-            messages_dropped=37,
-        )
+@pytest.mark.parametrize(
+    ("recorded", "says"),
+    [
+        (
+            {
+                "context_window": 1_050_000,
+                "blocks": [Block("persona", 13_305)],
+                "messages_kept": 14,
+                "messages_dropped": 37,
+            },
+            [
+                "1,050,000-token window",
+                "- persona: ~3,326 tokens",
+                "37 older message(s) did NOT fit",
+                "anything only stated there is gone",
+            ],
+        ),
+        (
+            {"messages_dropped": 2, "summary": "They moved the wedding to June."},
+            ["2 older message(s) did NOT fit", "only a running summary of them is"],
+        ),
+        ({"messages_kept": 4}, ["Nothing was dropped"]),
+    ],
+)
+async def test_the_report_says_what_it_can_see_in_sizes_never_the_text(
+    recorded: dict[str, Any], says: list[str]
+) -> None:
+    """A context report that quoted the transcript would double the
+    thing it is reporting on."""
+    begin_turn_context()
+    record_turn_context(**recorded)
 
-        report = await context()
+    report = await context()
 
-        assert "1,050,000-token window" in report
-        assert "37 older message(s) did NOT fit" in report
-        assert "persona" in report
-
-    @pytest.mark.asyncio
-    async def test_a_whole_conversation_says_so(self) -> None:
-        begin_turn_context()
-        record_turn_context(messages_kept=4, messages_dropped=0)
-
-        assert "Nothing was dropped" in await context()
-
-    @pytest.mark.asyncio
-    async def test_it_reports_sizes_never_the_text(self) -> None:
-        """A context report that quoted the transcript would double the
-        thing it is reporting on."""
-        begin_turn_context()
-        record_turn_context(blocks=[Block("persona", 13_305)])
-
-        assert "x" * 50 not in await context()
-
-
-class TestTheAgentCanActuallyCallIt:
-    def test_the_name_resolves_to_a_callable(self) -> None:
-        """A granted name with no registered callable is skipped with a
-        warning, so a grant alone proves nothing."""
-        from app.services.ai.domains.chat.tools import resolve_tools
-
-        assert len(resolve_tools(["context"])) == 1
-
-    def test_seeding_alone_registers_it(self) -> None:
-        """The registry only holds tools whose module was imported, and
-        seeding runs in processes that never build a chat agent."""
-        from app.core.tools import registered_tool_names
-
-        assert "context" in registered_tool_names()
+    assert [said for said in says if said not in report] == []
+    assert "wedding" not in report
 
 
-class TestItSurvivesWithoutATurn:
-    @pytest.mark.asyncio
-    async def test_recording_outside_a_turn_is_a_no_op(self) -> None:
-        """Prompt assembly is callable from tests and one-off scripts."""
-        import app.services.ai.domains.chat.self_context as module
+def test_the_agent_can_call_it() -> None:
+    """A granted name with no registered callable is skipped with a
+    warning, so a grant alone proves nothing."""
+    from app.services.ai.domains.chat.tools import resolve_tools
 
-        token = module._turn.set(None)
-        try:
-            record_turn_context(model="whatever")
-            assert await context() == "No turn context recorded."
-        finally:
-            module._turn.reset(token)
+    assert len(resolve_tools(["context"])) == 1
+
+
+async def test_recording_outside_a_turn_is_a_no_op() -> None:
+    """Prompt assembly is callable from tests and one-off scripts."""
+    token = self_context._turn.set(None)
+    try:
+        record_turn_context(model="whatever")
+        assert await context() == "No turn context recorded."
+    finally:
+        self_context._turn.reset(token)

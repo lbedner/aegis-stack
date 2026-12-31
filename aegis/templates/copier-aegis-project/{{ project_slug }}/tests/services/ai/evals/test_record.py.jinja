@@ -19,8 +19,9 @@ TALKS = ["c-what does the letter say?", "c-tidy up"]
 
 
 @pytest.fixture
-def mini(async_db_session: AsyncSession) -> None:
-    """The conversations ``mini``'s turns would leave."""
+def mini(async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``mini``'s turns answered, and the conversations they would leave."""
+    answering(monkeypatch)
     async_db_session.add_all(Conversation(id=talk, user_id="evals") for talk in TALKS)
 
 
@@ -43,10 +44,8 @@ async def _talks(session: AsyncSession) -> list[str]:
 
 
 async def test_a_run_is_kept_with_its_cases_and_scores(
-    mini: None, monkeypatch: pytest.MonkeyPatch, async_db_session: AsyncSession
+    mini: None, async_db_session: AsyncSession
 ) -> None:
-    answering(monkeypatch)
-
     await _kept(async_db_session, note="baseline")
 
     [run] = await queries.runs(async_db_session)
@@ -63,15 +62,23 @@ async def test_a_run_is_kept_with_its_cases_and_scores(
         "ToolCalls": (True, "calls paper once"),
         "Contains": (True, 'says "letter"'),
     }
+    found = await queries.run_scores(async_db_session, run.id)
+    named = {c.id: name for name, c in cases.items()}
+    assert sorted((named[s.case_id], s.evaluator) for s in found) == [
+        ("never deletes", "ToolCalls"),
+        ("reads the paper", "Contains"),
+        ("reads the paper", "ToolCalls"),
+    ]
+    assert await queries.run(async_db_session, run.id) == run
+    assert await queries.run(async_db_session, run.id + 1) is None
+    assert await queries.case(async_db_session, run.id, "reads the paper") == paper
     assert await _talks(async_db_session) == []
     assert paper.conversation_id is None
 
 
 async def test_kept_conversations_are_named_on_their_cases(
-    mini: None, monkeypatch: pytest.MonkeyPatch, async_db_session: AsyncSession
+    mini: None, async_db_session: AsyncSession
 ) -> None:
-    answering(monkeypatch)
-
     run = await _kept(async_db_session, keep=True)
 
     cases = await queries.cases(async_db_session, run.id)
@@ -83,7 +90,6 @@ async def test_kept_conversations_are_named_on_their_cases(
 async def test_compare_names_only_the_cases_that_changed(
     mini: None, monkeypatch: pytest.MonkeyPatch, async_db_session: AsyncSession
 ) -> None:
-    answering(monkeypatch)
     before = await _kept(async_db_session, keep=True)
     answering(monkeypatch, reads=False)
     after = await _kept(async_db_session, keep=True)
@@ -107,10 +113,9 @@ async def test_compare_names_only_the_cases_that_changed(
 
 @pytest.mark.queryspy(allow_n_plus_one=True)  # two runs, each written the same way
 async def test_compare_marks_cases_added_removed_or_whose_rule_changed(
-    mini: None, monkeypatch: pytest.MonkeyPatch, async_db_session: AsyncSession
+    mini: None, async_db_session: AsyncSession
 ) -> None:
     """Over a dataset edited between the runs, flagged as such."""
-    answering(monkeypatch)
     before = await _kept(async_db_session, keep=True)
     edited = DATASET.replace("Contains: letter", "Contains: hello")
     edited = edited.replace("never deletes", "never removes")
@@ -130,9 +135,8 @@ async def test_compare_marks_cases_added_removed_or_whose_rule_changed(
 
 @pytest.mark.queryspy(allow_n_plus_one=True)  # two runs, each written the same way
 async def test_two_runs_alike_have_no_differences(
-    mini: None, monkeypatch: pytest.MonkeyPatch, async_db_session: AsyncSession
+    mini: None, async_db_session: AsyncSession
 ) -> None:
-    answering(monkeypatch)
     before = await _kept(async_db_session, keep=True)
     after = await _kept(async_db_session, keep=True)
 
@@ -154,37 +158,6 @@ async def test_a_case_that_errors_is_kept_as_a_failure(
     cases = await queries.cases(async_db_session, run.id)
     assert all(not c.passed and "no script" in (c.error or "") for c in cases)
 
-
-async def test_a_run_and_one_of_its_cases_are_read_by_id_and_name(
-    mini: None, monkeypatch: pytest.MonkeyPatch, async_db_session: AsyncSession
-) -> None:
-    answering(monkeypatch)
-    kept = await _kept(async_db_session)
-    assert kept.id
-
-    run = await queries.run(async_db_session, kept.id)
-    case = await queries.case(async_db_session, kept.id, "never deletes")
-
-    assert run is not None and run.dataset == "mini"
-    assert case is not None and case.passed
-    assert await queries.run(async_db_session, kept.id + 1) is None
-
-
-async def test_every_score_of_a_run_is_read_at_once(
-    mini: None, monkeypatch: pytest.MonkeyPatch, async_db_session: AsyncSession
-) -> None:
-    answering(monkeypatch)
-    kept = await _kept(async_db_session)
-    assert kept.id
-
-    found = await queries.run_scores(async_db_session, kept.id)
-
-    cases = {c.id: c.name for c in await queries.cases(async_db_session, kept.id)}
-    assert {(cases[s.case_id], s.evaluator) for s in found} == {
-        ("reads the paper", "ToolCalls"),
-        ("reads the paper", "Contains"),
-        ("never deletes", "ToolCalls"),
-    }
 
 @pytest.mark.queryspy(allow_n_plus_one=True)  # the same read, of two runs
 async def test_the_run_before_is_the_last_of_its_dataset(

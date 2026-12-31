@@ -253,8 +253,6 @@ def test_a_voice_it_has_not_listed_yet_is_found_by_its_id(
 def test_a_blend_of_kokoros_voices_is_one_of_its_voices() -> None:
     """Kokoro-FastAPI mixes its voices by weight (``bf_emma(2)+af_heart``):
     the mix is a voice of its own, sounding most like its heaviest part."""
-    from app.services.ai.domains.voice import get_voice
-
     blend = get_voice("local_server:bf_emma(2)+af_heart")
 
     assert server.parts("bf_emma(2)+af_heart") == [("bf_emma", 2), ("af_heart", 1)]

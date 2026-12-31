@@ -58,7 +58,7 @@ def test_files_and_a_folder_are_added_as_rag_index_reads_them(
     client: TestClient, index: FakeIndex
 ) -> None:
     """What is kept, and where, is ``rag.sources``' (its own tests)."""
-    index.folders["/srv/docs"] = ["/srv/docs/a.md"]
+    index.docs()
 
     response = client.post(
         "/api/v1/rag/collections/default/sources",

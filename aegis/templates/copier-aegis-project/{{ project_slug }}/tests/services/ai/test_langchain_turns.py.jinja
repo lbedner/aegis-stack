@@ -32,7 +32,16 @@ import app.services.ai.service.turn as turn_module
 {%- endif %}
 
 PIECES = ("Hel", "lo ", "there")
-
+{%- if ai_backend != "memory" %}
+GROCERIES = {
+    "title": "Groceries",
+    "measure": "Spent",
+    "rows": [
+        {"date": "2026-04-01", "value": 61_250},
+        {"date": "2026-05-01", "value": 58_900},
+    ],
+}
+{%- endif %}
 
 
 def _prepared(llm: Any, tools: dict[str, Any] | None = None) -> Any:
@@ -43,6 +52,7 @@ def _prepared(llm: Any, tools: dict[str, Any] | None = None) -> Any:
         return llm, [], tools or {}
 
     return prepare
+
 
 class _Chunk:
     def __init__(self, content: str, **metadata: str) -> None:
@@ -78,7 +88,6 @@ def harness(
     the turn runs on the fake LLM alone."""
     service = AIService(mock_ai_settings)
 
-
     async def resolve(slug: str = DEFAULT_AGENT_SLUG, **kwargs: object) -> AgentConfig:
         return _default_config()
 
@@ -101,22 +110,25 @@ def harness(
 
 
 class _ToolCallingLLM:
-    """Calls ``lookup`` (after a line of commentary), then answers from
-    what it returned."""
+    """Calls ``tool`` with ``args`` (after a line of commentary), then
+    answers ``reply``, from what the tool returned (``answered``)."""
+
+    def __init__(self, tool: str, args: dict[str, Any], reply: str) -> None:
+        self.tool, self.args, self.reply = tool, args, reply
+        self.answered: dict[str, Any] = {}
 
     def bind_tools(self, tools: Any) -> "_ToolCallingLLM":
         return self
 
     async def astream(self, history: Any) -> AsyncIterator[AIMessageChunk]:
-        answered = [m for m in history if isinstance(m, ToolMessage)]
-        if answered:
-            yield AIMessageChunk(content=f"Found {json.loads(answered[0].content)['found']}")
+        answers = [m for m in history if isinstance(m, ToolMessage)]
+        if answers:
+            self.answered = json.loads(answers[0].content)
+            yield AIMessageChunk(content=self.reply.format(**self.answered))
             return
+        call = {"name": self.tool, "args": json.dumps(self.args), "id": "c1"}
         yield AIMessageChunk(
-            content="Let me look. ",
-            tool_call_chunks=[
-                {"name": "lookup", "args": '{"q": "x"}', "id": "c1", "index": 0}
-            ],
+            content="Let me look. ", tool_call_chunks=[call | {"index": 0}]
         )
 
 
@@ -128,146 +140,60 @@ class TestGrantedToolsRun:
         self, harness: tuple[AIService, MagicMock], monkeypatch: pytest.MonkeyPatch
     ) -> None:
         service, _ = harness
-        asked: list[str] = []
 
         async def lookup(q: str) -> dict[str, str]:
             """Look ``q`` up."""
-            asked.append(q)
             return {"found": q.upper()}
 
-        llm, tools = langchain_turn.bound(_ToolCallingLLM(), [lookup])
+        model = _ToolCallingLLM("lookup", {"q": "x"}, "Found {found}")
+        llm, tools = langchain_turn.bound(model, [lookup])
         monkeypatch.setattr(
             AIService, "_prepare_llm_and_messages", _prepared(llm, tools)
         )
 
         message = await service.chat("look x up")
 
-        assert asked == ["x"]
         # What it said before calling the tool is commentary, not the answer.
         assert message.content == "Found X"
 {%- if ai_backend != "memory" %}
 
+    @pytest.mark.parametrize("aloud", [False, True])
     async def test_a_drawn_card_reaches_the_saved_message(
-        self, harness: tuple[AIService, MagicMock], monkeypatch: pytest.MonkeyPatch
+        self,
+        harness: tuple[AIService, MagicMock],
+        monkeypatch: pytest.MonkeyPatch,
+        aloud: bool,
     ) -> None:
         """A LangChain turn opens ``card_stage`` and attaches drawn cards to
-        the turn's trace, so the card shows live and when reopened."""
+        the turn's trace, so the card shows live and when reopened; said
+        aloud with a card up, she is told what to say beside it."""
         service, _ = harness
-        tool_reply: dict[str, Any] = {}
-        payload = {
-            "title": "Groceries",
-            "measure": "Spent",
-            "rows": [
-                {"date": "2026-04-01", "value": 61_250},
-                {"date": "2026-05-01", "value": 58_900},
-            ],
-        }
-
-        class _CardDrawingLLM:
-            def bind_tools(self, tools: Any) -> "_CardDrawingLLM":
-                return self
-
-            async def astream(self, history: Any) -> AsyncIterator[AIMessageChunk]:
-                answered = [m for m in history if isinstance(m, ToolMessage)]
-                if answered:
-                    tool_reply.update(json.loads(answered[0].content))
-                    yield AIMessageChunk(content="Groceries dipped in May.")
-                    return
-                yield AIMessageChunk(
-                    content="Drawing chart. ",
-                    tool_call_chunks=[
-                        {
-                            "name": "draw_card",
-                            "args": json.dumps({"kind": "trend", "payload": payload}),
-                            "id": "c1",
-                            "index": 0,
-                        }
-                    ],
-                )
-
-        llm, tools = langchain_turn.bound(_CardDrawingLLM(), [draw_card])
+        reply = "Groceries dipped in May."
+        asked = {"kind": "trend", "payload": GROCERIES}
+        model = _ToolCallingLLM("draw_card", asked, reply)
+        llm, tools = langchain_turn.bound(model, [draw_card])
         monkeypatch.setattr(
             AIService, "_prepare_llm_and_messages", _prepared(llm, tools)
         )
 
-        chunks = [
-            chunk
-            async for chunk in service.stream_chat("chart groceries", stream_delta=True)
-        ]
+        turn = service.stream_chat(
+            "chart groceries", stream_delta=True, heard=aloud, shown=aloud
+        )
+        final = [chunk async for chunk in turn][-1]
 
-        assert "error" not in tool_reply
-        assert tool_reply["kind"] == "trend"
-        card_id = tool_reply["id"]
-        final = chunks[-1]
-        assert final.is_final
-        assert final.content == "Groceries dipped in May."
+        assert model.answered.get("say") == (SAY if aloud else None)
+        card_id = model.answered["id"]
+        assert final.is_final and final.content == reply
         assert last_drawn(final.metadata.get("tool_trace") or []) == card_id
-
         saved = await service.conversation_manager.get_conversation(
             final.conversation_id
         )
         assert saved is not None
-        assert (
-            last_drawn(saved.messages[-1].metadata.get("tool_trace") or []) == card_id
-        )
+        trace = saved.messages[-1].metadata.get("tool_trace") or []
+        assert last_drawn(trace) == card_id
         row = await stored_card(card_id)
         assert row is not None
         assert (row.conversation_id, row.kind) == (final.conversation_id, "trend")
-
-    async def test_heard_and_shown_turn_carries_the_card_say_guidance(
-        self, harness: tuple[AIService, MagicMock], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """``card_stage(heard and shown)`` passes ``heard and shown`` on
-        LangChain turns as on Pydantic AI turns."""
-        service, _ = harness
-        tool_reply: dict[str, Any] = {}
-        payload = {
-            "title": "Groceries",
-            "measure": "Spent",
-            "rows": [
-                {"date": "2026-04-01", "value": 61_250},
-                {"date": "2026-05-01", "value": 58_900},
-            ],
-        }
-
-        class _CardDrawingLLM:
-            def bind_tools(self, tools: Any) -> "_CardDrawingLLM":
-                return self
-
-            async def astream(self, history: Any) -> AsyncIterator[AIMessageChunk]:
-                answered = [m for m in history if isinstance(m, ToolMessage)]
-                if answered:
-                    tool_reply.update(json.loads(answered[0].content))
-                    yield AIMessageChunk(content="Groceries dipped in May.")
-                    return
-                yield AIMessageChunk(
-                    content="",
-                    tool_call_chunks=[
-                        {
-                            "name": "draw_card",
-                            "args": json.dumps({"kind": "trend", "payload": payload}),
-                            "id": "c1",
-                            "index": 0,
-                        }
-                    ],
-                )
-
-        llm, tools = langchain_turn.bound(_CardDrawingLLM(), [draw_card])
-        monkeypatch.setattr(
-            AIService, "_prepare_llm_and_messages", _prepared(llm, tools)
-        )
-
-        chunks = [
-            chunk
-            async for chunk in service.stream_chat(
-                "chart groceries", stream_delta=True, heard=True, shown=True
-            )
-        ]
-
-        assert tool_reply.get("say") == SAY
-        assert (
-            last_drawn(chunks[-1].metadata.get("tool_trace") or []) == tool_reply["id"]
-        )
 {%- endif %}
 
 
@@ -294,8 +220,7 @@ class TestLangChainStreaming:
         service, recorder = harness
 
         chunks = [
-            chunk
-            async for chunk in service.stream_chat("hello", stream_delta=True)
+            chunk async for chunk in service.stream_chat("hello", stream_delta=True)
         ]
 
         deltas = [c for c in chunks if not c.is_final]
@@ -306,6 +231,10 @@ class TestLangChainStreaming:
         assert final.metadata["stream_complete"] is True
         # No tools ran, so no trail is attached.
         assert "tool_trace" not in final.metadata
+        saved = await service.conversation_manager.get_conversation(
+            final.conversation_id
+        )
+        assert saved is not None and saved.messages[-1].content == "Hello there"
 {%- if ai_backend != "memory" %}
         # This model reports no token counts: the turn is ledgered at zero
         # rather than not at all. It IS timed, though - no tokens does not
@@ -370,19 +299,6 @@ class TestLangChainStreaming:
         )
         final = [chunk async for chunk in service.stream_chat("hello")][-1]
         assert final.metadata["finish_reason"] == "length"
-
-    async def test_stream_persists_the_assembled_reply(
-        self, harness: tuple[AIService, MagicMock]
-    ) -> None:
-        service, _recorder = harness
-
-        final = [chunk async for chunk in service.stream_chat("hello")][-1]
-
-        saved = await service.conversation_manager.get_conversation(
-            final.conversation_id
-        )
-        assert saved is not None
-        assert saved.messages[-1].content == "Hello there"
 
     def test_the_question_carries_the_date(
         self, harness: tuple[AIService, MagicMock]

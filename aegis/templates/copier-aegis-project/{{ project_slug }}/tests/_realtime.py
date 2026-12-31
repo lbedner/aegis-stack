@@ -14,7 +14,7 @@ An event that is a coroutine function is awaited where it falls instead
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -38,6 +38,13 @@ ENGINE = SimpleNamespace(
         served_by=SimpleNamespace(slug="google"),
     ),
 )
+
+
+async def until(check: Callable[[], bool]) -> None:
+    """Wait for ``check``, a few seconds at most: a test fails, never hangs."""
+    async with asyncio.timeout(5):
+        while not check():
+            await asyncio.sleep(0.01)
 
 
 class FakeSession:

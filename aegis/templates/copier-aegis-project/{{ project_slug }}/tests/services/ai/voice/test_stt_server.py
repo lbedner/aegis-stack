@@ -6,8 +6,8 @@ client's requests are answered in the test."""
 import httpx
 import pytest
 
-from app.core import speech_server
-from app.core.config import Settings
+from app.core import hearing_server, series, speech_server
+from app.core.config import Settings, settings
 from app.services.ai.domains.voice import get_stt_models, get_stt_providers
 from app.services.ai.domains.voice.catalog import get_stt_model
 from app.services.ai.domains.voice.models import (
@@ -18,6 +18,7 @@ from app.services.ai.domains.voice.models import (
     STTProvider,
 )
 from app.services.ai.domains.voice.stt import STTConfig, get_stt_provider, server
+from app.services.ai.domains.voice.stt.providers import BaseSTTProvider
 from tests import _speech_server as speaking
 from tests._speech_server import (
     HALFWAY,
@@ -30,9 +31,17 @@ from tests._speech_server import (
 )
 
 URL = "http://localhost:8010/v1"
+CLIP = AudioInput(content=b"RIFF....WAVE", format=AudioFormat.WAV)
+
+
+@pytest.fixture
+def heard() -> BaseSTTProvider:
+    """The provider, at the server's address."""
+    return get_stt_provider(STTProvider.HEARING_SERVER, server_url=URL)
 
 
 async def test_what_you_said_is_heard_by_the_server_at_its_address(
+    heard: BaseSTTProvider,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Asked as OpenAI's transcription endpoint is, without the app's
@@ -41,11 +50,8 @@ async def test_what_you_said_is_heard_by_the_server_at_its_address(
     asked = openai_answering(
         monkeypatch, lambda: httpx.Response(200, json={"text": "What is in checking?"})
     )
-    heard = get_stt_provider(STTProvider.HEARING_SERVER, server_url=URL)
 
-    result = await heard.transcribe(
-        AudioInput(content=b"RIFF....WAVE", format=AudioFormat.WAV)
-    )
+    result = await heard.transcribe(CLIP)
 
     [request] = asked
     assert str(request.url) == f"{URL}/audio/transcriptions"
@@ -55,11 +61,10 @@ async def test_what_you_said_is_heard_by_the_server_at_its_address(
 
 
 async def test_each_transcription_is_charted_for_its_page(
+    heard: BaseSTTProvider,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """How long it took (Overseer > Inference > speaches), on success only."""
-    from app.core import hearing_server, series
-
     charted: list[dict[str, float]] = []
 
     async def record(points: dict[str, float]) -> None:
@@ -68,29 +73,25 @@ async def test_each_transcription_is_charted_for_its_page(
     monkeypatch.setattr(series, "record", record)
     answers = iter([httpx.Response(200, json={"text": "Pay it."}), httpx.Response(400)])
     openai_answering(monkeypatch, lambda: next(answers))
-    heard = get_stt_provider(STTProvider.HEARING_SERVER, server_url=URL)
-    clip = AudioInput(content=b"RIFF....WAVE", format=AudioFormat.WAV)
 
-    await heard.transcribe(clip)
+    await heard.transcribe(CLIP)
     with pytest.raises(RuntimeError, match="Transcription failed"):
-        await heard.transcribe(clip)
+        await heard.transcribe(CLIP)
 
     assert [list(points) for points in charted] == [[hearing_server.LATENCY]]
 
 
 async def test_one_that_fails_while_its_model_arrives_says_so(
+    heard: BaseSTTProvider,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """speaches answered 500 through a five-minute fetch (2026-12-16), and
     every caller (a call, the mic, the CLI) was told only that."""
-    from app.core import hearing_server, speech_server
-
     monkeypatch.setattr(hearing_server, "fetching", lambda: {PARAKEET: HALFWAY})
     openai_answering(monkeypatch, lambda: httpx.Response(500))
-    heard = get_stt_provider(STTProvider.HEARING_SERVER, server_url=URL)
 
     with pytest.raises(speech_server.SpeechServerError) as refused:
-        await heard.transcribe(AudioInput(content=b"RIFF", format=AudioFormat.WAV))
+        await heard.transcribe(CLIP)
 
     assert str(refused.value) == (
         f"speaches is downloading its model ({HALFWAY_SAID}):"
@@ -111,14 +112,17 @@ def test_it_is_a_local_hearing_provider_with_its_model() -> None:
     ]
 
 
-def test_the_config_carries_the_hearing_servers_address() -> None:
+def test_the_config_carries_the_hearing_servers_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As a shell on the host reaches it: at the port it is published on."""
+    monkeypatch.setattr(Settings, "is_docker", property(lambda self: False))
     told = Settings(
         STT_PROVIDER="hearing_server",
         HEARING_BASE_URL="http://speaches:8000/v1",
+        HEARING_HOST_PORT=41462,
     )
-    config = STTConfig.from_settings(told)
-    assert config.server_url == speech_server.reach(told, "HEARING_BASE_URL")
-    assert config.server_url is not None
+    assert STTConfig.from_settings(told).server_url == "http://127.0.0.1:41462/v1"
 
 
 @pytest.mark.parametrize(
@@ -137,7 +141,6 @@ def test_the_catalog_locks_it_on_its_own_address(
     """Checked against the speaking server's address, it was offered on a
     stack with Kokoro-FastAPI and none of its own, and its first call was
     refused."""
-    from app.core.config import settings
     from app.services.ai.domains.voice.overview import blocked
 
     monkeypatch.setattr(settings, "SPEECH_BASE_URL", speaking)

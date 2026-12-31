@@ -15,9 +15,10 @@ from app.services.rag.embedders import Embedder, EmbedderError
 OLLAMA = Embedder(
     provider=embedders.OLLAMA, model="nomic-embed-text", url="http://ollama:11434"
 )
-
+OPENAI = Embedder(provider=embedders.OPENAI, model="text-embedding-3-small")
 
 LEAD = embedders.TASK_PREFIXES["nomic-embed-text"][0]
+PULL = "ollama pull nomic-embed-text"
 
 
 class _Server:
@@ -26,7 +27,7 @@ class _Server:
     out of order, as a server may; ``asked`` is every request it got and
     ``sent`` every text."""
 
-    def __init__(self, models: tuple[str, ...] = ("nomic-embed-text:latest",)) -> None:
+    def __init__(self, models: tuple[str, ...]) -> None:
         self.models = models
         self.asked: list[httpx.Request] = []
         self.sent: list[str] = []
@@ -46,13 +47,22 @@ class _Server:
         return httpx.Response(200, json={"data": data[::-1]})
 
 
+def _served(
+    embedder: Embedder, *models: str, key: str | None = None
+) -> tuple[embedders.Embed, _Server]:
+    """``embedder`` on a server holding ``models`` (its own, unless given),
+    and that server."""
+    server = _Server(models or (embedder.model,))
+    transport = httpx.MockTransport(server)
+    return embedders.build(embedder, key=key, transport=transport), server
+
+
 def _down(request: httpx.Request) -> httpx.Response:
     raise httpx.ConnectError("refused", request=request)
 
 
 def test_a_model_server_embeds_each_text_in_the_order_given() -> None:
-    server = _Server()
-    embed = embedders.build(OLLAMA, transport=httpx.MockTransport(server))
+    embed, server = _served(OLLAMA)
     assert embed(["a", "bbb", "cc"]) == [[1.0], [3.0], [2.0]]
     asked = server.asked[0]
     assert str(asked.url) == "http://ollama:11434/v1/embeddings"
@@ -62,8 +72,7 @@ def test_a_model_server_embeds_each_text_in_the_order_given() -> None:
 def test_a_model_trained_with_task_prefixes_is_sent_them() -> None:
     """A document and a question each lead with their own
     (``TASK_PREFIXES``)."""
-    server = _Server()
-    embed = embedders.build(OLLAMA, transport=httpx.MockTransport(server))
+    embed, server = _served(OLLAMA)
     embed(["a file's chunk"])
     embed(["what is asked"], question=True)
     assert server.sent == [
@@ -83,9 +92,8 @@ def test_a_model_trained_with_task_prefixes_is_sent_them() -> None:
 def test_a_model_that_leads_only_a_question_is_sent_a_document_bare() -> None:
     """The in-process default (bge) was trained with an instruction ahead
     of a question and nothing ahead of a document."""
-    server = _Server(("bge-small-en-v1.5",))
     bge = Embedder(provider=embedders.OLLAMA, model="bge-small-en-v1.5", url="http://o")
-    embed = embedders.build(bge, transport=httpx.MockTransport(server))
+    embed, server = _served(bge)
     embed(["a chunk"])
     embed(["asked"], question=True)
     lead = "Represent this sentence for searching relevant passages: "
@@ -95,41 +103,34 @@ def test_a_model_that_leads_only_a_question_is_sent_a_document_bare() -> None:
 
 
 def test_a_model_with_no_task_prefixes_is_sent_the_text_as_it_is() -> None:
-    server = _Server(("text-embedding-3-small",))
-    openai = Embedder(provider=embedders.OPENAI, model="text-embedding-3-small")
-    embed = embedders.build(openai, key="sk-x", transport=httpx.MockTransport(server))
+    embed, server = _served(OPENAI, key="sk-x")
     embed(["a chunk"])
     embed(["asked"], question=True)
     assert server.sent == ["a chunk", "asked"]
-    assert openai.name == "openai:text-embedding-3-small"
+    assert OPENAI.name == "openai:text-embedding-3-small"
 
 
 def test_many_texts_go_a_request_at_a_time() -> None:
-    server = _Server()
-    embed = embedders.build(OLLAMA, transport=httpx.MockTransport(server))
+    embed, server = _served(OLLAMA)
     texts = ["x" * (n % 7) for n in range(embedders.TEXTS * 2 + 1)]
     assert embed(texts) == [[float(len(t))] for t in texts]
     assert len(server.asked) == 3
 
 
 def test_openai_is_asked_with_its_key() -> None:
-    server = _Server(("text-embedding-3-small",))
-    openai = Embedder(provider=embedders.OPENAI, model="text-embedding-3-small")
-    embed = embedders.build(openai, key="sk-x", transport=httpx.MockTransport(server))
+    embed, server = _served(OPENAI, key="sk-x")
     assert embed(["ab"]) == [[2.0]]
     assert server.asked[0].url.host == "api.openai.com"
     assert server.asked[0].headers["authorization"] == "Bearer sk-x"
 
 
 def test_openai_without_a_key_says_so() -> None:
-    openai = Embedder(provider=embedders.OPENAI, model="text-embedding-3-small")
     with pytest.raises(EmbedderError, match="OPENAI_API_KEY"):
-        embedders.build(openai)
+        embedders.build(OPENAI)
 
 
 def test_a_model_the_server_lacks_says_what_the_server_said() -> None:
-    server = _Server(models=("llama3.1:8b",))
-    embed = embedders.build(OLLAMA, transport=httpx.MockTransport(server))
+    embed, _ = _served(OLLAMA, "llama3.1:8b")
     with pytest.raises(EmbedderError, match="try pulling"):
         embed(["a"])
 
@@ -146,24 +147,27 @@ def test_each_provider_has_a_model_when_none_is_named() -> None:
     assert Embedder.of(embedders.OPENAI, "mine").name == "openai:mine"
 
 
-@pytest.mark.asyncio
-async def test_a_model_server_is_ready_when_it_holds_the_model() -> None:
-    held = httpx.MockTransport(_Server())
-    lacking = httpx.MockTransport(_Server(models=("llama3.1:8b",)))
-    assert await embedders.problem(OLLAMA, transport=held) is None
-    assert "ollama pull nomic-embed-text" in (
-        await embedders.problem(OLLAMA, transport=lacking) or ""
-    )
-    assert "did not answer" in (
-        await embedders.problem(OLLAMA, transport=httpx.MockTransport(_down)) or ""
-    )
+@pytest.mark.parametrize(
+    ("embedder", "key", "server", "problem"),
+    [
+        # A bare name is its latest tag, and no other.
+        (OLLAMA, None, _Server(("nomic-embed-text:latest",)), None),
+        (OLLAMA, None, _Server(("nomic-embed-text:v1.5",)), PULL),
+        (OLLAMA, None, _Server(("llama3.1:8b",)), PULL),
+        (OLLAMA, None, _down, "did not answer"),
+        # OpenAI is ready with a key, and nothing asked.
+        (OPENAI, "sk-x", _down, None),
+        (OPENAI, None, _down, "OPENAI_API_KEY"),
+    ],
+    ids=["held", "another tag", "another model", "down", "a key", "no key"],
+)
+async def test_an_embedder_is_ready_or_says_what_it_needs(
+    embedder: Embedder, key: str | None, server: Any, problem: str | None
+) -> None:
+    transport = httpx.MockTransport(server)
+    said = await embedders.problem(embedder, key=key, transport=transport)
 
-
-@pytest.mark.asyncio
-async def test_openai_is_ready_with_a_key_and_nothing_asked() -> None:
-    openai = Embedder(provider=embedders.OPENAI, model="text-embedding-3-small")
-    assert await embedders.problem(openai, key="sk-x") is None
-    assert "OPENAI_API_KEY" in (await embedders.problem(openai) or "")
+    assert (said is None) if problem is None else (problem in (said or ""))
 
 
 # Whatever this stack's own servers, none, unless a case names one. The
@@ -212,12 +216,6 @@ def test_the_inference_components_embeddings_server_is_asked_unless_another_is_n
     # default (``speech_server.PUBLISHED``), not its container's.
     assert url(**served, EMBEDDINGS_HOST_PORT=None) == "http://127.0.0.1:8081"
     assert url() is None
-
-
-@pytest.mark.asyncio
-async def test_a_bare_model_name_is_its_latest_tag_and_no_other() -> None:
-    other = httpx.MockTransport(_Server(models=("nomic-embed-text:v1.5",)))
-    assert "ollama pull" in (await embedders.problem(OLLAMA, transport=other) or "")
 
 
 @pytest.mark.skipif(not _COMPONENT, reason="no inference component in this stack")

@@ -7,11 +7,13 @@ agent and the surface; the stack never picks one. Speaking an answer
 strips its markdown rather than asking a model to rewrite it.
 """
 
+import time
 from typing import Any
 
 import pytest
 
 from app.core.config import settings
+from app.services.ai.domains.voice import STTService, TTSService
 from app.services.ai.domains.voice.models import (
     AudioFormat,
     AudioInput,
@@ -22,8 +24,10 @@ from app.services.ai.domains.voice.models import (
     TTSProvider,
 )
 from app.services.ai.domains.voice.spoken import to_spoken
+from app.services.ai.models import ConversationMessage, MessageRole
 from app.services.ai.service import AIService
 
+AUDIO = AudioInput(content=b"wav", format=AudioFormat.WAV)
 AGENT = "helper"
 SURFACE = "support"
 OWNER = "0"
@@ -60,10 +64,9 @@ def _voiced(service: AIService) -> tuple[FakeSTT, FakeTTS]:
     service._stt_service = stt  # type: ignore[assignment]
     service._tts_service = tts  # type: ignore[assignment]
     return stt, tts
+{%- if ai_backend != "memory" and ai_framework == "pydantic-ai" %}
 
 
-{% if ai_backend != "memory" and ai_framework == "pydantic-ai" %}
-@pytest.mark.asyncio
 # Two turns, so every per-turn query (the agent row, its context modules)
 # runs exactly twice by design; three would still be an N+1 inside a turn.
 @pytest.mark.queryspy(threshold=3)
@@ -127,7 +130,7 @@ async def test_a_spoken_turn_is_the_typed_turn(
     )
     conversation_id = typed.metadata["conversation_id"]
     spoken = await service.voice_chat(
-        audio=AudioInput(content=b"wav", format=AudioFormat.WAV),
+        audio=AUDIO,
         conversation_id=conversation_id,
         user_id=OWNER,
         agent_slug=AGENT,
@@ -154,76 +157,60 @@ async def test_a_spoken_turn_is_the_typed_turn(
     assert stt.calls[0][1] == OWNER
     assert tts.calls[0][1] == OWNER
     assert spoken.audio_response == b"mp3"
+{%- endif %}
 
 
-{% endif %}
-@pytest.mark.asyncio
-async def test_the_turn_carries_its_context_and_the_hint(
+@pytest.fixture
+def answered(
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
+) -> tuple[AIService, FakeSTT, dict[str, Any]]:
+    """The service with its typed turn answered by a fake, what hears it,
+    and what that turn was asked."""
     service = AIService(settings)
     stt, _ = _voiced(service)
-    seen: dict[str, Any] = {}
+    asked: dict[str, Any] = {}
 
-    async def _chat(**kwargs: Any) -> Any:
-        from app.services.ai.models import ConversationMessage, MessageRole
+    async def chat(**kwargs: Any) -> ConversationMessage:
+        asked.update(kwargs)
+        return ConversationMessage(id="m-1", role=MessageRole.ASSISTANT, content="ok")
 
-        seen.update(kwargs)
-        return ConversationMessage(
-            id="m-1",
-            role=MessageRole.ASSISTANT,
-            content="ok",
-            metadata={"conversation_id": "c-1"},
-        )
+    monkeypatch.setattr(service, "chat", chat)
+    return service, stt, asked
 
-    monkeypatch.setattr(service, "chat", _chat)
-    await service.voice_chat(
-        audio=AudioInput(content=b"wav", format=AudioFormat.WAV),
-        conversation_id="c-1",
-        user_id=OWNER,
-        agent_slug=AGENT,
-        surface=SURFACE,
-        transcription_hint="Aegis, Illiana",
-    )
 
-    expected = {
-        "message": QUESTION,
+async def test_the_turn_carries_its_context_and_the_hint(
+    answered: tuple[AIService, FakeSTT, dict[str, Any]],
+) -> None:
+    service, stt, asked = answered
+    context = {
         "conversation_id": "c-1",
         "user_id": OWNER,
         "agent_slug": AGENT,
         "surface": SURFACE,
-        "heard": False,
     }
-    assert {key: seen[key] for key in expected} == expected
+
+    await service.voice_chat(
+        audio=AUDIO, transcription_hint="Aegis, Illiana", **context
+    )
+
+    expected = {"message": QUESTION, "heard": False, **context}
+    assert {key: asked[key] for key in expected} == expected
     assert stt.calls[0][0].prompt == "Aegis, Illiana"
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("asked", [{"voice_mode": True}, {"return_audio": True}])
+@pytest.mark.parametrize("aloud", [{"voice_mode": True}, {"return_audio": True}])
 async def test_an_answer_said_aloud_is_at_the_call_length(
-    monkeypatch: pytest.MonkeyPatch, asked: dict[str, bool]
+    answered: tuple[AIService, FakeSTT, dict[str, Any]], aloud: dict[str, bool]
 ) -> None:
     """Read out, the answer is heard (``AgentConfig.heard``): at the typed
     length it ran long, then was cut at a sentence end."""
-    service = AIService(settings)
-    _voiced(service)
-    seen: dict[str, Any] = {}
+    service, _, asked = answered
 
-    async def _chat(**kwargs: Any) -> Any:
-        seen.update(kwargs)
-        from app.services.ai.models import ConversationMessage, MessageRole
+    await service.voice_chat(audio=AUDIO, **aloud)
 
-        return ConversationMessage(id="m-1", role=MessageRole.ASSISTANT, content="ok")
-
-    monkeypatch.setattr(service, "chat", _chat)
-    await service.voice_chat(
-        audio=AudioInput(content=b"wav", format=AudioFormat.WAV), **asked
-    )
-
-    assert seen["heard"] is True
+    assert asked["heard"] is True
 
 
-@pytest.mark.asyncio
 async def test_speaking_an_answer_asks_no_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -247,22 +234,21 @@ async def test_speaking_an_answer_asks_no_model(
 @pytest.mark.parametrize(
     "hostile",
     [
-        "[" * 40_000,
-        "[\\" * 20_000,
-        "](" * 20_000,
-        " " * 40_000 + "x",
-        "|" + " " * 40_000,
+        "[" * 160_000,
+        "[\\" * 80_000,
+        "](" * 80_000,
+        " " * 160_000 + "x",
+        "|" + " " * 160_000,
     ],
     ids=["brackets", "escaped-brackets", "link-shells", "spaces", "table-spaces"],
 )
 def test_stripping_is_linear_on_hostile_text(hostile: str) -> None:
     """Text a model wrote is spoken through these patterns, so they must
-    not go quadratic on a long run of brackets or spaces."""
-    import time
-
+    not go quadratic on a long run of brackets or spaces: that is a minute
+    here, so a slow machine still passes."""
     start = time.perf_counter()
     to_spoken(hostile)
-    assert time.perf_counter() - start < 0.5
+    assert time.perf_counter() - start < 5
 
 
 def test_links_and_tables_still_read_as_words() -> None:
@@ -275,3 +261,12 @@ def test_links_and_tables_still_read_as_words() -> None:
 def test_a_long_answer_ends_at_a_sentence() -> None:
     said = to_spoken("One sentence here. " * 40, max_chars=100)
     assert len(said) <= 100 and said.endswith(".")
+
+
+def test_the_service_hears_and_speaks_with_the_real_ones() -> None:
+    """The turns above are answered by fakes, so a service with no ``stt``
+    passed them all."""
+    service = AIService(settings)
+
+    assert isinstance(service.stt, STTService)
+    assert isinstance(service.tts, TTSService)

@@ -17,11 +17,10 @@ from app.components.web_frontend import (
     overseer_map,
     overseer_zoom,
 )
-from app.core.ontology import system as ontology_system
 from app.core.ontology.model import Edge, EdgeKind, RouteNode
 from app.services.system import service_pieces
 from app.services.system.service_pieces import Piece
-from tests._ontology import model_of
+from tests._ontology import model_of, use_model
 from tests.web.dom import none, one, select, text
 from tests.web.overseer import page_html
 from tests.web.zoomed import LINES, PIECES, ROUTER, auth_opens, finding_of, zoomable
@@ -43,7 +42,7 @@ def _opened(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> TestClient:
         source="service:auth", target="component:database", kind=EdgeKind.CALLS
     )
     model = model_of([route], [calling])
-    monkeypatch.setattr(ontology_system, "current", lambda _=None: model)
+    use_model(monkeypatch, model)
     lacking = overseer_conformance.Conformance({}, {"service_auth": ["Tests"]})
     monkeypatch.setattr(overseer_conformance, "conformance", lambda: lacking)
     auth_opens(monkeypatch)

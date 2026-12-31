@@ -3,7 +3,6 @@ on, from that cloud's own metadata service, read once per process; where
 this project deploys to, from ``aegis deploy-provision``'s record; and the
 providers ``aegis`` knows, with what it can do on each."""
 
-import json
 from pathlib import Path
 
 import httpx
@@ -44,45 +43,43 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(hosting, "_running", None)
 
 
-async def test_a_hetzner_server_says_so() -> None:
-    transport = _cloud({"GET /hetzner/v1/metadata": httpx.Response(200, text=HETZNER)})
-    found = await hosting.running_on(transport=transport)
-    assert (found["key"], found["name"]) == ("hetzner", "Hetzner Cloud")
-    assert dict(found["facts"]) == {
-        "Location": "fsn1-dc14",
-        "Server": "48211907",
-        "IP": "203.0.113.7",
-    }
-    assert found["console"].startswith("https://console.hetzner.cloud")
+@pytest.mark.parametrize(
+    ("answers", "key", "facts", "console"),
+    [
+        (
+            {"GET /hetzner/v1/metadata": httpx.Response(200, text=HETZNER)},
+            "hetzner",
+            {"Location": "fsn1-dc14", "Server": "48211907", "IP": "203.0.113.7"},
+            "https://console.hetzner.cloud/",
+        ),
+        (
+            {"GET /metadata/v1.json": httpx.Response(200, json=DROPLET)},
+            "digitalocean",
+            {"Location": "nyc3", "Server": "512", "IP": "198.51.100.4"},
+            "https://cloud.digitalocean.com/droplets/512",
+        ),
+        (
+            {
+                "PUT /latest/api/token": httpx.Response(200, text="token"),
+                "GET /latest/dynamic/instance-identity/document": httpx.Response(
+                    200, json=EC2
+                ),
+            },
+            "aws",
+            {"Location": "us-east-1a", "Server": "i-0abc", "Type": "t3.small"},
+            "https://us-east-1.console.aws.amazon.com/ec2/home?region=us-east-1"
+            "#InstanceDetails:instanceId=i-0abc",
+        ),
+    ],
+    ids=["hetzner", "droplet", "ec2"],
+)
+async def test_a_clouds_server_says_which_and_links_to_it(
+    answers: dict[str, httpx.Response], key: str, facts: dict[str, str], console: str
+) -> None:
+    found = await hosting.running_on(transport=_cloud(answers))
 
-
-async def test_a_droplet_says_so() -> None:
-    transport = _cloud({"GET /metadata/v1.json": httpx.Response(200, json=DROPLET)})
-    found = await hosting.running_on(transport=transport)
-    assert found["key"] == "digitalocean"
-    assert dict(found["facts"]) == {
-        "Location": "nyc3",
-        "Server": "512",
-        "IP": "198.51.100.4",
-    }
-
-
-async def test_an_ec2_instance_says_so() -> None:
-    transport = _cloud(
-        {
-            "PUT /latest/api/token": httpx.Response(200, text="token"),
-            "GET /latest/dynamic/instance-identity/document": httpx.Response(
-                200, text=json.dumps(EC2)
-            ),
-        }
-    )
-    found = await hosting.running_on(transport=transport)
-    assert found["key"] == "aws"
-    assert dict(found["facts"]) == {
-        "Location": "us-east-1a",
-        "Server": "i-0abc",
-        "Type": "t3.small",
-    }
+    assert (found["key"], dict(found["facts"])) == (key, facts)
+    assert found["console"] == console
 
 
 @pytest.mark.parametrize(
@@ -96,26 +93,28 @@ async def test_no_cloud_is_local_or_self_hosted(
     assert (found["key"], found["name"]) == (None, name)
 
 
-async def test_local_wears_the_host_os_mark(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("build", "mark", "facts"),
+    [
+        ("dev", hosting.mark("archlinux.org"), [("OS", "Arch Linux")]),
+        ("abc1234", None, []),  # a server is not the machine that deployed it
+    ],
+)
+async def test_only_local_wears_the_host_os_mark(
+    monkeypatch: pytest.MonkeyPatch,
+    build: str,
+    mark: str | None,
+    facts: list[tuple[str, str]],
+) -> None:
     """``make serve`` names the machine's OS (the container only knows
     Linux): Local wears its mark, and says which."""
-    monkeypatch.setattr(settings, "BUILD_ID", "dev")
+    monkeypatch.setattr(settings, "BUILD_ID", build)
     monkeypatch.setenv("HOST_OS", "Arch Linux")
     monkeypatch.setenv("HOST_OS_URL", "https://archlinux.org/")
-    found = await hosting.running_on(transport=_cloud({}))
-    assert found["name"] == "Local"
-    assert found["logo"] == hosting.mark("archlinux.org")
-    assert ("OS", "Arch Linux") in found["facts"]
 
-
-async def test_a_server_never_wears_the_deploying_machines_os(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(settings, "BUILD_ID", "abc1234")
-    monkeypatch.setenv("HOST_OS", "macOS")
-    monkeypatch.setenv("HOST_OS_URL", "https://apple.com")
     found = await hosting.running_on(transport=_cloud({}))
-    assert (found["logo"], found["facts"]) == (None, [])
+
+    assert (found["logo"], found["facts"]) == (mark, facts)
 
 
 async def test_it_asks_once_per_process() -> None:

@@ -148,7 +148,7 @@ Redis and deploy installed:
 ```bash
 docker run --rm -d -p 6390:6379 --name error-test-redis redis:7-alpine
 export AEGIS_ERROR_TRACKING_REDIS_URL=redis://127.0.0.1:6390
-uv run pytest tests/services/test_error_store.py tests/services/test_ui_errors.py tests/web/test_overseer_errors_live.py -q
+uv run pytest tests/services/test_error_store.py tests/web/test_overseer_errors_live.py -q
 ```
 
 The Docker scenario needs that Redis too, and starts containers of its own from

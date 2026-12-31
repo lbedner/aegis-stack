@@ -95,8 +95,14 @@ PROFILE = Table(
 def seeded(tmp_path: Path) -> Engine:
     """A file database at ``tmp_path`` holding the tables, seeded."""
     found = create_engine(f"sqlite:///{tmp_path / 'rows.db'}")
-    META.create_all(found)
-    with found.begin() as conn:
+    seed(found)
+    return found
+
+
+def seed(engine: Engine) -> None:
+    """The tables made on ``engine``'s database, and seeded."""
+    META.create_all(engine)
+    with engine.begin() as conn:
         conn.execute(
             insert(ORG), [{"id": 3, "name": "Acme"}, {"id": 5, "name": "Initech"}]
         )
@@ -137,4 +143,3 @@ def seeded(tmp_path: Path) -> Engine:
             ],
         )
         conn.execute(insert(SLUG), [{"name": f"s{n:02}"} for n in range(30)])
-    return found

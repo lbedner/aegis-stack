@@ -18,12 +18,13 @@ from app.components.runner.models import CLAIMED, DONE
 from app.core.config import settings
 from app.services.meetings.domains.accounts import service as accounts
 from app.services.meetings.domains.actions.live import MEETING
-from app.services.meetings.domains.bot import card, transcript, voice
+from app.services.meetings.domains.bot import after, card, transcript, voice
 from app.services.meetings.domains.bot import run as bot
 from app.services.meetings.domains.bot.meet import CallState
 from app.services.meetings.models import (
     CAPTIONS,
     LEFT,
+    MOST_ERROR_CHARS,
     SHORTCUT,
     Caption,
     Meeting,
@@ -41,6 +42,7 @@ from tests._meetings import (
     bot_on,
     her_answer,
     hold_the_answers,
+    in_call,
     needs_her,
 )
 from tests._session import opens
@@ -50,35 +52,37 @@ pytestmark = pytest.mark.queryspy(allow_n_plus_one=True)
 
 
 @pytest.fixture
-def run(
-    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-) -> Callable[..., Any]:
-    """Run the bot against ``call`` on a meeting (a new Meet meeting unless
-    given), without waiting between looks; returns the meeting after."""
-
-    async def go(
-        call: FakeCall,
-        meeting: Meeting | None = None,
-        notes: Callable[[int], Any] | None = None,
-    ) -> Meeting:
-        if meeting is None:
-            meeting = await MeetingsService(async_db_session, None).request(
-                MEET, "Notes"
-            )
-        bot_on(monkeypatch, async_db_session, call, notes=notes)
-        await bot.run_meeting(meeting.id)  # type: ignore[arg-type]
-        await async_db_session.refresh(meeting)
-        return meeting
-
-    return go
-
-
-@pytest.fixture
 def meeting(async_db_session: AsyncSession) -> Callable[..., Any]:
     async def make() -> Meeting:
         return await MeetingsService(async_db_session, None).request(MEET, "Notes")
 
     return make
+
+
+@pytest.fixture
+def run(
+    async_db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    meeting: Callable[..., Any],
+) -> Callable[..., Any]:
+    """Run the bot against ``call`` on a meeting (a new Meet meeting unless
+    given), without waiting between looks, beating every ``beat`` seconds;
+    ``writers`` write what it comes to (``bot_on``). The meeting after."""
+
+    async def go(
+        call: FakeCall,
+        joining: Meeting | None = None,
+        beat: float = 0,
+        **writers: Callable[[int], Any],
+    ) -> Meeting:
+        joined = joining or await meeting()
+        bot_on(monkeypatch, async_db_session, call, **writers)
+        monkeypatch.setattr(bot, "BEAT_SECONDS", beat)
+        await bot.run_meeting(joined.id)
+        await async_db_session.refresh(joined)
+        return joined
+
+    return go
 
 
 async def test_it_joins_announces_itself_and_leaves_when_the_call_ends(
@@ -128,29 +132,93 @@ async def test_it_announces_itself_as_set_and_always_says_it_transcribes(
     )
 
 
-async def test_a_refused_join_fails_with_the_reason(run: Callable[..., Any]) -> None:
-    meeting: Meeting = await run(FakeCall([CallState.WAITING, CallState.REFUSED]))
+class Broken(FakeCall):
+    """A call whose page gives up as it asks to join."""
 
-    assert meeting.status == MeetingStatus.FAILED
-    assert "refused" in (meeting.failure_reason or "")
+    async def ask_to_join(self, bot_name: str) -> None:
+        # Playwright's errors carry their whole call log: kept whole, the
+        # failure was refused by Postgres and the meeting never said it failed.
+        raise TimeoutError("Locator.click: Timeout 5000ms exceeded." + " log" * 300)
 
 
-async def test_nobody_admitting_it_fails_after_the_wait(
-    run: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("call", "url", "why", "asked"),
+    [
+        (FakeCall([CallState.REFUSED]), MEET, "refused", True),
+        (FakeCall([CallState.WAITING]), MEET, "admitted", True),
+        (Broken([CallState.WAITING]), MEET, "Locator.click", False),
+        (FakeCall([CallState.IN_CALL]), "https://zoom.us/j/81234567890", "Zoom", False),
+    ],
+    ids=["refused", "never admitted", "broken", "not Meet"],
+)
+async def test_a_bot_that_does_not_get_in_fails_with_why(
+    run: Callable[..., Any],
+    async_db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    call: FakeCall,
+    url: str,
+    why: str,
+    asked: bool,
 ) -> None:
     monkeypatch.setattr(bot, "ADMIT_TIMEOUT_SECONDS", 0)
+    row = await MeetingsService(async_db_session, None).request(url, "Notes")
 
-    meeting: Meeting = await run(FakeCall([CallState.WAITING]))
+    meeting: Meeting = await run(call, row)
 
     assert meeting.status == MeetingStatus.FAILED
-    assert "admitted" in (meeting.failure_reason or "")
+    reason = meeting.failure_reason or ""
+    assert why in reason and len(reason) <= MOST_ERROR_CHARS
+    assert (call.asked_as is not None) is asked
 
 
-async def test_left_alone_it_leaves(
-    run: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+async def test_stopped_from_outside_it_has_left_and_writes_nothing(
+    async_db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    meeting: Callable[..., Any],
 ) -> None:
-    monkeypatch.setattr(bot, "ALONE_SECONDS", 0)
-    call = FakeCall([CallState.IN_CALL], people=[3, 1])
+    """The app shutting down cancels the run: the browser closes with it, so
+    the meeting is left, never in a call nobody is in. The page can write
+    its notes."""
+    row: Meeting = await meeting()
+    written: list[int] = []
+    in_it = asyncio.Event()
+
+    async def write(meeting_id: int) -> None:
+        written.append(meeting_id)
+
+    async def talking() -> None:
+        in_it.set()
+        await asyncio.Event().wait()
+
+    call = FakeCall([CallState.IN_CALL], during={"say": talking})
+    bot_on(monkeypatch, async_db_session, call, notes=write)
+    running = asyncio.create_task(bot.run_meeting(row.id))  # type: ignore[arg-type]
+    await asyncio.wait_for(in_it.wait(), 5)
+
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+
+    await async_db_session.refresh(row)
+    assert row.status == MeetingStatus.LEFT and row.left_at
+    assert written == []
+
+
+@pytest.mark.parametrize(
+    ("people", "waits"),
+    [
+        ([3, 1], "ALONE_SECONDS"),  # the others have gone
+        ([1], "WAIT_FOR_OTHERS_SECONDS"),  # nobody came
+    ],
+)
+async def test_left_alone_it_leaves(
+    run: Callable[..., Any],
+    monkeypatch: pytest.MonkeyPatch,
+    people: list[int],
+    waits: str,
+) -> None:
+    monkeypatch.setattr(bot, waits, 0)
+    call = FakeCall([CallState.IN_CALL], people=people)
 
     meeting: Meeting = await run(call)
 
@@ -210,17 +278,6 @@ async def test_a_moment_the_page_does_not_look_like_the_call_is_not_its_end(
     assert call.left and meeting.status == MeetingStatus.LEFT
 
 
-async def test_a_call_nobody_comes_to_it_leaves_in_the_end(
-    run: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(bot, "WAIT_FOR_OTHERS_SECONDS", 0)
-
-    call = FakeCall([CallState.IN_CALL], people=[1])
-    meeting: Meeting = await run(call)
-
-    assert call.left and meeting.status == MeetingStatus.LEFT
-
-
 async def test_asked_to_leave_in_the_call_it_leaves(
     run: Callable[..., Any], meeting: Callable[..., Any], async_db_session: AsyncSession
 ) -> None:
@@ -230,9 +287,9 @@ async def test_asked_to_leave_in_the_call_it_leaves(
         [CallState.IN_CALL], during={"say": lambda: svc.ask_to_leave(row.id)}
     )
 
-    after: Meeting = await run(call, row)
+    left: Meeting = await run(call, row)
 
-    assert call.left and after.status == MeetingStatus.LEFT
+    assert call.left and left.status == MeetingStatus.LEFT
 
 
 @pytest.fixture
@@ -274,10 +331,10 @@ async def test_asked_aloud_to_leave_it_says_goodbye_and_leaves(
         captions=[[Caption("1", "Dana", f"{row.bot_name}, please leave the call.")]],
     )
 
-    after: Meeting = await run(call, row)
+    done: Meeting = await run(call, row)
 
     assert "Leaving now, bye." in call.said
-    assert call.left and after.status == MeetingStatus.LEFT
+    assert call.left and done.status == MeetingStatus.LEFT
     assert set(looks) == {row.id}
 
 
@@ -288,13 +345,14 @@ async def test_asked_to_leave_before_it_starts_it_never_joins(
     finds it taken."""
     row: Meeting = await meeting()
     await MeetingsService(async_db_session, None).ask_to_leave(row.id)  # type: ignore[arg-type]
-    assert (await _status(async_db_session, row)) == MeetingStatus.LEFT
+    await async_db_session.refresh(row)
+    assert row.status == MeetingStatus.LEFT
     call = FakeCall([CallState.IN_CALL])
 
-    after: Meeting = await run(call, row)
+    done: Meeting = await run(call, row)
 
     assert call.asked_as is None
-    assert after.status == MeetingStatus.LEFT
+    assert done.status == MeetingStatus.LEFT
 
 
 async def test_a_meeting_another_run_has_is_left_to_it(
@@ -304,12 +362,7 @@ async def test_a_meeting_another_run_has_is_left_to_it(
     delivered again) finds it taken: no second bot, no notes, and the row
     as the first run (or the stale sweep) leaves it."""
     row: Meeting = await meeting()
-    await transition(
-        async_db_session,
-        row.id,  # type: ignore[arg-type]
-        MeetingStatus.IN_CALL,
-        from_=(MeetingStatus.REQUESTED,),
-    )
+    await in_call(async_db_session, meeting_id=row.id)
     written: list[int] = []
 
     async def write(meeting_id: int) -> None:
@@ -317,28 +370,10 @@ async def test_a_meeting_another_run_has_is_left_to_it(
 
     call = FakeCall([CallState.IN_CALL])
 
-    after: Meeting = await run(call, row, notes=write)
+    done: Meeting = await run(call, row, notes=write)
 
     assert call.asked_as is None and not written
-    assert after.status == MeetingStatus.IN_CALL
-
-
-async def test_a_long_failure_is_kept_cut_to_fit(
-    run: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Playwright's errors carry their whole call log: kept whole, the
-    failure was refused by Postgres and the meeting never said it failed."""
-    from app.services.meetings.models import MOST_ERROR_CHARS
-
-    async def stuck(*args: Any, **kwargs: Any) -> None:
-        raise TimeoutError("Locator.click: Timeout 5000ms exceeded." + " log" * 300)
-
-    monkeypatch.setattr(bot, "_join", stuck)
-    meeting = await run(FakeCall([CallState.IN_CALL]))
-
-    assert meeting.status == MeetingStatus.FAILED
-    reason = meeting.failure_reason or ""
-    assert reason.startswith("Locator.click") and len(reason) <= MOST_ERROR_CHARS
+    assert done.status == MeetingStatus.IN_CALL
 
 
 async def test_a_bot_that_cannot_be_started_fails_the_meeting_with_why(
@@ -369,10 +404,10 @@ async def test_a_leave_asked_while_joining_is_not_overwritten(
         [CallState.IN_CALL], during={"ask_to_join": lambda: svc.ask_to_leave(row.id)}
     )
 
-    after: Meeting = await run(call, row)
+    done: Meeting = await run(call, row)
 
     assert not call.said
-    assert after.status == MeetingStatus.LEFT
+    assert done.status == MeetingStatus.LEFT
 
 
 async def test_a_failure_written_elsewhere_stops_the_run_and_stands(
@@ -391,11 +426,11 @@ async def test_a_failure_written_elsewhere_stops_the_run_and_stands(
 
     call = FakeCall([CallState.IN_CALL], during={"say": failed_elsewhere})
 
-    after: Meeting = await run(call, row)
+    done: Meeting = await run(call, row)
 
     assert call.left
-    assert after.status == MeetingStatus.FAILED
-    assert after.failure_reason == "Failed by another process"
+    assert done.status == MeetingStatus.FAILED
+    assert done.failure_reason == "Failed by another process"
 
 
 async def test_a_run_beats_while_it_is_alive_however_long_a_step_takes(
@@ -471,52 +506,21 @@ async def _no_pages(*_args: Any) -> None:
     return None
 
 
-async def test_a_broken_call_fails_with_the_error(run: Callable[..., Any]) -> None:
-    class Broken(FakeCall):
-        async def ask_to_join(self, bot_name: str) -> None:
-            raise RuntimeError("the page never loaded")
-
-    meeting: Meeting = await run(Broken([CallState.WAITING]))
-
-    assert meeting.status == MeetingStatus.FAILED
-    assert "the page never loaded" in (meeting.failure_reason or "")
-
-
-async def test_only_meet_is_joined_for_now(
-    run: Callable[..., Any], async_db_session: AsyncSession
-) -> None:
-    zoom = await MeetingsService(async_db_session, None).request(
-        "https://zoom.us/j/81234567890"
-    )
-    call = FakeCall([CallState.IN_CALL])
-
-    meeting: Meeting = await run(call, zoom)
-
-    assert meeting.status == MeetingStatus.FAILED
-    assert "Zoom" in (meeting.failure_reason or "")
-    assert call.asked_as is None
-
-
 async def test_a_long_turn_keeps_its_start_and_lines_keep_when_they_were_said(
-    run: Callable[..., Any],
-    async_db_session: AsyncSession,
-    monkeypatch: pytest.MonkeyPatch,
+    run: Callable[..., Any], async_db_session: AsyncSession
 ) -> None:
     """Meet trims the start of a long turn as it grows; the line keeps it.
     Every line is written once, at the end, and still has the time it was
     first captioned, in the order they came."""
     call = FakeCall(
-        [CallState.IN_CALL] * 4 + [CallState.ENDED],
+        [CallState.IN_CALL] * 3 + [CallState.ENDED],
         captions=[
             [Caption("1", "William", SAID)],
             [Caption("1", "William", SHOWN), Caption("2", "Lisa", "Steve.")],
         ],
     )
-    bot_on(monkeypatch, async_db_session, call)
-    monkeypatch.setattr(bot, "BEAT_SECONDS", 3600)
 
-    meeting = await MeetingsService(async_db_session, None).request(MEET, "Notes")
-    await bot.run_meeting(meeting.id)  # type: ignore[arg-type]
+    meeting: Meeting = await run(call, beat=3600)
 
     lines = await MeetingsService(async_db_session, None).transcript(meeting)
     assert [(speaker, line.text) for speaker, line in lines] == [
@@ -555,49 +559,29 @@ async def test_what_is_said_is_kept_line_by_line(
     assert sorted(people.all()) == ["Ada", "Leonard"]
 
 
-async def test_once_it_has_left_the_notes_are_written(
-    run: Callable[..., Any],
-) -> None:
-    written: list[int] = []
-
-    async def write(meeting_id: int) -> None:
-        written.append(meeting_id)
-
-    meeting: Meeting = await run(
-        FakeCall([CallState.IN_CALL, CallState.ENDED]), notes=write
-    )
-
-    assert written == [meeting.id]
-
-
 async def test_after_the_notes_each_guide_and_the_series_are_written(
-    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    run: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """How to work with each person and what the series keeps coming back
     to both read the meeting's notes, so they come after them; what goes to
     the tracker comes last."""
-    order: list[str] = []
+    order: list[tuple[str, int]] = []
 
     def writes(what: str) -> Callable[[int], Any]:
         async def write(meeting_id: int) -> None:
-            order.append(what)
+            order.append((what, meeting_id))
 
         return write
 
-    bot_on(
-        monkeypatch,
-        async_db_session,
-        FakeCall([CallState.IN_CALL, CallState.ENDED]),
-        notes=writes("notes"),
-        guides=writes("guides"),
-        themes=writes("themes"),
-        tracked=writes("tracked"),
+    monkeypatch.setattr(after, "cleaner", lambda: writes("questions"))
+    writers = {what: writes(what) for what in ("notes", "guides", "themes", "tracked")}
+
+    meeting: Meeting = await run(
+        FakeCall([CallState.IN_CALL, CallState.ENDED]), **writers
     )
-    meeting = await MeetingsService(async_db_session, None).request(MEET, "Notes")
 
-    await bot.run_meeting(meeting.id)  # type: ignore[arg-type]
-
-    assert order == ["notes", "guides", "themes", "tracked"]
+    written = ["notes", "questions", "guides", "themes", "tracked"]
+    assert order == [(what, meeting.id) for what in written]
 
 
 async def test_what_it_hears_goes_to_whoever_was_talking(
@@ -639,10 +623,9 @@ async def test_how_long_each_speaker_was_heard_is_kept(
     assert heard["Ada"] > 0
 
 
-async def _status(session: AsyncSession, row: Meeting) -> MeetingStatus:
-    return (
-        await session.exec(select(Meeting.status).where(Meeting.id == row.id))
-    ).one()
+def _statuses(call: FakeCall) -> list[str]:
+    """What its card said it was doing, each change."""
+    return [shown["status"] for shown in call.cards if "status" in shown]
 
 
 async def test_it_joins_as_its_card_and_announces_itself_in_the_chat_only(
@@ -669,7 +652,7 @@ async def test_its_card_says_it_cannot_see_captions_and_that_it_leaves(
 
     await run(call)
 
-    statuses = [c["status"] for c in call.cards if "status" in c]
+    statuses = _statuses(call)
     assert statuses[0] == card.NO_CAPTIONS
     # Leaving, it is its own card again: no question left on it.
     assert call.cards[-1] == {
@@ -730,26 +713,32 @@ async def test_captions_meet_had_not_offered_yet_are_turned_on_later(
 
     await run(call)
 
-    statuses = [c["status"] for c in call.cards if "status" in c]
+    statuses = _statuses(call)
     assert call.captions_on
     assert statuses[0] == card.NO_CAPTIONS
     assert card.LISTENING in statuses
 
 
-def test_awaiting_her_answer_is_its_usual_pace() -> None:
-    """Her answer wakes the bot as it lands (``changes``), so awaiting it
-    needs no quick look (the page read and the database asked twice a
-    second); a line for her settling, or her answer playing, still does."""
-    assert bot.between(held=False, saying=False) == bot.POLL_SECONDS
-    assert bot.between(held=True, saying=False) == bot.QUICK_POLL_SECONDS
-    assert bot.between(held=False, saying=True) == bot.QUICK_POLL_SECONDS
+@pytest.mark.parametrize(
+    ("held", "saying", "quick"),
+    [
+        (False, False, False),
+        (True, False, True),  # a line for her is settling
+        (False, True, True),  # her answer is playing: a stop is heard at once
+    ],
+)
+def test_the_bot_looks_quickly_only_while_it_must(
+    held: bool, saying: bool, quick: bool
+) -> None:
+    """Each look reads the page and asks the database: awaiting her answer
+    is no reason for a quick one, for the answer wakes the bot as it lands."""
+    pace = bot.QUICK_POLL_SECONDS if quick else bot.POLL_SECONDS
+    assert bot.between(held=held, saying=saying) == pace
 
 
 async def test_a_change_wakes_the_bot_from_its_wait_at_once() -> None:
     """Between looks the bot waits, but a run changing (or a step of hers)
     wakes it: her answer is read, said and shown as it lands."""
-    import asyncio
-
     pulse = bot._Pulse(meeting_id=1)
     loop = asyncio.get_running_loop()
     loop.call_later(0.05, pulse.soon)
@@ -762,20 +751,17 @@ async def test_a_change_wakes_the_bot_from_its_wait_at_once() -> None:
 
 @needs_her
 async def test_a_question_heard_is_on_its_card_at_the_next_look(
-    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, answering: None
+    run: Callable[..., Any], answering: None
 ) -> None:
     """The card reads the runs in flight on a beat, or sooner once she
     takes a step: a quick answer with no step came and went between beats
     and never showed. A question heard is read at the next look."""
     asked = Caption("1", "Dana", "Hey Notes, who owns billing?")
     call = FakeCall([CallState.IN_CALL] * 4 + [CallState.ENDED], captions=[[], [asked]])
-    bot_on(monkeypatch, async_db_session, call)
-    monkeypatch.setattr(bot, "BEAT_SECONDS", 3600)  # one beat, as it joins
 
-    meeting = await MeetingsService(async_db_session, None).request(MEET, "Notes")
-    await bot.run_meeting(meeting.id)  # type: ignore[arg-type]
+    await run(call, beat=3600)  # one beat, as it joins
 
-    assert card.QUESTION_HEARD in [c["status"] for c in call.cards if "status" in c]
+    assert card.QUESTION_HEARD in _statuses(call)
 
 
 async def test_its_card_says_when_a_runner_is_answering(
@@ -792,9 +778,9 @@ async def test_its_card_says_when_a_runner_is_answering(
         during={"say": answering},
     )
 
-    await run(call, meeting=await async_db_session.get(Meeting, meeting_id))
+    await run(call, joining=await async_db_session.get(Meeting, meeting_id))
 
-    assert card.ANSWERING in [shown["status"] for shown in call.cards]
+    assert card.ANSWERING in _statuses(call)
 
 
 async def test_an_agents_picture_and_camera_setting_come_with_it(

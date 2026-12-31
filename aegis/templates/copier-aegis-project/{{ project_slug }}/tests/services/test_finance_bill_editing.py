@@ -185,6 +185,21 @@ class TestEditingTheCadence:
         assert updated.next_expected_date == date(2026, 8, 5)
 
     @pytest.mark.asyncio
+    async def test_editing_to_once_does_not_invent_a_date(
+        self, svc: FinanceService, async_db_session: AsyncSession
+    ) -> None:
+        """ "once" has no step, and inventing a due date for a debt would be
+        guessing when you owe someone money."""
+        stream = await self._bill_with_no_cadence(svc, async_db_session)
+
+        updated = await svc.update_recurring(
+            stream.id, owner_user_id=1, frequency="once"
+        )
+
+        assert updated is not None
+        assert (updated.frequency, updated.next_expected_date) == ("once", None)
+
+    @pytest.mark.asyncio
     async def test_an_explicit_due_date_still_wins(
         self, svc: FinanceService, async_db_session: AsyncSession
     ) -> None:

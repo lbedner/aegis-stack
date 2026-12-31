@@ -578,6 +578,12 @@
   the warning.
 - **Code finds a name spelled in its own keyword**, such as the `f` of
   `def f`.
+- **Illiana's review comment keeps every earlier review whole, and is always
+  posted.** From a pull request's third push on, an earlier review lost what
+  came after its first folded section and left its folds open, which hid the
+  reviews under it; a comment already in that state is put right on the next
+  push. A long earlier review, or a change that touches a great many parts,
+  could take the comment past GitHub's limit, so nothing was posted.
 
 ## [0.23.1] - 2026-12-23
 

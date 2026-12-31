@@ -7,43 +7,63 @@ checks) open the one session and pass it down.
 """
 
 from pathlib import Path
-import textwrap
+
+import pytest
 
 from app.services.system import patterns
 from app.services.system.service_patterns import SERVICE
-
-
-def _write(root: Path, relative: str, source: str) -> None:
-    path = root / relative
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(textwrap.dedent(source))
+from tests._files import write_source
+from tests._patterns import broken
 
 
 def _findings(root: Path) -> dict[str, list[str]]:
-    report = patterns.report(SERVICE, root)
-    return {rule.key: [i.label for i in rule.violations] for rule in report.rules}
+    return broken(patterns.report(SERVICE, root))
 
 
-def test_a_function_opening_its_own_session_is_flagged(tmp_path: Path) -> None:
-    _write(
-        tmp_path,
-        "notes/store.py",
-        """
-        async def save(text: str) -> None:
-            async with get_async_session() as session:
-                session.add(text)
-        """,
-    )
-    assert _findings(tmp_path)["takes-session"] == ["notes/store.py: save"]
+@pytest.mark.parametrize(
+    ("rule", "source", "flagged"),
+    [
+        (
+            "takes-session",
+            """
+            async def save(text: str) -> None:
+                async with get_async_session() as session:
+                    session.add(text)
+            """,
+            "save",
+        ),
+        (
+            "required-session",
+            """
+            class Store:
+                async def count(self, session: AsyncSession | None = None) -> int:
+                    return await session.scalar(select(1))
+            """,
+            "Store.count",
+        ),
+    ],
+    ids=["opens its own", "takes it if handed one"],
+)
+def test_a_function_not_handed_its_session_is_flagged(
+    tmp_path: Path, rule: str, source: str, flagged: str
+) -> None:
+    write_source(tmp_path, "notes/store.py", source)
+
+    assert _findings(tmp_path)[rule] == [f"notes/store.py: {flagged}"]
 
 
 def test_entry_points_may_open_the_session(tmp_path: Path) -> None:
     """A job, a health check, an agent's tool and a function marked
     ``@unit_of_work`` have no caller holding a session to hand down: each
     opens the one."""
-    modules = ("notes/jobs.py", "notes/health.py", "notes/health_store.py", "notes/tools.py")
+    modules = (
+        "notes/jobs.py",
+        "notes/health.py",
+        "notes/health_store.py",
+        "notes/tools.py",
+    )
     for module in modules:
-        _write(
+        write_source(
             tmp_path,
             module,
             """
@@ -52,7 +72,7 @@ def test_entry_points_may_open_the_session(tmp_path: Path) -> None:
                     await prune(session)
             """,
         )
-    _write(
+    write_source(
         tmp_path,
         "notes/lookups.py",
         """
@@ -63,7 +83,7 @@ def test_entry_points_may_open_the_session(tmp_path: Path) -> None:
         register_tool("note_tags", note_tags, effect="read")
         """,
     )
-    _write(
+    write_source(
         tmp_path,
         "notes/spoken.py",
         """
@@ -76,25 +96,12 @@ def test_entry_points_may_open_the_session(tmp_path: Path) -> None:
     assert _findings(tmp_path)["takes-session"] == []
 
 
-def test_an_optional_session_is_flagged(tmp_path: Path) -> None:
-    _write(
-        tmp_path,
-        "notes/store.py",
-        """
-        class Store:
-            async def count(self, session: AsyncSession | None = None) -> int:
-                return await session.scalar(select(1))
-        """,
-    )
-    assert _findings(tmp_path)["required-session"] == ["notes/store.py: Store.count"]
-
-
 def test_a_record_handed_back_as_a_dict_is_flagged(tmp_path: Path) -> None:
     """A model, not keys no type checker holds; a label's counts (``dict[str,
     int]``) are figures, not a record. A registered tool's answer is held
     too, whether it reads the database or not: its schema is what code mode
     and an MCP client are typed by."""
-    _write(
+    write_source(
         tmp_path,
         "notes/queries.py",
         """
@@ -111,7 +118,7 @@ def test_a_record_handed_back_as_a_dict_is_flagged(tmp_path: Path) -> None:
             return None
         """,
     )
-    _write(
+    write_source(
         tmp_path,
         "notes/lookups.py",
         """
@@ -143,7 +150,7 @@ def test_a_record_handed_back_as_a_dict_is_flagged(tmp_path: Path) -> None:
 
 
 def test_a_required_session_follows_and_becomes_the_example(tmp_path: Path) -> None:
-    _write(
+    write_source(
         tmp_path,
         "notes/store.py",
         """
@@ -160,6 +167,7 @@ def test_a_required_session_follows_and_becomes_the_example(tmp_path: Path) -> N
 
 
 def test_the_shipped_services_are_found() -> None:
-    report = patterns.report(SERVICE)
-    assert report.instances
-    assert all(i.label.split(": ")[0].endswith(".py") for i in report.instances)
+    """The app's own, by default: a read every stack ships is among them."""
+    found = {i.label for i in patterns.report(SERVICE).instances}
+
+    assert "system/ontology_reads.py: ontology" in found

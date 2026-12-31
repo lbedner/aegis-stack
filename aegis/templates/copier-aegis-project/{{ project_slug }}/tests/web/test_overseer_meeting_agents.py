@@ -11,9 +11,8 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.web_frontend import overseer_meetings
 from app.services.meetings.domains.accounts.service import keep_agent
-from app.services.meetings.models import MeetingStatus
-from app.services.meetings.service import MeetingsService, transition
-from tests._meetings import MEET, PIXEL_PNG, hold_the_bot, signed_in_state
+from app.services.meetings.service import MeetingsService
+from tests._meetings import MEET, PIXEL_PNG, hold_the_bot, in_call, signed_in_state
 from tests._secret_settings import use_store
 from tests.web.dom import location, none, one, select, text
 from tests.web.overseer import MEETINGS, overseer_with, page_html
@@ -39,12 +38,7 @@ async def test_each_agent_says_who_it_is_its_sign_in_and_where_it_is(
     meeting = await MeetingsService(async_db_session, None).request(
         MEET, "Work Notes", work.id
     )
-    await transition(
-        async_db_session,
-        meeting.id,  # type: ignore[arg-type]
-        MeetingStatus.IN_CALL,
-        from_=(MeetingStatus.REQUESTED,),
-    )
+    await in_call(async_db_session, meeting_id=meeting.id)
 
     rows = select(page_html(overseer, AGENTS), "#overseer-meeting-agents tbody tr")
 

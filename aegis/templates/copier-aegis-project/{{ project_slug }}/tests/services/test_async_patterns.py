@@ -7,11 +7,11 @@ import textwrap
 
 from app.services.system import patterns
 from app.services.system.async_patterns import ASYNC
-from tests._files import write_tree
+from tests._files import write_source, write_tree
 
 
 def _report(root: Path, source: str) -> patterns.Report:
-    write_tree(root, {"maps/draw.py": textwrap.dedent(source)})
+    write_source(root, "maps/draw.py", source)
     return patterns.report(ASYNC, root)
 
 

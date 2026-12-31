@@ -10,6 +10,7 @@ a service's standard files instead of in a package under ``domains/``.
 
 import importlib
 import importlib.util
+import re
 
 from fastapi import FastAPI
 
@@ -114,6 +115,19 @@ def test_every_name_taken_from_a_facade_is_one_it_offers() -> None:
             ):
                 missing.add(f"{module.path}: {full}")
     assert not missing, sorted(missing)
+
+
+def test_every_module_looked_up_by_name_is_a_standard_part() -> None:
+    """A file the app finds by its name in every service (``tools``,
+    ``models``, ``sources``...) is part of the standard, never a loose
+    module: one list, so a new convention cannot miss it."""
+    looked_up = {
+        name
+        for path in (source_index.ROOT / "app").rglob("*.py")
+        for name in re.findall(r'modules_named\(services, "(\w+)"\)', path.read_text())
+    }
+    assert looked_up and looked_up <= set(service_parts.PIECES)
+    assert "sources" in service_parts.PIECES  # research plugins' registrations
 
 
 def test_the_shipped_app_breaks_no_enforced_route_rule(app: FastAPI) -> None:

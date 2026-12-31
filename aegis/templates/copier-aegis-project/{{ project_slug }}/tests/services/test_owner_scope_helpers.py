@@ -10,8 +10,12 @@ column here is a stand-in that records the comparison rather than a
 SQLAlchemy column.
 """
 
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from typing import Any
+
+import pytest
 
 from app.services.shared.queries import (
     owner_filters,
@@ -39,28 +43,26 @@ class _Column:
         return _Clause(("owner is", other))
 
 
-def test_an_owner_scopes_to_that_owner() -> None:
-    assert owner_filters(_Column(), 7) == [("owner ==", 7)]
-
-
-def test_no_owner_filters_nothing() -> None:
-    assert owner_filters(_Column(), None) == []
-
-
-def test_an_owner_sees_the_shared_rows_and_their_own() -> None:
-    assert visible_to(_Column(), 7) == [("or", ("owner is", None), ("owner ==", 7))]
-
-
-def test_no_owner_sees_everything() -> None:
-    assert visible_to(_Column(), None) == []
-
-
-def test_no_owner_is_stored_as_zero() -> None:
-    assert stored_owner(None) == 0
-
-
-def test_an_owner_is_stored_as_itself() -> None:
-    assert stored_owner(7) == 7
+@pytest.mark.parametrize(
+    ("helper", "owner", "result"),
+    [
+        (partial(owner_filters, _Column()), 7, [("owner ==", 7)]),
+        (partial(owner_filters, _Column()), None, []),
+        # The shared rows and their own.
+        (
+            partial(visible_to, _Column()),
+            7,
+            [("or", ("owner is", None), ("owner ==", 7))],
+        ),
+        (partial(visible_to, _Column()), None, []),
+        (stored_owner, 7, 7),
+        (stored_owner, None, 0),
+    ],
+)
+def test_what_an_owner_means_to_each_helper(
+    helper: Callable[[int | None], Any], owner: int | None, result: Any
+) -> None:
+    assert helper(owner) == result
 
 
 class _Timestamp:

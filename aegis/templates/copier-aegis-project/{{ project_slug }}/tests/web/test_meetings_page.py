@@ -37,6 +37,7 @@ from tests._meetings import (
     ended,
     hold_the_bot,
     hold_the_writer,
+    parts_are,
 )
 from tests._session import statements
 from tests.web.dom import location, none, one, select, text
@@ -469,21 +470,10 @@ async def test_a_line_naming_a_part_offers_what_it_is(
     """A line that names a part of the system gets a chip asking her what it
     is, once a turn: the part rides the ask, so she answers about it."""
     from app.components.web_frontend.routes import meetings as page
-    from app.core.ontology.model import Kind, PartNode
     from app.core.parts import Category
-    from app.services.meetings.domains.actions import about
-    from app.services.meetings.domains.actions.heard import Heard, heard
 
-    parts = (
-        PartNode(kind=Kind.COMPONENT, name="scheduler", category=Category.COMPUTE),
-        PartNode(kind=Kind.COMPONENT, name="cache", category=Category.DATA),
-    )
     monkeypatch.setattr(page, "asks_about", lambda: True)
-
-    async def heard_here() -> Heard:
-        return heard(parts)
-
-    monkeypatch.setattr(about, "heard_here", heard_here)
+    parts_are(monkeypatch, scheduler=Category.COMPUTE, cache=Category.DATA)
     meeting_id, lines = await ended(
         async_db_session,
         acting_owner_user_id,

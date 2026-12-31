@@ -20,7 +20,7 @@ from app.services.meetings.domains.notes.service import NOTES_WITHIN, keep_failu
 from app.services.meetings.models import JOIN, LABEL, NOT_DONE, MeetingStatus
 from app.services.meetings.service import MeetingsService
 from tests._changes import announced
-from tests._meetings import a_meeting, said
+from tests._meetings import a_meeting, in_call, said
 
 
 async def test_each_thing_a_page_shows_of_a_call_is_announced(
@@ -99,9 +99,7 @@ async def test_a_meeting_whose_bot_died_is_announced_by_the_sweep(
     meeting_id = await a_meeting(async_db_session)
     assert await announced(fail_interrupted(async_db_session)) == set()
 
-    await transition(
-        async_db_session, meeting_id, MeetingStatus.IN_CALL, from_=NOT_DONE
-    )
+    await in_call(async_db_session, meeting_id=meeting_id)
     meeting = await MeetingsService(async_db_session, None).get(meeting_id)
     meeting.seen_at = utcnow() - timedelta(seconds=STALE_SECONDS + 1)
     await async_db_session.commit()

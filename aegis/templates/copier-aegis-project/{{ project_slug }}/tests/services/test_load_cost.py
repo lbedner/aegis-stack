@@ -2,6 +2,9 @@
 each one loaded alone in a fresh Python on top of the app's core, measured
 by one process of many in the background, kept per build."""
 
+from importlib.util import module_from_spec, spec_from_file_location
+import inspect
+from pathlib import Path
 import time
 from uuid import uuid4
 
@@ -156,6 +159,24 @@ async def test_a_module_is_loaded_in_a_fresh_python() -> None:
     assert 0 < read.before <= read.after
 
 
+@pytest.mark.parametrize(
+    ("script", "why"),
+    [
+        ("raise SystemExit('out of memory')", "out of memory"),  # as it said it
+        ("", "no reading"),
+        ("print('loading...')", "no reading"),
+    ],
+)
+async def test_a_load_that_gives_no_reading_says_why(
+    monkeypatch: pytest.MonkeyPatch, script: str, why: str
+) -> None:
+    """``measure`` leaves that part out and goes on to the next."""
+    monkeypatch.setattr(load_cost, "_SCRIPT", script)
+
+    with pytest.raises(load_cost.LoadError, match=why):
+        await load_cost._load("decimal", [])
+
+
 def test_every_service_and_the_webservers_components_are_measured() -> None:
     """Keyed as the name registry keys them; the worker's and the
     scheduler's entry points are their own processes'."""
@@ -201,14 +222,24 @@ def test_a_part_is_measured_on_top_of_the_parts_it_uses() -> None:
     assert load_cost.uses("app.services.ai", imported) == []
 
 
-def test_the_way_of_measuring_covers_which_parts_count_as_used() -> None:
-    """The cache keeps a build's measurement, and a development build is
-    always ``dev``: the key's fingerprint covers the script and the rule
-    for what a part is measured on top of, or a change to that rule shows
-    the old rule's figures for a day."""
-    import hashlib
-    import inspect
+@pytest.mark.parametrize("part", ["the script", "what counts as used"])
+def test_a_change_to_either_half_of_the_measuring_is_a_new_way(
+    tmp_path: Path, part: str
+) -> None:
+    """A development build is always ``dev``: a way not told from the old
+    one shows its figures for a day."""
+    source = inspect.getsource(load_cost)
+    if part == "the script":
+        changed = source.replace('_SCRIPT = f"""\n', '_SCRIPT = f"""\n# new\n')
+    else:
+        rule = inspect.getsource(load_cost.uses)
+        changed = source.replace(rule, rule + "    return []\n")
+    assert changed != source
+    (tmp_path / "changed.py").write_text(changed)
+    name = f"{load_cost.__package__}.changed"  # beside it, for its imports
+    spec = spec_from_file_location(name, tmp_path / "changed.py")
+    assert spec and spec.loader
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
 
-    method = load_cost._SCRIPT + inspect.getsource(load_cost.uses)
-    expected = hashlib.sha1(method.encode(), usedforsecurity=False).hexdigest()[:8]
-    assert expected == load_cost._METHOD
+    assert module._METHOD != load_cost._METHOD

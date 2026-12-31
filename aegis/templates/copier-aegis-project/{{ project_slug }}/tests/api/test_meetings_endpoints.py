@@ -9,8 +9,7 @@ import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.meetings.domains.people.participants import keep_heard
-from app.services.meetings.models import Commitment, MeetingStatus, Notes
-from app.services.meetings.service import MeetingsService, transition
+from app.services.meetings.models import Commitment, Notes
 from tests._audit import as_admin, let_into_overseer
 from tests._meetings import (
     MEET,
@@ -18,6 +17,7 @@ from tests._meetings import (
     ended,
     hold_the_bot,
     hold_the_writer,
+    in_call,
     someone_else,
 )
 
@@ -181,14 +181,7 @@ async def test_the_admin_deletes_a_meeting_but_not_one_the_bot_is_in(
 ) -> None:
     done, _ = await _theirs(async_db_session)
     owner = await someone_else(async_db_session)
-    live = await MeetingsService(async_db_session, owner).request(MEET)
-    live_id: int = live.id  # type: ignore[assignment]
-    await transition(
-        async_db_session,
-        live_id,
-        MeetingStatus.IN_CALL,
-        from_=(MeetingStatus.REQUESTED,),
-    )
+    live_id = await in_call(async_db_session, owner)
 
     assert admin.delete(f"{ADMIN}/{done}").status_code == 204
     assert admin.get(f"{ADMIN}/{done}").status_code == 404

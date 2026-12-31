@@ -33,9 +33,9 @@ def svc(
     return TrackerService(async_db_session)
 
 
-async def _kept(svc: TrackerService) -> int:
+async def _kept(svc: TrackerService, location: str = "acme/app") -> int:
     """A source holding a milestone, two issues and a pull request."""
-    source = await svc.add_source("github", "acme/app")
+    source = await svc.add_source("github", location)
     assert source.id is not None
     svc.db.add(TrackerMilestone(source_id=source.id, key="7", title="Launch"))
     svc.db.add_all(
@@ -105,13 +105,29 @@ async def test_items_are_found_by_any_of_what_they_say(svc: TrackerService) -> N
     assert rest == every[1:]
 
 
-async def test_removing_a_source_takes_what_it_held(svc: TrackerService) -> None:
-    source_id = await _kept(svc)
+async def test_a_source_is_asked_for_alone(svc: TrackerService) -> None:
+    """Two repositories number their work alike."""
+    app, site = await _kept(svc), await _kept(svc, "acme/site")
+
+    for source_id in (app, site):
+        found = await svc.items(source_id=source_id)
+        assert [i.source_id for i in found] == [source_id] * 2
+        [milestone] = await svc.milestones(source_id=source_id, state="open")
+        assert milestone.source_id == source_id
+    assert await svc.milestones(source_id=app, state="closed") == []
+    assert len(await svc.items()) == 4
+
+
+async def test_removing_a_source_takes_what_it_held_and_no_more(
+    svc: TrackerService,
+) -> None:
+    source_id, other = await _kept(svc), await _kept(svc, "acme/site")
+
     await svc.remove_source(source_id)
 
-    assert await svc.sources() == []
-    assert await svc.items(pull_requests=True) == []
-    assert await svc.milestones() == []
+    assert [s.id for s in await svc.sources()] == [other]
+    left = [*await svc.items(pull_requests=True), *await svc.milestones()]
+    assert [row.source_id for row in left] == [other] * 4
     with pytest.raises(SourceNotFoundError):
         await svc.remove_source(source_id)
 
@@ -135,7 +151,8 @@ async def test_bug_weeks_count_what_opened_and_closed(
     """Open now and a week ago, and each of the last eight weeks' new and
     closed, from the items labeled ``bug``; pull requests are left out."""
     source = TrackerSource(provider="github", location="acme/app", synced_at=utcnow())
-    async_db_session.add(source)
+    other = TrackerSource(provider="github", location="acme/site")  # never read
+    async_db_session.add_all([source, other])
     await async_db_session.flush()
     ago = lambda days: None if days is None else utcnow() - timedelta(days=days)  # noqa: E731
     for key, (opened, closed, labels, pull) in enumerate(
@@ -161,10 +178,18 @@ async def test_bug_weeks_count_what_opened_and_closed(
                 pull_request=pull,
             )
         )
+    elsewhere = TrackerItem(
+        source_id=other.id, key="1", title="Theirs", labels=["bug"], opened_at=ago(3)
+    )
+    async_db_session.add(elsewhere)
     await async_db_session.commit()
 
-    found = await bug_weeks(async_db_session)
+    found = await bug_weeks(async_db_session, source.id)
+    every = await bug_weeks(async_db_session)
+    theirs = await bug_weeks(async_db_session, other.id)
 
+    assert (every.open, every.synced) == (3, True)
+    assert (theirs.open, theirs.synced) == (1, False)
     assert (found.open, found.open_before, found.synced) == (2, 2, True)
     assert found.opened == [0, 0, 0, 0, 0, 0, 2, 1]
     assert found.closed == [0, 0, 0, 0, 0, 0, 1, 1]

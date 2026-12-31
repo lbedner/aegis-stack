@@ -4,13 +4,13 @@ and Flet; and, where there is nothing to read, why. The containers sampler
 (``ui_runtime.sample``) reads every container once a tick and every viewer
 is served from that one reading."""
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
 
 from app.core import series
 from app.core.config import settings
-from app.core.runtime import Instance
 from app.services.system import ui_runtime
 from tests._fake_runtime import (
     REDIS,
@@ -20,6 +20,12 @@ from tests._fake_runtime import (
     FakeRuntime,
     use_runtime,
 )
+
+
+@pytest.fixture(autouse=True)
+def fake(monkeypatch: pytest.MonkeyPatch) -> FakeRuntime:
+    """The cache's one container; a test with others puts them in its place."""
+    return use_runtime(monkeypatch, FakeRuntime(REDIS))
 
 
 async def test_a_page_lists_its_own_containers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -38,33 +44,31 @@ async def test_a_page_lists_its_own_containers(monkeypatch: pytest.MonkeyPatch) 
     assert "w1" in fake.asked and "w2" not in fake.asked
 
 
-async def test_without_a_deploy_target_it_says_what_is_missing(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("runtime", "page", "why"),
+    [
+        (FakeRuntime(REDIS, backend_name="none"), "redis", "aegis add deploy"),
+        (FakeRuntime(REDIS), "database", "No container"),
+        (FakeRuntime(fail=True), "redis", "socket proxy"),
+    ],
+    ids=["no deploy target", "no container", "unreachable"],
+)
+async def test_with_nothing_to_list_a_page_says_why(
+    monkeypatch: pytest.MonkeyPatch, runtime: FakeRuntime, page: str, why: str
 ) -> None:
-    use_runtime(monkeypatch, FakeRuntime(REDIS, backend_name="none"))
-    view = await ui_runtime.containers("redis")
-    assert view["rows"] == [] and "aegis add deploy" in view["note"]
+    use_runtime(monkeypatch, runtime)
+
+    view = await ui_runtime.containers(page)
+
+    assert view["rows"] == [] and why in view["note"]
 
 
-async def test_a_page_with_no_container_says_so(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    use_runtime(monkeypatch, FakeRuntime(REDIS))
-    view = await ui_runtime.containers("database")
-    assert view["rows"] == [] and "No container" in view["note"]
-
-
-async def test_an_unreachable_runtime_says_why(monkeypatch: pytest.MonkeyPatch) -> None:
-    use_runtime(monkeypatch, FakeRuntime(fail=True))
-    view = await ui_runtime.containers("redis")
-    assert view["rows"] == [] and "socket proxy" in view["note"]
-
-
-def test_a_component_names_its_page() -> None:
-    assert ui_runtime.page_of("backend") == "server"
-    assert ui_runtime.page_of("cache") == "redis"
-    assert ui_runtime.page_of("worker") == "worker"
-    assert ui_runtime.page_of("auth") is None
+@pytest.mark.parametrize(
+    ("component", "page"),
+    [("backend", "server"), ("cache", "redis"), ("worker", "worker"), ("auth", None)],
+)
+def test_a_component_names_its_page(component: str, page: str | None) -> None:
+    assert ui_runtime.page_of(component) == page
 
 
 async def test_one_reading_serves_every_viewer(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -98,7 +102,6 @@ async def test_a_restart_between_readings_is_an_event(
 ) -> None:
     """Each reading is compared with the last (``container_events``): a
     container whose uptime started over restarted, a point on Events."""
-    use_runtime(monkeypatch, FakeRuntime(REDIS))
     row = (await ui_runtime.sample()).latest["redis"]["rows"][0]
     uptime = (row["uptime_seconds"] or 0) + 3600
     earlier = {"redis": {"rows": [row | {"uptime_seconds": uptime}], "note": None}}
@@ -117,7 +120,6 @@ async def test_a_page_offers_a_day_where_its_charts_keep_history(
     """The windows follow the charts a page draws: its containers' keep a
     week; a server outside Docker reports only its hour. A page that can be
     either offers what it draws now (Ollama in a container keeps history)."""
-    use_runtime(monkeypatch, FakeRuntime(REDIS))
     await series.sample(ui_runtime.CONTAINERS)
     week = series.HISTORY_WINDOWS
     assert await ui_runtime.window_of("redis", "86400") == (86400, week)
@@ -132,40 +134,28 @@ async def test_a_page_offers_a_day_where_its_charts_keep_history(
     )
 
 
-async def test_a_section_can_leave_its_charts_undrawn(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_section_can_leave_its_charts_undrawn() -> None:
     """A long window's charts change once a tier step: a live view between
     steps reads the cards alone."""
-    use_runtime(monkeypatch, FakeRuntime(REDIS))
     view, charts = await ui_runtime.section("redis", 86400, draw=False)
     assert view["rows"] and charts is None
 
 
-async def test_a_section_draws_only_the_charts_asked_for(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_section_draws_only_the_charts_asked_for() -> None:
     """A server's Overview leads with ``OVERVIEW_CHARTS``: the rest are
     neither drawn nor handed back."""
-    use_runtime(monkeypatch, FakeRuntime(REDIS))
     _, drawn = await ui_runtime.section("redis", only=ui_runtime.OVERVIEW_CHARTS)
     assert drawn and {c["key"] for c in drawn} <= set(ui_runtime.OVERVIEW_CHARTS)
 
 
-async def test_reading_a_page_marks_the_sampler_watched(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    use_runtime(monkeypatch, FakeRuntime(REDIS))
+async def test_reading_a_page_marks_the_sampler_watched() -> None:
     await ui_runtime.containers("redis")
     assert await series.watched(ui_runtime.SAMPLER)
 
 
-async def test_an_agents_read_leaves_the_sampler_at_its_idle_pace(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_an_agents_read_leaves_the_sampler_at_its_idle_pace() -> None:
     """An agent asking about a part reads the last sample: no one is
     watching the page, so Docker is not read at full pace for it."""
-    use_runtime(monkeypatch, FakeRuntime(REDIS))
     await series.sample(ui_runtime.CONTAINERS)
     view = await ui_runtime.sampled("redis")
     assert view["rows"] and not await series.watched(ui_runtime.SAMPLER)
@@ -193,10 +183,7 @@ async def test_without_a_deploy_target_the_sampler_reads_nothing(
     assert (reading.values, reading.latest, fake.listed) == ({}, None, 0)
 
 
-async def test_the_charts_cover_the_window_asked_for(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    use_runtime(monkeypatch, FakeRuntime(REDIS))
+async def test_the_charts_cover_the_window_asked_for() -> None:
     drawn = await ui_runtime.charts("redis", window=1800)
     assert drawn is not None
     cpu, *_ = drawn
@@ -207,11 +194,10 @@ async def test_the_charts_cover_the_window_asked_for(
 
 
 async def test_before_the_first_sample_viewers_share_one_read(
-    monkeypatch: pytest.MonkeyPatch,
+    fake: FakeRuntime,
 ) -> None:
     """The fallback read goes through the sampler (claimed, and kept as its
     latest), so a second viewer does not read the runtime again."""
-    fake = use_runtime(monkeypatch, FakeRuntime(REDIS))
     await ui_runtime.containers("redis")
     await ui_runtime.containers("redis")
     assert fake.listed == 1
@@ -223,7 +209,6 @@ async def test_network_and_disk_chart_as_bytes_per_second(
     """Docker counts network and disk in running totals; the charts read the
     rate between two readings, one line per direction, and a total that
     went down (the container restarted) is no rate at all."""
-    use_runtime(monkeypatch, FakeRuntime(REDIS))
     clock = [1000.0]
     monkeypatch.setattr(series.time, "time", lambda: clock[0])
     base = "redis:app-redis-1:"
@@ -302,7 +287,6 @@ async def test_cpu_and_memory_say_when_they_pass_their_threshold(
     limit, CPU of the cores it can use."""
     monkeypatch.setattr(settings, "MEMORY_THRESHOLD_PERCENT", 30.0)  # 25% >= 24
     monkeypatch.setattr(settings, "CPU_THRESHOLD_PERCENT", 10.0)  # 12.5% >= 10
-    use_runtime(monkeypatch, FakeRuntime(REDIS))
     (row,) = (await ui_runtime.containers("redis"))["rows"]
     assert (row["memory_status"], row["cpu_status"]) == ("warning", "unhealthy")
 
@@ -313,7 +297,6 @@ async def test_cpu_and_memory_charts_mark_where_warning_and_alert_begin(
     monkeypatch.setattr(settings, "MEMORY_THRESHOLD_PERCENT", 90.0)
     monkeypatch.setattr(settings, "CPU_THRESHOLD_PERCENT", 80.0)
     monkeypatch.setattr(series, "GUIDE_REACH", float("inf"))  # every one, in reach
-    use_runtime(monkeypatch, FakeRuntime(REDIS))
     await ui_runtime.containers("redis")  # the reading the limits come from
     charts = {c["key"]: c["data"] for c in await ui_runtime.charts("redis")}
     limit = STATS.memory_limit
@@ -335,7 +318,6 @@ async def test_where_a_warning_starts_is_a_setting(
     a 40% memory threshold warns from 20%, on the figure and the chart."""
     monkeypatch.setattr(settings, "WARNING_PERCENT_OF_THRESHOLD", 50.0)
     monkeypatch.setattr(settings, "MEMORY_THRESHOLD_PERCENT", 40.0)
-    use_runtime(monkeypatch, FakeRuntime(REDIS))
     (row,) = (await ui_runtime.containers("redis"))["rows"]  # 25% used
     assert row["memory_status"] == "warning"
     charts = {c["key"]: c["data"] for c in await ui_runtime.charts("redis")}
@@ -344,27 +326,24 @@ async def test_where_a_warning_starts_is_a_setting(
 
 
 @pytest.mark.parametrize(
-    ("state", "health", "label", "status"),
+    ("changed", "label", "status"),
     [
-        ("running", None, "running", "healthy"),
+        ({}, "running", "healthy"),
         # Running while Docker's healthcheck on it fails: it still serves.
-        ("running", "unhealthy", "unhealthy", "warning"),
-        ("restarting", None, "restarting", "warning"),
-        ("exited", None, "exited", "unhealthy"),
+        ({"health": "unhealthy"}, "unhealthy", "warning"),
+        ({"state": "restarting"}, "restarting", "warning"),
+        ({"state": "exited"}, "exited", "unhealthy"),
+        ({"state": "exited", "exit_code": 137}, "exited (137)", "unhealthy"),
     ],
 )
 async def test_a_containers_state_is_judged_once_for_both_uis(
     monkeypatch: pytest.MonkeyPatch,
-    state: str,
-    health: str | None,
+    changed: dict[str, Any],
     label: str,
     status: str,
 ) -> None:
     """Its word and status (``state_status``, read the way ``cpu_status``
     is) come with the row, so htmx and Flet colour it alike."""
-    one = Instance(
-        id="r1", name="app-redis-1", service="redis", state=state, health=health
-    )
-    use_runtime(monkeypatch, FakeRuntime(one))
+    use_runtime(monkeypatch, FakeRuntime(replace(REDIS, **changed)))
     (row,) = (await ui_runtime.containers("redis"))["rows"]
     assert (row["state"], row["state_status"]) == (label, status)

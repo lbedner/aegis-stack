@@ -147,54 +147,68 @@ def test_a_schema_name_that_is_not_one_is_refused() -> None:
         supabase_twin.names_of("public; drop")
 
 
-async def test_unset_it_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    kept: list[Any] = []
-    monkeypatch.setattr(supabase_twin.kept_outside, "keep", _keeps(kept))
+class Project:
+    """The outside project: what it answers each read with, what it was
+    asked, and the snapshots kept of it."""
 
+    def __init__(self) -> None:
+        self.answers = {
+            "tables": httpx.Response(200, json=TABLES),
+            "links": httpx.Response(200, json=LINKS),
+            "functions": httpx.Response(200, json=FUNCTIONS),
+        }
+        self.asked: list[httpx.Request] = []
+        self.kept: list[tuple[str, list[Any], list[Any]]] = []
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        self.asked.append(request)
+        sql = json.loads(request.content)["query_text"]
+        if "supabase_manager" in sql:
+            return self.answers["functions"]
+        return self.answers["links" if "pg_constraint" in sql else "tables"]
+
+    async def keep(self, system: str, nodes: Any, edges: Any) -> None:
+        self.kept.append((system, list(nodes), list(edges)))
+
+    async def read(self) -> None:
+        """The nightly job, set up to read it."""
+        with secret_settings(*SET_UP) as s:
+            for name, value in SET_UP.items():
+                setattr(s, name, value)
+            await supabase_twin.supabase_twin_job()
+
+
+@pytest.fixture
+def project(monkeypatch: pytest.MonkeyPatch) -> Project:
+    found = Project()
+    transport = httpx.MockTransport(found.answer)
+    monkeypatch.setattr(
+        supabase_twin, "_client", lambda: httpx.AsyncClient(transport=transport)
+    )
+    monkeypatch.setattr(supabase_twin.kept_outside, "keep", found.keep)
+    monkeypatch.setattr(edges_http, "HOSTS", dict(edges_http.HOSTS))
+    return found
+
+
+async def test_unset_it_reads_nothing(project: Project) -> None:
     with secret_settings(*SET_UP):
         await supabase_twin.supabase_twin_job()
 
-    assert kept == []
+    assert (project.asked, project.kept) == ([], [])
 
 
 async def test_the_job_reads_through_the_read_only_rpc_and_keeps_the_snapshot(
-    monkeypatch: pytest.MonkeyPatch,
+    project: Project,
 ) -> None:
-    asked: list[httpx.Request] = []
+    await project.read()
 
-    def answer(request: httpx.Request) -> httpx.Response:
-        asked.append(request)
-        sql = json.loads(request.content)["query_text"]
-        if "supabase_manager" in sql:
-            return httpx.Response(200, json=FUNCTIONS)
-        if "pg_constraint" in sql:
-            return httpx.Response(200, json=LINKS)
-        return httpx.Response(200, json=TABLES)
-
-    monkeypatch.setattr(
-        supabase_twin,
-        "_client",
-        lambda: httpx.AsyncClient(transport=httpx.MockTransport(answer)),
-    )
-    kept: list[Any] = []
-    monkeypatch.setattr(supabase_twin.kept_outside, "keep", _keeps(kept))
-    monkeypatch.setattr(edges_http, "HOSTS", dict(edges_http.HOSTS))
-
-    with secret_settings(*SET_UP) as s:
-        for name, value in SET_UP.items():
-            setattr(s, name, value)
-        await supabase_twin.supabase_twin_job()
-
+    asked = project.asked
+    queries = [json.loads(r.content)["query_text"] for r in asked]
     assert {r.url.path for r in asked} == {"/rest/v1/rpc/execute_readonly_query"}
     assert all(r.headers["apikey"] == "eyJ.test.key" for r in asked)
-    assert all(
-        json.loads(r.content)["query_text"].lstrip().lower().startswith("select")
-        for r in asked
-    )
-    assert any(
-        "array['public','llm']" in json.loads(r.content)["query_text"] for r in asked
-    )
-    [(system, nodes, edges)] = kept
+    assert all(sql.lstrip().lower().startswith("select") for sql in queries)
+    assert any("array['public','llm']" in sql for sql in queries)
+    [(system, nodes, edges)] = project.kept
     assert system == "shop"
     assert "table:public.users" in {n.id for n in nodes}
     assert len(edges) == 4
@@ -203,8 +217,14 @@ async def test_the_job_reads_through_the_read_only_rpc_and_keeps_the_snapshot(
     assert edges_http.target("ref.supabase.co") == ("external:shop", False)
 
 
-def _keeps(kept: list[Any]) -> Any:
-    async def keep(system: str, nodes: Any, edges: Any) -> None:
-        kept.append((system, list(nodes), list(edges)))
+@pytest.mark.parametrize("read", ["tables", "links", "functions"])
+async def test_a_read_that_fails_raises_and_leaves_the_last_snapshot(
+    project: Project, read: str
+) -> None:
+    """Its body can still read as rows: none, here."""
+    project.answers[read] = httpx.Response(500, json=[])
 
-    return keep
+    with pytest.raises(httpx.HTTPStatusError):
+        await project.read()
+
+    assert project.kept == []

@@ -9,7 +9,6 @@ import pytest
 
 from app.core import edges, replays, source_index
 from app.core.ontology import Kind, current
-from app.core.ontology import system as ontology_system
 from app.core.ontology.model import PartNode
 from app.core.ontology.parts import node_of
 from app.core.parts import Category
@@ -17,7 +16,7 @@ from app.core.replays import Hop
 from app.core.tools import get_tool, result_data
 from app.services.system import cuts, kept_requests, service_pieces, tools
 from app.services.system.service_pieces import Piece
-from tests._ontology import model_of
+from tests._ontology import model_of, use_model
 from tests._replays import kept
 
 ROUTES = "app/components/backend/api/auth/router.py"
@@ -43,7 +42,7 @@ async def fresh(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
             (Kind.SERVICE, "auth"),
         )
     )
-    monkeypatch.setattr(ontology_system, "current", lambda _=None: model)
+    use_model(monkeypatch, model)
     pieces = [
         Piece("piece:router", "Router", "entry", (), (ROUTES,)),
         Piece("piece:queries", "Queries", "data", (), (QUERIES,)),

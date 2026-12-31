@@ -92,6 +92,15 @@ class TestTheMoneyMathAgrees:
 
         assert commitment_rollup([stream])["monthly_total"] == 0
 
+    async def test_a_one_time_bill_is_no_monthly_cost(
+        self, svc: FinanceService
+    ) -> None:
+        """ "About $X/month in recurring bills" answers what life costs per
+        month: a debt paid back once is wrong in it at any weight."""
+        stream = await _bill(svc, frequency="once")
+
+        assert commitment_rollup([stream])["monthly_total"] == 0
+
     @pytest.mark.parametrize(
         ("today", "names"),
         [

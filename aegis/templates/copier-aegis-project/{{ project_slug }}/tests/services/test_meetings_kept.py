@@ -3,7 +3,8 @@ notes and each person's guide as rows citing transcript lines, what the
 bot heard of each of them, and which of them the owner is. Every link is a
 foreign key, so deleting a meeting takes what cited it along."""
 
-from sqlmodel import col, select
+import pytest
+from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.meetings.domains.notes.service import (
@@ -32,16 +33,6 @@ from app.services.meetings.models import (
 )
 from app.services.meetings.service import MeetingsService
 from tests._meetings import ended, guide_of, person_id
-
-
-async def _people(session: AsyncSession) -> dict[int, str]:
-    """Each participant's person, as participant id -> person name."""
-    rows = await session.exec(
-        select(MeetingParticipant.id, MeetingPerson.name).join(
-            MeetingPerson, col(MeetingPerson.id) == MeetingParticipant.person_id
-        )
-    )
-    return {participant: name for participant, name in rows.all()}
 
 
 async def test_notes_are_kept_as_rows_and_read_back_as_written(
@@ -120,18 +111,28 @@ async def test_a_name_the_model_gave_points_at_its_person_or_stays_as_written(
     assert (read.commitments[0].owner, read.commitments[0].to) == ("Ada", "the board")
 
 
+@pytest.mark.parametrize(
+    ("met", "people"),
+    [
+        ([(1, "Ada"), (1, "Ada"), (2, "Ada")], [(1, "Ada"), (2, "Ada")]),
+        # A caption's name written another way.
+        ([(1, "Ada Lovelace"), (1, "ada  lovelace")], [(1, "Ada Lovelace")]),
+    ],
+    ids=["another owner's", "written another way"],
+)
 async def test_one_name_is_one_person_across_an_owners_meetings_only(
     async_db_session: AsyncSession,
+    met: list[tuple[int, str]],
+    people: list[tuple[int, str]],
 ) -> None:
-    for owner in (1, 1, 2):
-        await ended(
-            async_db_session, owner, ("Ada", "Hi."), notes=lambda _: Notes(summary="-")
-        )
+    for owner, name in met:
+        await ended(async_db_session, owner, (name, "Hi."))
 
-    people = (await async_db_session.exec(select(MeetingPerson))).all()
+    kept = (await async_db_session.exec(select(MeetingPerson))).all()
+    spoke = (await async_db_session.exec(select(MeetingParticipant.person_id))).all()
 
-    assert sorted((p.owner_user_id, p.name) for p in people) == [(1, "Ada"), (2, "Ada")]
-    assert set((await _people(async_db_session)).values()) == {"Ada"}
+    assert sorted((p.owner_user_id, p.name) for p in kept) == people
+    assert set(spoke) == {p.id for p in kept}
 
 
 async def test_notes_written_again_keep_their_commitments_and_what_followed_them(
@@ -213,9 +214,7 @@ async def test_notes_that_fail_to_be_written_again_keep_the_ones_they_had(
 async def test_deleting_a_meeting_drops_what_cited_only_its_lines(
     async_db_session: AsyncSession,
 ) -> None:
-    gone, old = await ended(
-        async_db_session, 1, ("Ada", "March."), notes=lambda _: Notes(summary="-")
-    )
+    gone, old = await ended(async_db_session, 1, ("Ada", "March."))
     kept, new = await ended(
         async_db_session,
         1,
@@ -260,11 +259,7 @@ async def test_what_the_bot_heard_is_kept_per_speaker(
     async_db_session: AsyncSession,
 ) -> None:
     meeting_id, _ = await ended(
-        async_db_session,
-        1,
-        ("Ada", "Hi."),
-        ("Grace", "Hello."),
-        notes=lambda _: Notes(summary="-"),
+        async_db_session, 1, ("Ada", "Hi."), ("Grace", "Hello.")
     )
 
     await keep_heard(
@@ -279,6 +274,9 @@ async def test_what_the_bot_heard_is_kept_per_speaker(
 async def test_who_the_owner_is_follows_them_into_their_next_meeting(
     async_db_session: AsyncSession,
 ) -> None:
+    """Picked once, by name, in every meeting they speak in and no other,
+    until they are unpicked in one."""
+
     def ada_does_it(_: list[int]) -> Notes:
         return Notes(
             summary="-",
@@ -287,11 +285,13 @@ async def test_who_the_owner_is_follows_them_into_their_next_meeting(
 
     first, _ = await ended(async_db_session, 1, ("Ada", "Mine."), notes=ada_does_it)
     second, _ = await ended(async_db_session, 1, ("Ada", "Mine."), notes=ada_does_it)
+    without, _ = await ended(async_db_session, 1, ("Grace", "Ada does it."))
     svc = MeetingsService(async_db_session, 1)
 
     await svc.set_me(first, "Ada")
     record = await svc.read(second)
     assert (record.me, [a.text for a in record.mine]) == ("Ada", ["Write it"])
+    assert (await svc.read(without)).me is None
 
     await svc.set_me(second, None)
     assert (await svc.read(first)).me is None
@@ -300,12 +300,7 @@ async def test_who_the_owner_is_follows_them_into_their_next_meeting(
 async def test_a_guide_written_again_keeps_the_owners_note(
     async_db_session: AsyncSession,
 ) -> None:
-    _, ids = await ended(
-        async_db_session,
-        1,
-        ("Ada", "Numbers first."),
-        notes=lambda _: Notes(summary="-"),
-    )
+    _, ids = await ended(async_db_session, 1, ("Ada", "Numbers first."))
     ada = await person_id(async_db_session, 1, "Ada")
     first = Guide(information=[NoteItem(text="Numbers first", lines=ids)])
     await keep_guide(async_db_session, ada, first, "model", meetings=1)
@@ -332,11 +327,7 @@ async def test_picking_who_the_owner_is_in_a_meeting_unpicks_the_others(
     async_db_session: AsyncSession,
 ) -> None:
     meeting_id, _ = await ended(
-        async_db_session,
-        1,
-        ("Ada", "Hi."),
-        ("Leonard", "Hello."),
-        notes=lambda _: Notes(summary="-"),
+        async_db_session, 1, ("Ada", "Hi."), ("Leonard", "Hello.")
     )
     svc = MeetingsService(async_db_session, 1)
 
@@ -348,32 +339,13 @@ async def test_picking_who_the_owner_is_in_a_meeting_unpicks_the_others(
     assert {p.name for p in people if p.is_me} == {"Leonard"}
 
 
-async def test_a_caption_name_written_another_way_is_the_same_person(
-    async_db_session: AsyncSession,
-) -> None:
-    for name in ("Ada Lovelace", "ada  lovelace"):
-        await ended(
-            async_db_session, 1, (name, "Hi."), notes=lambda _: Notes(summary="-")
-        )
-
-    people = (await async_db_session.exec(select(MeetingPerson))).all()
-
-    assert [p.name for p in people] == ["Ada Lovelace"]
-
-
 async def test_deleting_a_meeting_drops_who_spoke_only_there_and_their_guide(
     async_db_session: AsyncSession,
 ) -> None:
     gone, said = await ended(
-        async_db_session,
-        1,
-        ("Ada", "Numbers first."),
-        ("Grace", "Hi."),
-        notes=lambda _: Notes(summary="-"),
+        async_db_session, 1, ("Ada", "Numbers first."), ("Grace", "Hi.")
     )
-    await ended(
-        async_db_session, 1, ("Grace", "Again."), notes=lambda _: Notes(summary="-")
-    )
+    await ended(async_db_session, 1, ("Grace", "Again."))
     ada = await person_id(async_db_session, 1, "Ada")
     guide = Guide(information=[NoteItem(text="Numbers first", lines=said[:1])])
     await keep_guide(async_db_session, ada, guide, "model", meetings=1)
@@ -388,9 +360,7 @@ async def test_deleting_a_meeting_drops_who_spoke_only_there_and_their_guide(
 async def test_the_owners_own_guide_is_not_among_their_guides(
     async_db_session: AsyncSession,
 ) -> None:
-    meeting_id, ids = await ended(
-        async_db_session, 1, ("Ada", "Hi."), notes=lambda _: Notes(summary="-")
-    )
+    meeting_id, ids = await ended(async_db_session, 1, ("Ada", "Hi."))
     ada = await person_id(async_db_session, 1, "Ada")
     guide = Guide(information=[NoteItem(text="Says hi", lines=ids)])
     await keep_guide(async_db_session, ada, guide, "model", meetings=1)

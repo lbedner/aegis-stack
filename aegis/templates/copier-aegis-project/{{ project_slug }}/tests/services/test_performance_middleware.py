@@ -62,6 +62,34 @@ def test_no_percentile_is_past_the_slowest_request() -> None:
     assert service.get_summary_stats()["p95_ms"] == 19.5
 
 
+def test_one_request_is_every_percentile_of_itself() -> None:
+    seen = EndpointMetrics()
+    seen.record(42.0)
+
+    assert (seen.p95_ms, seen.p99_ms) == (42.0, 42.0)
+
+
+def test_only_the_last_hundred_requests_are_kept() -> None:
+    """Percentiles are of those; the counts and extremes are of every one."""
+    seen = EndpointMetrics()
+    for n in range(150):
+        seen.record(float(n))
+
+    assert list(seen.recent_ms) == [float(n) for n in range(50, 150)]
+    assert (seen.count, seen.min_ms, seen.max_ms) == (150, 0.0, 149.0)
+    assert seen.avg_ms == 74.5
+
+
+def test_the_slowest_endpoint_is_the_slowest_on_average() -> None:
+    service = RequestMetricsService()
+    assert service.get_summary_stats()["slowest_endpoint"] is None
+    for route, took in (("/fast", 10.0), ("/fast", 600.0), ("/slow", 500.0)):
+        service.record("GET", route, took)
+
+    slowest = service.get_summary_stats()["slowest_endpoint"]
+    assert (slowest["endpoint"], slowest["avg_ms"]) == ("GET /slow", 500.0)
+
+
 def test_reading_the_figures_does_not_add_to_them(client: TestClient) -> None:
     """Opening the Performance tab would raise its own numbers. The answer
     may be a 401: that is timed like any other."""

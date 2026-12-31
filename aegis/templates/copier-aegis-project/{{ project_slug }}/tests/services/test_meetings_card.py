@@ -2,6 +2,7 @@
 voice its microphone carries. The page half runs in the browser
 container, so those tests skip where none is up."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import io
@@ -15,8 +16,8 @@ import wave
 from playwright.async_api import Page
 import pytest
 
-from app.core.appearance import PALETTE
 from app.components.runner.models import ASKED, CLAIMED, DONE, FAILED
+from app.core.appearance import PALETTE
 from app.services.meetings.domains.bot import card
 from app.services.meetings.domains.bot.meet import BROWSER_ARGS
 from app.services.meetings.models import (
@@ -25,6 +26,7 @@ from app.services.meetings.models import (
     TilePage,
 )
 from tests._browser import live_browser
+from tests._meetings import FakeCall
 
 _ids = count(1)
 
@@ -36,6 +38,15 @@ def _going(status: str, runner: str | None = None, **asked: str | None) -> Going
     return Going(id=run, moment=run, status=status, runner=runner, **who)
 
 
+def _hers(text: str, status: str = CLAIMED, result: str | None = None) -> Going:
+    """A line put to her, answered in the app."""
+    return _going(status, IN_THE_APP, text=text, result=result)
+
+
+def _answered(asked: Going, result: str) -> Going:
+    return asked.model_copy(update={"status": DONE, "result": result})
+
+
 def test_the_status_says_what_the_bot_is_doing() -> None:
     asked, claimed = _going(ASKED), _going(CLAIMED, "laptop")
 
@@ -45,11 +56,9 @@ def test_the_status_says_what_the_bot_is_doing() -> None:
     assert card.status_of(captions=False, going=[asked, claimed]) == card.ANSWERING
 
 
-def _card() -> tuple[Any, card.Card]:
-    from tests._meetings import FakeCall
-
+def _card() -> tuple[FakeCall, card.Card]:
     call = FakeCall([])
-    return call, card.Card(call, captions=True, name="Notes")  # type: ignore[arg-type]
+    return call, card.Card(call, captions=True, name="Notes")
 
 
 @pytest.mark.parametrize(
@@ -109,12 +118,12 @@ async def test_the_card_is_about_one_request_and_the_rest_are_pills() -> None:
     else hearing, else waiting); the others in flight are up next, and her
     last answers are earlier, each a pill."""
     call, shown = _card()
-    hers = _going(CLAIMED, IN_THE_APP, text="Notes, is Redis up?")
+    hers = _hers("Notes, is Redis up?")
     queued = _going(ASKED, text="Notes, how many workers are there?")
-    done = _going(DONE, IN_THE_APP, text="Notes, any errors?", result="Yes, 60.")
-    failed = _going(FAILED, IN_THE_APP, text="Notes, how does it work?", result="x")
+    done = _hers("Notes, any errors?", DONE, "Yes, 60.")
+    failed = _hers("Notes, how does it work?", FAILED, "x")
 
-    small_talk = _going(DONE, IN_THE_APP, text="Notes, can you hear me?", result="Yes.")
+    small_talk = _hers("Notes, can you hear me?", DONE, "Yes.")
     for looked in (done, failed):  # each looked something up
         shown.heard("Reading the logs", looked.moment)
     shown.heard("Checking what is wrong now", hers.moment)
@@ -151,10 +160,8 @@ async def test_her_answer_is_the_card_while_she_says_it_then_she_is_idle(
     her steps gone, until it has played; then the card is the agent's."""
     monkeypatch.setattr(card, "LINGER_SECONDS", 0.0)
     call, shown = _card()
-    hers = _going(CLAIMED, IN_THE_APP, text="Notes, is Redis up?")
-    said = hers.model_copy(
-        update={"status": DONE, "result": "Let me look. Redis is up. No restarts."}
-    )
+    hers = _hers("Notes, is Redis up?")
+    said = _answered(hers, "Let me look. Redis is up. No restarts.")
     shown.heard("Checking what is wrong now", hers.moment)
     await shown.update([hers], set(), [])
 
@@ -181,9 +188,9 @@ async def test_a_card_she_draws_is_the_cards_while_she_answers_and_says_it(
     drawn again replaces it, and another question's is not this one's."""
     monkeypatch.setattr(card, "LINGER_SECONDS", 0.0)
     call, shown = _card()
-    hers = _going(CLAIMED, IN_THE_APP, text="Notes, top three tickets?")
+    hers = _hers("Notes, top three tickets?")
     other = _going(ASKED, text="Notes, any errors?")
-    said = hers.model_copy(update={"status": DONE, "result": "These three."})
+    said = _answered(hers, "These three.")
 
     shown.drew("card-1", hers.moment)
     shown.drew("card-2", hers.moment)
@@ -202,8 +209,8 @@ async def test_her_answer_stays_up_a_while_even_once_said() -> None:
     back it may have played already. Its brief stays up a while all the
     same (``LINGER_SECONDS``), until something else is asked."""
     call, shown = _card()
-    hers = _going(CLAIMED, IN_THE_APP, text="Notes, any errors?")
-    done = hers.model_copy(update={"status": DONE, "result": "Yes, 60. All one job."})
+    hers = _hers("Notes, any errors?")
+    done = _answered(hers, "Yes, 60. All one job.")
     shown.heard("Looking through the errors", hers.moment)
     await shown.update([hers], set(), [])
 
@@ -222,11 +229,9 @@ async def test_what_she_says_while_she_works_shows_under_the_question() -> None:
     check the recent system logs"): her own words, as Meet captions them,
     show under the question until her answer replaces them. Words of hers
     from before it was asked do not."""
-    import asyncio
-
     call, shown = _card()
     now = asyncio.get_running_loop().time
-    hers = _going(CLAIMED, IN_THE_APP, text="Notes, any errors?")
+    hers = _hers("Notes, any errors?")
     earlier = (now() - 60, "Redis looks healthy.")
 
     await shown.update([hers], set(), [], her=earlier)
@@ -281,6 +286,53 @@ def test_no_image_shows_initials() -> None:
 # A page at an https address, as Meet's is: the camera and microphone are
 # only offered to a secure page.
 PAGE = "https://meet.test/"
+# A card's picture with something in it, the shape of a full tile.
+SOLID = """() => {
+  const c = document.createElement('canvas');
+  c.width = 592; c.height = 312;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  return c.toDataURL();
+}"""
+
+
+class Tile:
+    """The card in a page: what it was last told to show, and what is drawn."""
+
+    def __init__(self, page: Page) -> None:
+        self.page = page
+
+    async def ask(self, how: str) -> Any:
+        return await self.page.evaluate(f"() => window.__meetingCard.{how}()")
+
+    async def show(self, **update: Any) -> None:
+        await card.show(self.page, **update)
+
+    async def picture(self) -> str:
+        return await self.ask("picture")
+
+    async def fits(self) -> bool:
+        """Nothing it wrote runs past the card, or under the host's corner."""
+        return await self.ask("widest") <= 640 and await self.ask("cornerClear")
+
+    async def hand_over(self, card_id: str) -> None:
+        """The picture of a card she drew: solid, the shape of a full tile."""
+        picture = await self.page.evaluate(SOLID)
+        await self.show(drawn={"id": card_id, "picture": picture})
+
+    async def filled(self) -> None:
+        """Her card is up, and reaches under the host's corner."""
+        await self.page.wait_for_function("() => window.__meetingCard.panelShown()")
+        assert not await self.ask("cornerClear")
+
+    async def goes_on(self) -> bool:
+        """Whether it moves by itself, over a few of the dots' beats."""
+        first = await self.picture()
+        for _ in range(4):
+            await self.page.wait_for_timeout(300)
+            if await self.picture() != first:
+                return True
+        return False
 
 
 @asynccontextmanager
@@ -298,6 +350,11 @@ async def page() -> AsyncIterator[Page]:
     """A page with the card's script, as the bot's: an agent, camera on."""
     async with _card_page(card.Start(name="Illiana")) as page:
         yield page
+
+
+@pytest.fixture
+def tile(page: Page) -> Tile:
+    return Tile(page)
 
 
 async def _tracks(page: Page, constraints: str) -> list[str]:
@@ -373,41 +430,36 @@ async def test_with_its_camera_off_no_picture_is_given() -> None:
         assert "videoinput" not in await _devices(page)
 
 
-async def test_the_card_redraws_when_its_status_changes(page: Page) -> None:
-    before = await page.evaluate("() => window.__meetingCard.picture()")
-    await card.show(page, status=card.ANSWERING)
-    after = await page.evaluate("() => window.__meetingCard.picture()")
-    assert before != after
+async def test_the_card_redraws_when_its_status_changes(tile: Tile) -> None:
+    before = await tile.picture()
+    await tile.show(status=card.ANSWERING)
+    assert await tile.picture() != before
 
 
-async def _pictures_over_a_while(page: Page) -> set[str]:
-    """The card's pictures, sampled across a few of the dots' beats."""
-    seen = set()
-    for _ in range(5):
-        seen.add(await page.evaluate("() => window.__meetingCard.picture()"))
-        await page.wait_for_timeout(300)
-    return seen
+@pytest.mark.parametrize(
+    ("status", "goes_on"),
+    [
+        (None, True),  # starting up: waiting on captions is no stuck tile
+        (card.LISTENING, True),  # though nothing has been asked of her
+        (card.NO_CAPTIONS, False),
+    ],
+)
+async def test_her_dots_run_on_while_something_is_happening(
+    tile: Tile, status: str | None, goes_on: bool
+) -> None:
+    if status is not None:
+        await tile.show(status=status)
+
+    assert await tile.goes_on() is goes_on
 
 
-async def test_listening_her_dots_keep_going(page: Page) -> None:
-    """Listening, dots run on after the word: something is happening on
-    her end though nothing has been asked of her."""
-    await card.show(page, status=card.LISTENING)
-    assert len(await _pictures_over_a_while(page)) > 1
-
-
-async def test_any_other_status_holds_still(page: Page) -> None:
-    await card.show(page, status=card.NO_CAPTIONS)
-    assert len(await _pictures_over_a_while(page)) == 1
-
-
-async def _typing(page: Page, status: str, working: bool) -> bool:
+async def _typing(tile: Tile, status: str, working: bool) -> bool:
     """Whether the card's keys tap a moment after its request is ``status``
     (``working``: a runner has it)."""
     focus = card.Focus(question="Who owns billing?", status=status, working=working)
-    await card.show(page, status=card.ANSWERING, focus=focus.model_dump())
-    await page.wait_for_timeout(250)
-    return await page.evaluate("() => window.__meetingCard.typing()")
+    await tile.show(status=card.ANSWERING, focus=focus.model_dump())
+    await tile.page.wait_for_timeout(250)
+    return await tile.ask("typing")
 
 
 async def test_while_she_works_and_has_said_nothing_keys_tap() -> None:
@@ -417,118 +469,98 @@ async def test_while_she_works_and_has_said_nothing_keys_tap() -> None:
     if not card.TAPS.exists():
         pytest.skip("no web frontend, so no taps.js: the card goes without")
     async with _card_page(card.Start(name="Illiana", sound="desk")) as page:
-        assert await page.evaluate("() => window.__meetingCard.typing()") is False
-        assert await _typing(page, card.ANSWERING_ITEM, working=True) is True
-        assert await _typing(page, "answering on laptop", working=True) is True
-        assert await _typing(page, card.SAYING, working=False) is False
+        tile = Tile(page)
+        assert await tile.ask("typing") is False
+        assert await _typing(tile, card.ANSWERING_ITEM, working=True) is True
+        assert await _typing(tile, "answering on laptop", working=True) is True
+        assert await _typing(tile, card.SAYING, working=False) is False
     async with _card_page(card.Start(name="Illiana")) as page:
-        assert await _typing(page, card.ANSWERING_ITEM, working=True) is False
+        assert await _typing(Tile(page), card.ANSWERING_ITEM, working=True) is False
 
 
 async def test_answering_it_presents_one_request_and_keeps_the_corner_clear(
-    page: Page,
+    tile: Tile,
 ) -> None:
     """Answering, the card is the request: a long question is cut to fit,
     never drawn past the card, and the bottom right (where Meet lays the
     host's own picture) is left empty. With nothing, the card it was
     (one held still: Listening's dots run on)."""
-    await card.show(page, status=card.NO_CAPTIONS)
-    idle = await page.evaluate("() => window.__meetingCard.picture()")
+    await tile.show(status=card.NO_CAPTIONS)
+    idle = await tile.picture()
     focus = card.Focus(
         question="Why " * 60,
         status=card.SAYING,
         verdict="Yes, " * 40,
         detail="Because " * 40,
     )
-    pills = [
-        card.Pill(question="How does a request hit the database?", mark=card.ANSWERED)
-    ] * 6
+    pill = card.Pill(question="How does a request hit the database?", mark=card.NEXT)
 
-    await card.show(
-        page,
+    await tile.show(
         status=card.ANSWERING,
         focus=focus.model_dump(),
-        pills=[p.model_dump() for p in pills],
+        pills=[pill.model_dump()] * 6,
     )
-    shown = await page.evaluate("() => window.__meetingCard.picture()")
-    widest = await page.evaluate("() => window.__meetingCard.widest()")
-    corner = await page.evaluate("() => window.__meetingCard.cornerClear()")
-    await card.show(page, status=card.NO_CAPTIONS, focus=None, pills=[])
-    back = await page.evaluate("() => window.__meetingCard.picture()")
+    assert await tile.picture() != idle and await tile.fits()
 
-    assert shown != idle and widest <= 640
-    assert corner
-    assert back == idle
+    await tile.show(status=card.NO_CAPTIONS, focus=None, pills=[])
+    assert await tile.picture() == idle
 
 
-# A card's picture with something in it, the shape of a full tile.
-SOLID = """() => {
-  const c = document.createElement('canvas');
-  c.width = 592; c.height = 312;
-  const g = c.getContext('2d');
-  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
-  return c.toDataURL();
-}"""
-
-
-async def test_a_card_she_drew_takes_the_whole_tile(page: Page) -> None:
+async def test_a_card_she_drew_takes_the_whole_tile(tile: Tile) -> None:
     """A chart or table is read while she talks through it: nothing else is
     on the tile, and it reaches under the host's corner."""
-    focus = card.Focus(question="Top three tickets?", status=card.SAYING, card="c1")
-    brief = focus.model_copy(update={"verdict": "These three."}).model_dump()
-    await card.show(page, status=card.ANSWERING, focus=brief, pills=[])
-    in_words = await page.evaluate("() => window.__meetingCard.picture()")
+    focus = card.Focus(
+        question="Top three tickets?",
+        status=card.SAYING,
+        card="c1",
+        verdict="These three.",
+    )
+    await tile.show(status=card.ANSWERING, focus=focus.model_dump(), pills=[])
+    in_words = await tile.picture()
 
     # Its picture is handed over once, by its id, apart from the focus.
-    picture = await page.evaluate(SOLID)
-    await card.show(page, drawn={"id": "c1", "picture": picture})
-    await page.wait_for_function("() => window.__meetingCard.panelShown()")
-    drawn = await page.evaluate("() => window.__meetingCard.picture()")
-    corner = await page.evaluate("() => window.__meetingCard.cornerClear()")
+    await tile.hand_over("c1")
 
-    assert drawn != in_words and not corner
+    await tile.filled()
+    assert await tile.picture() != in_words
 
 
-async def test_a_page_of_hers_is_the_card_she_drew_for_it(page: Page) -> None:
+async def test_a_page_of_hers_is_the_card_she_drew_for_it(tile: Tile) -> None:
     """A page she answered with a card is that card, once its picture is
     in; handed many, the tile keeps the ones it shows."""
     shown = {"title": "Projects", "text": "Five projects.", "card": "c1"}
-    await card.show(page, status=card.LISTENING, page=shown)
-    in_words = await page.evaluate("() => window.__meetingCard.picture()")
+    await tile.show(status=card.LISTENING, page=shown)
+    in_words = await tile.picture()
 
-    picture = await page.evaluate(SOLID)
     for n in range(1, 30):
-        await card.show(page, drawn={"id": f"c{n}", "picture": picture})
-        await card.show(page, page=shown | {"card": f"c{n}"})
-        await page.wait_for_function("() => window.__meetingCard.panelShown()")
-    drawn = await page.evaluate("() => window.__meetingCard.picture()")
-    corner = await page.evaluate("() => window.__meetingCard.cornerClear()")
-    await card.show(page, page=shown)
+        await tile.hand_over(f"c{n}")
+        await tile.show(page=shown | {"card": f"c{n}"})
+        await tile.filled()
+    assert await tile.picture() != in_words
 
-    assert drawn != in_words and not corner
-    assert not await page.evaluate("() => window.__meetingCard.panelShown()")
+    await tile.show(page=shown)
+    assert not await tile.ask("panelShown")
 
 
 async def test_a_page_of_hers_is_drawn_and_cut_left_of_the_hosts_corner(
-    page: Page,
+    tile: Tile,
 ) -> None:
     """A page is the tile alone: its title over its text on a panel, each
     line wrapped and the rest cut where the panel runs out, the host's
     corner kept clear; not her name or her status.
     Gone, the card is hers again."""
-    idle = await page.evaluate("() => window.__meetingCard.picture()")
+    idle = await tile.picture()
     text = "Login loops on Safari\n\nSearch is slow\n" + "and more " * 80
     shown = {"title": "Top bugs", "text": text}
-    await card.show(page, status=card.LISTENING, page=shown)
-    paged = await page.evaluate("() => window.__meetingCard.picture()")
-    widest = await page.evaluate("() => window.__meetingCard.widest()")
-    corner = await page.evaluate("() => window.__meetingCard.cornerClear()")
-    await card.show(page, status="Thinking", page=shown)
-    same = await page.evaluate("() => window.__meetingCard.picture()")
-    await card.show(page, page=None)
 
-    assert paged != idle and widest <= 640 and corner and same == paged
-    assert await page.evaluate("() => window.__meetingCard.picture()") != paged
+    await tile.show(status=card.LISTENING, page=shown)
+    paged = await tile.picture()
+    assert paged != idle and await tile.fits()
+    await tile.show(status="Thinking", page=shown)
+    assert await tile.picture() == paged
+
+    await tile.show(page=None)
+    assert await tile.picture() != paged
 
 
 def _pcm(seconds: float, rate: int = 16_000) -> bytes:
@@ -585,18 +617,18 @@ async def test_silenced_what_was_playing_stops_and_the_next_plays_at_once(
     assert after == pytest.approx(0.25, abs=0.05)
 
 
-async def test_a_bugs_board_is_drawn_clear_of_the_hosts_corner(page: Page) -> None:
+async def test_a_bugs_board_is_drawn_clear_of_the_hosts_corner(tile: Tile) -> None:
     board = {
         "stats": [{"label": "Open", "value": 15, "was": 2, "alarm": True}],
         "rows": [{"label": "New", "values": [1] * 8}],
         "note": "",
     }
-    before = await page.evaluate("() => window.__meetingCard.picture()")
+    before = await tile.picture()
 
-    await card.show(page, page={"title": "Bugs", "text": "", "board": board})
+    await tile.show(page={"title": "Bugs", "text": "", "board": board})
 
-    assert await page.evaluate("() => window.__meetingCard.picture()") != before
-    assert await page.evaluate("() => window.__meetingCard.cornerClear()")
+    assert await tile.picture() != before
+    assert await tile.ask("cornerClear")
 
 
 async def test_a_preview_draws_the_page_on_its_own(page: Page) -> None:
@@ -614,11 +646,6 @@ def test_she_is_not_listening_until_the_call_says_so() -> None:
     script = card.script(card.Start(name="Notes"))
 
     assert f'"status": "{card.STARTING}"' in script
-
-
-async def test_starting_up_her_dots_keep_going(page: Page) -> None:
-    """Waiting on captions shows as something happening, not a stuck tile."""
-    assert len(await _pictures_over_a_while(page)) > 1
 
 
 async def test_captions_on_take_the_tile_from_starting_up_to_listening() -> None:

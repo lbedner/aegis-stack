@@ -17,7 +17,7 @@ from app.services.ai.domains.evals import jobs, queries
 from app.services.ai.domains.evals.datasets import parse
 from app.services.ai.domains.evals.script import Step
 {%- if include_worker %}
-from app.services.system import job_store
+from tests._jobs import queued_jobs
 {%- endif %}
 
 from ._mini import (
@@ -226,13 +226,7 @@ async def test_an_unknown_dataset_to_write_like_is_refused(written: list[str]) -
 async def test_a_started_dataset_is_handed_to_the_worker(
     written: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    queued: list[tuple[Any, ...]] = []
-
-    async def queue_job(*args: Any) -> str:
-        queued.append(args)
-        return "job-1"
-
-    monkeypatch.setattr(job_store, "queue_job", queue_job)
+    queued = queued_jobs(monkeypatch)
 
     job = await jobs.start_generate_evals("ops", about=ABOUT, cases=3, like=None)
 

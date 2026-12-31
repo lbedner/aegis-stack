@@ -1,4 +1,5 @@
-"""Waiting for a background job to land, without guessing at iterations.
+"""The jobs a test starts: the store a worker narrates into, and waiting for
+one to land without guessing at iterations.
 
 The runner's task only advances while the test client is inside a request,
 so a test drives the job by asking about it. A fixed number of asks is a
@@ -11,6 +12,11 @@ import time
 from typing import Any
 
 from fastapi.testclient import TestClient
+import pytest
+
+from app.services.system import job_store
+from app.services.system.job_store import RedisJobStore
+from tests._fake_redis import FakeRedis
 
 TIMEOUT_SECONDS = 20.0
 POLL_SECONDS = 0.02
@@ -28,3 +34,28 @@ def wait_for_job(
             return body
         time.sleep(POLL_SECONDS)
     return body
+
+
+def shared_store(monkeypatch: pytest.MonkeyPatch) -> RedisJobStore:
+    """The store a job's helpers open, held open so a test can read it after
+    they close theirs."""
+    store = RedisJobStore(FakeRedis())
+
+    async def kept_open() -> None:
+        return None
+
+    monkeypatch.setattr(store, "aclose", kept_open)
+    monkeypatch.setattr(RedisJobStore, "shared", classmethod(lambda cls: store))
+    return store
+
+
+def queued_jobs(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+    """What is handed to the worker as a job (``job-1``), and no further."""
+    queued: list[tuple[Any, ...]] = []
+
+    async def queue_job(*args: Any) -> str:
+        queued.append(args)
+        return "job-1"
+
+    monkeypatch.setattr(job_store, "queue_job", queue_job)
+    return queued

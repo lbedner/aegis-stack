@@ -12,14 +12,16 @@ from app.components.web_frontend import overseer_meetings
 from app.core.discovery import present
 from app.services.meetings.domains.people.participants import keep_heard
 from app.services.meetings.models import MeetingStatus, Notes
-from app.services.meetings.service import MeetingsService, transition
+from app.services.meetings.service import MeetingsService
 from tests._meetings import (
     MEET,
+    OTHER,
     THEIRS,
     docs_meeting,
     ended,
     hold_the_bot,
     hold_the_writer,
+    in_call,
 )
 from tests.web.dom import location, none, one, select, text
 from tests.web.overseer import MEETINGS, overseer_with, page_html
@@ -53,8 +55,7 @@ async def test_a_meeting_reads_as_its_calendar_names_it_and_its_link_is_offered(
     named.title = "New Dev Call"
     async_db_session.add(named)
     await async_db_session.commit()
-    other = "https://meet.google.com/zzz-zzzz-zzz"
-    await svc.request(other, "Notes")
+    await svc.request(OTHER, "Notes")
     await svc.request(MEET, "Notes")
 
     html = page_html(overseer, PAGE)
@@ -63,9 +64,9 @@ async def test_a_meeting_reads_as_its_calendar_names_it_and_its_link_is_offered(
         text(c) for c in select(html, "#overseer-meetings tbody tr td:first-child")
     ]
     assert any("New Dev Call" in c and MEET in c for c in cells)
-    assert other in cells
+    assert OTHER in cells
     offered = [o.get("value") for o in select(html, "datalist#meeting-links option")]
-    assert offered == [MEET, other]
+    assert offered == [MEET, OTHER]
 
 
 async def test_the_admin_sees_every_owners_meetings(
@@ -162,21 +163,15 @@ async def test_deleting_a_meeting_from_the_drawer(
 async def test_a_meeting_the_bot_is_in_is_asked_to_leave_not_deleted(
     overseer: TestClient, async_db_session: AsyncSession
 ) -> None:
-    meeting = await MeetingsService(async_db_session, None).request(MEET)
-    await transition(
-        async_db_session,
-        meeting.id,  # type: ignore[arg-type]
-        MeetingStatus.IN_CALL,
-        from_=(MeetingStatus.REQUESTED,),
-    )
+    meeting_id = await in_call(async_db_session)
 
-    html = page_html(overseer, f"{PARTIALS}/{meeting.id}/drawer")
+    html = page_html(overseer, f"{PARTIALS}/{meeting_id}/drawer")
     assert one(html, "[data-leave]") is not None
     none(html, "[hx-get$='/confirm-delete']")
-    assert overseer.delete(f"{PARTIALS}/{meeting.id}").status_code == 409
-    assert overseer.post(f"{PARTIALS}/{meeting.id}/leave").status_code == 200
+    assert overseer.delete(f"{PARTIALS}/{meeting_id}").status_code == 409
+    assert overseer.post(f"{PARTIALS}/{meeting_id}/leave").status_code == 200
 
-    left = await MeetingsService(async_db_session, None).get(meeting.id)  # type: ignore[arg-type]
+    left = await MeetingsService(async_db_session, None).get(meeting_id)
     assert left.status == MeetingStatus.LEAVING
 
 
@@ -288,12 +283,7 @@ async def test_the_list_follows_each_meetings_status_over_sse(
     figures, before = await anext(stream), await anext(stream)
     assert "event: meetings-figures" in figures and "In call" not in before
 
-    await transition(
-        async_db_session,
-        meeting.id,  # type: ignore[arg-type]
-        MeetingStatus.IN_CALL,
-        from_=(MeetingStatus.REQUESTED,),
-    )
+    await in_call(async_db_session, meeting_id=meeting.id)
     (table,) = [f for f in await sent_events(stream) if "event: meetings-table" in f]
     row = one(frame_html(table), "#overseer-meetings tbody tr")
     assert one(row, "[data-tone]").get("data-tone") == "ok"

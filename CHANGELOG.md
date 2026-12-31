@@ -213,6 +213,12 @@
 - **`init --blueprint` builds the blueprint in every terminal.** With `--quick`,
   or where the full-screen setup cannot open, it was dropped without a word and
   every question asked.
+- **`aegis add "database[postgres]"` and `"database[neon]"` honour the requested
+  database engine and provider** (#2605). `aegis add` now reads bracket options
+  on `database[...]`, sets `database_engine` (and `postgres_provider: neon` for
+  `database[neon]`), propagates the engine to a co-added `scheduler`, and
+  refuses mismatched `scheduler[...],database[...]` combinations with
+  `add.scheduler_db_engine_mismatch`.
 - **Guest sign-in's human check waits for its token and renders again after an
   htmx swap** (#2441). `humanCheck` now loads Turnstile with
   `?render=explicit` from a shared promise and renders each widget from its

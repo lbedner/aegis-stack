@@ -5,7 +5,7 @@ This module contains utility functions used by CLI commands for
 component detection, dependency expansion, and other common tasks.
 """
 
-from ..constants import ComponentNames, StorageBackends
+from ..constants import ComponentNames, PostgresProviders, StorageBackends
 from ..core.component_utils import (
     clean_component_names,
     extract_base_component_name,
@@ -38,6 +38,8 @@ def detect_scheduler_backend(components: list[str]) -> str:
                     for comp in components:
                         if extract_base_component_name(comp) == ComponentNames.DATABASE:
                             db_engine = extract_engine_info(comp)
+                            if db_engine == PostgresProviders.NEON:
+                                return StorageBackends.POSTGRES
                             if db_engine:
                                 return db_engine
                     return StorageBackends.SQLITE  # Default database backend

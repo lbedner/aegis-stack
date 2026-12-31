@@ -559,6 +559,77 @@ def test_a_postgres_scheduler_brings_its_database_and_schema(
 
 
 @pytest.mark.parametrize(
+    ("asked", "expected_db_engine", "expected_provider", "expected_scheduler_backend"),
+    [
+        ("database[postgres]", "postgres", None, None),
+        ("database[neon]", "postgres", "neon", None),
+        ("database", "sqlite", None, None),
+        ("database[sqlite]", "sqlite", None, None),
+        ("scheduler,database[postgres]", "postgres", None, "postgres"),
+        ("scheduler[postgres],database[neon]", "postgres", "neon", "postgres"),
+        # A database no one named, brought by what was.
+        ("scheduler,secrets", "sqlite", None, "sqlite"),
+    ],
+)
+def test_database_bracket_engine_and_provider_in_add(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    asked: str,
+    expected_db_engine: str,
+    expected_provider: str | None,
+    expected_scheduler_backend: str | None,
+) -> None:
+    """Issue #2605: database[postgres] / database[neon] honour the requested engine and provider."""
+    from aegis.commands import add as add_mod
+    from aegis.core.manual_updater import UpdateResult
+
+    project = repo(answers_only(tmp_path))
+    recorded: dict[str, dict[str, Any]] = {}
+
+    class _StubUpdater:
+        def __init__(self, target: Path) -> None:
+            self.target = target
+
+        def add_component(
+            self,
+            component_name: str,
+            component_data: dict[str, Any] | None = None,
+            **_kwargs: Any,
+        ) -> UpdateResult:
+            recorded[component_name] = dict(component_data or {})
+            return UpdateResult(
+                success=True,
+                component=component_name,
+            )
+
+    monkeypatch.setattr(add_mod, "ManualUpdater", _StubUpdater)
+    monkeypatch.setattr(add_mod, "validate_database_is_free", lambda _p: None)
+
+    done_on(project, "add", asked, "--yes")
+
+    assert "database" in recorded
+    assert recorded["database"]["database_engine"] == expected_db_engine
+    if expected_provider is not None:
+        assert recorded["database"].get("postgres_provider") == expected_provider
+    else:
+        assert "postgres_provider" not in recorded["database"]
+    if expected_scheduler_backend is not None:
+        assert recorded["scheduler"]["scheduler_backend"] == expected_scheduler_backend
+
+
+def test_scheduler_and_database_bracket_engine_mismatch_is_refused(
+    tmp_path: Path,
+) -> None:
+    """Issue #2605: scheduler[postgres],database[sqlite] is refused before writing anything."""
+    project = repo(answers_only(tmp_path))
+    result = run_on(project, "add", "scheduler[postgres],database[sqlite]", "--yes")
+    assert result.returncode == 1
+    assert "Cannot use scheduler backend 'postgres'" in result.stderr
+    assert "engine is 'sqlite'" in result.stderr
+    assert load_copier_answers(tmp_path) == {}
+
+
+@pytest.mark.parametrize(
     ("asked", "backend", "launcher", "queue_marker"),
     [
         (

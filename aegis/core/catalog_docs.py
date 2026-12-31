@@ -87,7 +87,9 @@ def rendered(text: str) -> str:
 
 def _answers(project: Path) -> dict[str, Any]:
     path = project / AnswerKeys.ANSWERS_FILENAME
-    return (yaml.safe_load(path.read_text()) if path.exists() else {}) or {}
+    return (
+        yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
+    ) or {}
 
 
 def installed(project: Path) -> list[PluginSpec]:
@@ -127,18 +129,19 @@ def fill_readme(project: Path) -> None:
     """``project``'s README with what it has between its parts markers;
     a README without them (rewritten by its owner) is left alone."""
     readme = project / "README.md"
-    if not readme.exists() or PARTS_START not in readme.read_text():
+    if not readme.exists() or PARTS_START not in readme.read_text(encoding="utf-8"):
         return
     block = re.compile(rf"{re.escape(PARTS_START)}.*?{re.escape(PARTS_END)}", re.DOTALL)
     slug = _answers(project).get("project_slug") or project.name
     listed = parts_list(installed(project)).replace("<project_slug>", slug)
     filled = f"{PARTS_START}\n{listed}\n{PARTS_END}"
-    readme.write_text(block.sub(lambda _: filled, readme.read_text()))
+    text = block.sub(lambda _: filled, readme.read_text(encoding="utf-8"))
+    readme.write_text(text, encoding="utf-8")
 
 
 def main() -> None:
     for path in FILES:
-        path.write_text(rendered(path.read_text()))
+        path.write_text(rendered(path.read_text(encoding="utf-8")), encoding="utf-8")
 
 
 if __name__ == "__main__":

@@ -3,6 +3,10 @@ Init command implementation.
 """
 
 import os
+import shutil
+import stat
+import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
@@ -16,7 +20,12 @@ from ..cli.callbacks import (
     validate_and_resolve_components,
     validate_and_resolve_services,
 )
-from ..cli.guided import GuidedBuildError, run_guided_init_flow
+from ..cli.guided import (
+    MIN_HEIGHT,
+    MIN_WIDTH,
+    GuidedBuildError,
+    run_guided_init_flow,
+)
 from ..cli.interactive import (
     get_skip_llm_sync_selection,
     interactive_project_selection,
@@ -65,11 +74,12 @@ _SERVICES_HELP = lazy_t(
 def _remove_existing_project(project_path: Path) -> None:
     """Remove an existing project dir, tolerating git background races."""
     import errno
-    import shutil
 
     typer.echo(t("init.removing_dir", path=project_path))
 
-    def _ignore_vanished(_func: object, path: str, exc_info: object) -> None:
+    def _ignore_vanished(
+        remove: Callable[[str], object], path: str, exc_info: object
+    ) -> None:
         # Two symmetric races against background git activity
         # (pack-refs, gc, fsmonitor) on a ``.git`` we just created:
         #
@@ -90,9 +100,28 @@ def _remove_existing_project(project_path: Path) -> None:
         if isinstance(exc, OSError) and exc.errno == errno.ENOTEMPTY:
             shutil.rmtree(path, onerror=_ignore_vanished)
             return
+        if isinstance(exc, PermissionError):
+            # Git's objects are read-only, which Windows will not delete.
+            os.chmod(path, stat.S_IWRITE)
+            remove(path)
+            return
         raise exc  # type: ignore[misc]
 
     shutil.rmtree(project_path, onerror=_ignore_vanished)
+
+
+def _fits_guided() -> bool:
+    """Whether the full-screen setup can run here: it needs a real, big-enough
+    terminal (raw keys + alternate screen). Anything else — CI, piped stdin,
+    tiny terminals, Windows (no ``termios``) — gets the quick prompts."""
+    term = shutil.get_terminal_size()
+    return (
+        sys.platform != "win32"
+        and sys.stdin.isatty()
+        and sys.stdout.isatty()
+        and term.columns >= MIN_WIDTH
+        and term.lines >= MIN_HEIGHT
+    )
 
 
 def _print_guided_receipt(
@@ -351,20 +380,21 @@ def init_command(
     components_given = components is not None
     services_given = services is not None
 
+    full_screen = interactive and guided and _fits_guided()
     preset: Blueprint | None = None
     if blueprint is not None:
         if rule := blueprint_rule(blueprint):
             brand.error(rule, err=True)
             raise typer.Exit(1)
         preset = BLUEPRINTS[blueprint]
-        # Interactive (the default) hands the preset to the guided flow so
-        # the plan is reviewed on screen before building. --no-interactive
-        # expands it headlessly here, as does mixing it with explicit
+        # The guided flow takes the preset, so the plan is reviewed on screen
+        # before building. Without it (--no-interactive, --quick, a terminal it
+        # cannot open in) it is expanded here, as does mixing it with explicit
         # --components/--services (those win, and the guided flow only runs
         # when neither was given). The expansion fills the resolved lists
         # directly - the raw option params keep their real (str | None)
         # type and are never reassigned.
-        if not interactive or components_given or services_given:
+        if not full_screen or components_given or services_given:
             own_components, own_services = blueprint_flags(blueprint)
             # Through the same checks as typed flags.
             try:
@@ -422,23 +452,7 @@ def init_command(
             brand.warn(t("init.auto_detected_scheduler", backend=scheduler_backend))
 
     if interactive and not components_given and not services_given:
-        import shutil as _shutil
-        import sys as _sys
-
-        from ..cli.guided import MIN_HEIGHT, MIN_WIDTH
-
-        # Guided is the default but needs a real, big-enough terminal
-        # (raw keys + alternate screen). Anything else — CI, piped stdin,
-        # tiny terminals — quietly falls back to the quick prompts.
-        term = _shutil.get_terminal_size()
-        use_guided = (
-            guided
-            and _sys.stdin.isatty()
-            and _sys.stdout.isatty()
-            and term.columns >= MIN_WIDTH
-            and term.lines >= MIN_HEIGHT
-        )
-        if use_guided:
+        if full_screen:
             # The full-screen experience end to end: welcome, questions,
             # REVIEW (replacing the config dump + [Y/n]), the build itself
             # (output captured; a building screen holds the frame), and the

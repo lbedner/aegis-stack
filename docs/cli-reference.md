@@ -199,7 +199,7 @@ aegis init PROJECT_NAME [OPTIONS]
 - `--services, -s TEXT` - Comma-separated list of services
 - `--blueprint, -b TEXT` - Start from a named blueprint, a preset component and service selection (see `aegis blueprints`). Interactively this opens the guided review with the stack already resolved; with `--no-interactive` it expands directly. Explicit `--components`/`--services` win where given.
 - `--interactive / --no-interactive, -i / -ni` - Use interactive selection (default: interactive)
-- `--guided / --quick` - Interactive style: the full-screen guided setup (default) or the classic one-line prompts (`--quick`). Guided needs a real terminal of at least 60x20; anything else falls back to quick prompts automatically.
+- `--guided / --quick` - Interactive style: the full-screen guided setup (default) or the classic one-line prompts (`--quick`). Guided falls back to quick prompts where it cannot open (see the guided setup below).
 - `--force, -f` - Overwrite existing directory if it exists
 - `--output-dir, -o PATH` - Directory to create the project in (default: current directory)
 - `--yes, -y` - Skip confirmation prompt
@@ -259,7 +259,7 @@ Keys:
 
 Selections follow the same rules as every other mode: accepting worker pulls in redis (and skips the redis question), a persistent scheduler backend or AI conversation storage brings the database with it, RAG asks where it embeds (and brings the embeddings server where the chat provider has no embedding model), and one database engine serves the whole project.
 
-The guided setup needs a real terminal of at least 60x20. Pipes, CI, and small terminals fall back to the classic prompts automatically, and `--quick` forces them.
+The guided setup needs a real terminal of at least 60x20. Pipes, CI, small terminals and Windows fall back to the classic prompts automatically, and `--quick` forces them.
 
 **Service Auto-Resolution:**
 

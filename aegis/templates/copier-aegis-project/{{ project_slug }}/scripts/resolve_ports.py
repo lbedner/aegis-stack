@@ -34,6 +34,21 @@ _PERSISTED_KEYS = {
 _DEFAULT_PORTS_FILE = Path(__file__).resolve().parent.parent / ".env.ports"
 
 
+# Seconds a connect on this machine gets: a server there answers at once, and
+# Windows takes about two to refuse, so each free port costs this on it.
+_ANSWER_WITHIN = 0.2
+
+
+def _can_take(port: int) -> bool:
+    """Whether the port binds: asked where a connect got no answer in time."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
 def _attempt(port: int) -> int:
     """Probe by connecting rather than binding, so ports below 1024 need no root.
 
@@ -42,11 +57,13 @@ def _attempt(port: int) -> int:
     signal, so the caller retries rather than trusting it).
     """
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.settimeout(1.0)
+    sock.settimeout(_ANSWER_WITHIN)
     try:
         sock.connect(("127.0.0.1", port))
     except ConnectionRefusedError:
         return 0
+    except TimeoutError:
+        return 0 if _can_take(port) else 1
     except OSError as exc:
         return -1 if exc.errno == errno.EINVAL else 1
     else:
@@ -63,7 +80,7 @@ def _answers_on_ipv6(port: int) -> bool:
     Only an answer counts: a machine with no IPv6 loopback (any error) has
     nothing listening on it, and reading that as taken would leave no port."""
     try:
-        socket.create_connection(("::1", port), timeout=1.0).close()
+        socket.create_connection(("::1", port), timeout=_ANSWER_WITHIN).close()
     except OSError:
         return False
     return True

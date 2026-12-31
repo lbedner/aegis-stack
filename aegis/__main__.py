@@ -8,6 +8,9 @@ Usage:
     aegis --help
 """
 
+import io
+import sys
+
 import typer
 
 from .cli import brand
@@ -81,6 +84,12 @@ def _resolve_locale_callback(value: str | None) -> str | None:
     set_locale(value if value else detect_locale())
     return value
 
+
+# A pipe on Windows takes cp1252, which has no tree lines or star: one prints as
+# ``?`` instead of stopping the command half way.
+for _stream in (sys.stdout, sys.stderr):
+    if isinstance(_stream, io.TextIOWrapper):
+        _stream.reconfigure(errors="replace")
 
 # Brand the rich ``--help`` output (teal = typeable tokens, neutral = prose,
 # dim = annotations/chrome). Single source in brand.py; must run before the

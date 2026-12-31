@@ -145,6 +145,17 @@
   Max tokens on an agent, saved a 500 or was refused; a blank now saves the
   field's default, and Priority and Token estimate show "Default" as the
   agents' two numbers do. A stored 0 is shown as 0, not as a blank.
+- **A project is created, migrated and served on Windows.** `aegis init` asks
+  its questions as plain prompts there, where the full-screen setup crashed,
+  and no longer stops on a character a pipe cannot carry. The new project's
+  migrations are applied: the scratch database they are written from was still
+  open when it was deleted. `make serve` (`uv run poe serve`) finds a free
+  port: a connection slow to be refused was read as a port in use. `init
+  --force` replaces a project that has a git history, and shell scripts keep
+  the line endings their containers need. CI now creates a project on Windows.
+- **`init --blueprint` builds the blueprint in every terminal.** With `--quick`,
+  or where the full-screen setup cannot open, it was dropped without a word and
+  every question asked.
 - **Guest sign-in's human check waits for its token and renders again after an
   htmx swap** (#2441). `humanCheck` now loads Turnstile with
   `?render=explicit` from a shared promise and renders each widget from its

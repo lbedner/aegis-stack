@@ -87,6 +87,15 @@ def old_database(
     return engine, schema
 
 
+def test_a_scratch_database_is_closed_when_done_with() -> None:
+    """Windows will not delete a file that is open: the scratch folder could
+    not be removed, and a new project's revisions were never applied."""
+    with _connection(None, None) as conn:
+        held, error = conn.connection.driver_connection, conn.dialect.loaded_dbapi.Error
+    with pytest.raises(error):
+        held.cursor().execute("SELECT 1")
+
+
 def test_what_is_missing_is_added_and_nothing_is_left(
     old_database: tuple[sa.Engine, str | None], capsys: pytest.CaptureFixture[str]
 ) -> None:

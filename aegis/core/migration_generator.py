@@ -1844,7 +1844,7 @@ def _pin_alembic(project_path: Path) -> None:
     pyproject = project_path / "pyproject.toml"
     if not pyproject.is_file():
         return
-    content = pyproject.read_text()
+    content = pyproject.read_text(encoding="utf-8")
     marker = "dependencies = [\n"
     if marker not in content:
         return
@@ -1855,4 +1855,6 @@ def _pin_alembic(project_path: Path) -> None:
     # (``uvicorn[standard]``), not to the list.
     if "alembic" in tail.partition("\n]")[0]:
         return
-    pyproject.write_text(f'{head}{marker}    "{ALEMBIC_PIN}",\n{tail}')
+    pyproject.write_text(
+        f'{head}{marker}    "{ALEMBIC_PIN}",\n{tail}', encoding="utf-8"
+    )

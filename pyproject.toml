@@ -197,6 +197,10 @@ markers = [
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 
+[tool.ty.environment]
+# As CI checks it: on Windows, ty finds no ``termios`` or ``SIGKILL``.
+python-platform = "linux"
+
 [tool.ty.src]
 # Exclude template files and generated test projects from type checking
 exclude = [

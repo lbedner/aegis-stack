@@ -82,6 +82,24 @@ def as_heard(response: ModelResponse) -> ModelResponse:
     )
 
 
+def with_aside(response: ModelResponse, aside: str) -> tuple[ModelResponse, str]:
+    """``as_heard(response)`` and the words held for the next reply: words
+    dropped beside a tool call are kept in case the next reply has no words
+    and calls no tool, when they are cleaned like any answer, said, and
+    kept in history. A reply with words drops them; another tool call
+    replaces them with its own."""
+    calls = response.tool_calls
+    if any(call.tool_name != END_CALL for call in calls):
+        return as_heard(response), (response.text or "").strip()
+    if aside and not calls and not (response.text or "").strip():
+        parts = [
+            *(part for part in response.parts if not isinstance(part, TextPart)),
+            TextPart(aside),
+        ]
+        return as_heard(replace(response, parts=parts)), ""
+    return as_heard(response), ""
+
+
 class TurnLog:
     """One turn, gathered from the session's events: what was heard, what
     was said, and the steps, recorded as a streamed turn records them."""

@@ -150,6 +150,12 @@
 
 ### Fixed
 
+- **An answer written beside the last tool call on a call is no longer lost
+  when the next reply says nothing.** Words dropped beside a tool call are
+  held until the next reply; if that reply has no words and calls no tool,
+  they are cleaned like any answer, said, and kept in history. A reply with
+  words drops them, another tool call replaces them, and they are forgotten
+  when the caller speaks over her or asks something new (#2671).
 - **The health routes say which build answered.** `/health/detailed` and
   `/health/dashboard` always gave `version` "0.1.0" and the project name from
   the day it was generated. They now give the app's own name and its

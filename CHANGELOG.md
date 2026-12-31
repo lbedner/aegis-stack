@@ -115,6 +115,12 @@
 
 ### Changed
 
+- **A meeting that did not go to plan says how.** One the bot never got into is
+  Missed, one the app stopped or the computer slept through is Cut off, and
+  Failed, in red, is only for something that broke. The reason says how long it
+  was held up, where it was, and a call cut off by a sleep no longer counts the
+  sleep in its length. Held up past the meeting's end on its calendar, the bot
+  does not knock.
 - **Open pages are told when something changes.** A meeting under way, a guide
   or a series being written, and the new-server form asked again every few
   seconds from the browser; a run's drawer and the meetings list were read

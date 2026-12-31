@@ -10,12 +10,20 @@ from __future__ import annotations
 
 import calendar
 from datetime import UTC, date, datetime
+import time
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 def utcnow() -> datetime:
     """Now, in UTC, as the naive datetime the timestamp columns store."""
     return datetime.now(UTC).replace(tzinfo=None)
+
+
+def clock_gap() -> float:
+    """The time of day less the monotonic clock, in seconds. Asleep, the
+    computer stops the second alone: the gap grows by how long it slept.
+    Never the running loop's clock: uvloop's goes on in sleep on macOS."""
+    return time.time() - time.monotonic()
 
 
 def today() -> date:

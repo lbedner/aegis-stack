@@ -5,7 +5,6 @@ a call's status (``MeetingStatus``) or a calendar meeting's state
 
 from app.services.meetings.service import (
     CANNOT_JOIN,
-    MISSED,
     UPCOMING,
     MeetingStatus,
     state_label,
@@ -20,9 +19,11 @@ TONES = {
     MeetingStatus.LEAVING: "accent",
     # The bot leaves when the call ends: how a meeting goes well.
     MeetingStatus.LEFT: "ok",
+    # Nothing of the app's to fix, unlike a failure.
+    MeetingStatus.MISSED: "warn",
+    MeetingStatus.CUT_OFF: "warn",
     MeetingStatus.FAILED: "error",
     UPCOMING: "accent",
-    MISSED: "warn",
     CANNOT_JOIN: "warn",
 }
 

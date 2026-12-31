@@ -5,8 +5,18 @@
 ```
 requested -> joining -> waiting -> in_call -> left
                            |          |
-                           +----------+--> failed (with the reason)
+                           v          v
+                         missed    cut_off
 ```
+
+A meeting ends one of four ways, all but the first with the reason:
+
+| Status | How it ended |
+|---|---|
+| `left` | The bot was in the call until it was over, or was asked to leave |
+| `missed` | It never got in: nobody admitted it, the host refused it, or the call was over first |
+| `cut_off` | It was in the call when the app stopped or the computer slept |
+| `failed` | Something broke, at any step: no join button, the page crashed. The only one shown in red |
 
 1. It opens the meeting in the browser container and asks to join. It waits up to five minutes to be let in.
 2. Once in, it turns on Meet's captions (its own view only) and posts in the chat that it is taking notes.
@@ -19,7 +29,9 @@ Then the notes are written ([Notes, People and Series](notes.md)).
 
 `meetings join` runs it in the terminal. The pages and the API hand it to the worker's `meetings` queue, so a webserver restart leaves the call alone; the queue's concurrency is how many calls run at once. Without a worker it runs in the webserver.
 
-A process that dies mid-call is caught by its heartbeat: within a minute the meeting is marked `failed`.
+A process that dies is caught by its heartbeat: within a minute the meeting is `cut_off`, or `missed` if the bot was not in the call yet.
+
+The computer has to stay awake for the call. Asleep for a minute or more, the bot notices on waking: the reason says for how long it was held up, a call it was in ends when it was last there, and it does not ask to join (or stops waiting) once its calendar says the meeting is over.
 
 ## When Meet changes
 

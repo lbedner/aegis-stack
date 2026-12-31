@@ -96,7 +96,7 @@ if TYPE_CHECKING:
     )
     from app.services.meetings.domains.bot.row import (  # noqa: F401
         STALE_SECONDS,
-        fail_interrupted,
+        end_interrupted,
         heartbeat,
         write_captions,
     )
@@ -108,7 +108,6 @@ if TYPE_CHECKING:
         CANCELLED,
         CANNOT_JOIN,
         DAY,
-        MISSED,
         MOST_DAYS,
         UPCOMING,
         CalendarEntry,

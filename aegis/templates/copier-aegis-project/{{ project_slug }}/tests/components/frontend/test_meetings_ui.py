@@ -99,6 +99,12 @@ NOTES = {
 }
 
 
+def test_a_meeting_it_missed_says_why() -> None:
+    missed = MEETING | {"failure_reason": "Nobody came"}
+
+    assert "Nobody came" in texts(RecordView(_record(meeting=missed)))
+
+
 def test_a_meeting_reads_in_tabs() -> None:
     """Its threads have a tab once its notes are there and settled."""
     assert tab_names(RecordView(_record())) == [

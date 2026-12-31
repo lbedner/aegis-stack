@@ -4,7 +4,7 @@ pace, and the call it opens; and the meetings those tests read."""
 import base64
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from importlib.util import find_spec
 from types import SimpleNamespace
 from typing import Any
@@ -17,6 +17,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.components.runner.models import RunnerRun
 from app.core.ontology.model import Kind, PartNode
 from app.core.parts import Category
+from app.core.time import utcnow
 from app.services.meetings import service as meetings_service
 from app.services.meetings.domains.actions import about, registry
 from app.services.meetings.domains.actions import runs as action_runs
@@ -27,7 +28,11 @@ from app.services.meetings.domains.bot import run as bot
 from app.services.meetings.domains.bot.audio import RATE
 from app.services.meetings.domains.bot.login import CALENDAR, LOGIN
 from app.services.meetings.domains.bot.meet import CallState, Look, Steps
-from app.services.meetings.domains.bot.row import transition, write_captions
+from app.services.meetings.domains.bot.row import (
+    STALE_SECONDS,
+    transition,
+    write_captions,
+)
 from app.services.meetings.domains.moments import tidy
 from app.services.meetings.domains.moments.service import moments_of
 from app.services.meetings.domains.notes.service import keep_notes
@@ -126,6 +131,8 @@ def bot_on(
         start: Any = None,
     ) -> AsyncIterator[Any]:
         call.on_audio, call.login, call.start = on_audio, login, start
+        if hasattr(call, "at"):
+            await call.at("open")
         yield call
 
     monkeypatch.setattr(bot, "open_meet", open_meet)
@@ -271,15 +278,16 @@ class FakeCall(Steps):
         self.captions_offered = True
         self.silenced = False  # what was playing cut off
 
-    async def _at(self, moment: str) -> None:
+    async def at(self, moment: str) -> None:
         if moment in self.during:
             await self.during[moment]()
 
     async def ask_to_join(self, bot_name: str) -> None:
         self.asked_as = bot_name
-        await self._at("ask_to_join")
+        await self.at("ask_to_join")
 
     async def state(self) -> CallState:
+        await self.at("state")
         return self.states.pop(0) if len(self.states) > 1 else self.states[0]
 
     async def page_text(self) -> str:
@@ -287,7 +295,7 @@ class FakeCall(Steps):
 
     async def say(self, text: str) -> None:
         self.said.append(text)
-        await self._at("say")
+        await self.at("say")
 
     async def leave(self) -> None:
         self.left = True
@@ -542,6 +550,16 @@ async def in_call(
     already asked to join: its id."""
     into = meeting_id or await a_meeting(session, owner)
     assert await transition(session, into, MeetingStatus.IN_CALL, from_=NOT_DONE)
+    return into
+
+
+async def died_in_call(session: AsyncSession, *, meeting_id: int | None = None) -> int:
+    """``in_call``, its run gone since: no beat for ``STALE_SECONDS``."""
+    into = await in_call(session, meeting_id=meeting_id)
+    meeting = await session.get_one(Meeting, into)
+    gone = utcnow() - timedelta(seconds=STALE_SECONDS + 1)
+    meeting.joined_at = meeting.seen_at = gone
+    await session.commit()
     return into
 
 

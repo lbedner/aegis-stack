@@ -21,9 +21,11 @@ from app.services.meetings.service import (
     AgentNameError,
     AgentNotFoundError,
     LoginError,
+    Meeting,
     MeetingNotFoundError,
     MeetingRecord,
     MeetingsService,
+    MeetingStatus,
     Notes,
     SearchHit,
     SeriesNotFoundError,
@@ -41,6 +43,7 @@ from app.services.meetings.service import (
     said_when,
     save_login,
     search_meetings,
+    status_label,
     tidy,
 )
 
@@ -66,7 +69,7 @@ async def list_meetings(
         table.add_row(
             str(m.id),
             m.platform,
-            m.status,
+            status_label(m.status),
             m.bot_name,
             format_relative_time(m.created_at),
             m.url,
@@ -98,9 +101,17 @@ async def join(
     await run_meeting(meeting.id)  # type: ignore[arg-type]
     async with get_async_session() as session:
         done = await MeetingsService(session, owner_user_id=None).get(meeting.id)  # type: ignore[arg-type]
-    console.print(f"Meeting {done.id}: {done.status}")
+    say_how_it_ended(done)
+
+
+def say_how_it_ended(done: Meeting) -> None:
+    """Its status, and why where the call ending was not: the command fails
+    only where something broke."""
+    console.print(f"Meeting {done.id}: {status_label(done.status)}")
+    if done.status == MeetingStatus.FAILED:
+        theme.fail(done.failure_reason or "It failed")
     if done.failure_reason:
-        theme.fail(done.failure_reason)
+        theme.warn(done.failure_reason)
 
 
 @app.command()
@@ -113,7 +124,7 @@ async def leave(meeting_id: int = typer.Argument(..., help="The meeting's id")) 
             )
         except MeetingNotFoundError as exc:
             theme.fail(str(exc))
-    console.print(f"Meeting {meeting.id}: {meeting.status}")
+    console.print(f"Meeting {meeting.id}: {status_label(meeting.status)}")
 
 
 def describe(record: MeetingRecord) -> list[str]:

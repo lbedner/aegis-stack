@@ -43,7 +43,7 @@ class WorkerSettings:
     max_jobs = concurrency_for(ServiceName.MEETINGS)  # Settings.WORKER_QUEUES
     job_timeout = A_DAY_SECONDS
     keep_result = settings.WORKER_KEEP_RESULT_SECONDS
-    # A call is never run twice: one the worker lost is failed, not rejoined.
+    # A call is never run twice: one the worker lost is over, not rejoined.
     max_tries = 1
     health_check_interval = settings.WORKER_HEALTH_CHECK_INTERVAL
 

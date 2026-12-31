@@ -12,7 +12,7 @@
     {{ status_line(status, length) }}
     {% if can_leave %}{{ action("Ask it to leave", 'data-leave hx-post="' ~ base ~ '/leave" hx-target="#meeting-body" hx-swap="outerHTML"', tone="warn") }}{% endif %}
   {% endcall %}
-  {{ failure(meeting) }}
+  {{ failure(meeting, status.tone) }}
   {{ facts([("On Meet", steps and bot_steps(steps))]) }}
   {% include "pages/meetings/_sections.html" %}
 </div>

@@ -9,7 +9,14 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.tools import acting_as, result_data
 from app.services.meetings import tools
-from app.services.meetings.models import ActionItem, NoteItem, Notes, Theme
+from app.services.meetings.models import (
+    ActionItem,
+    Meeting,
+    MeetingStatus,
+    NoteItem,
+    Notes,
+    Theme,
+)
 from tests._meetings import OTHER, ended, kept_series
 from tests._session import opens
 
@@ -35,6 +42,18 @@ async def test_nothing_asked_lists_the_series_and_the_latest_meetings(
         [theirs, mine] if admin else [mine]
     )
     assert read["recent"][-1]["status"] == "Left"
+
+
+async def test_a_meeting_it_missed_says_why(async_db_session: AsyncSession) -> None:
+    mine, _ = await ended(async_db_session, 1, ("Ada", "Hello."))
+    meeting = await async_db_session.get_one(Meeting, mine)
+    meeting.status, meeting.failure_reason = MeetingStatus.MISSED, "Nobody came"
+    await async_db_session.commit()
+
+    with acting_as(1, "assistant"):
+        (brief,) = result_data(await tools.meetings())["recent"]
+
+    assert (brief["status"], brief["reason"]) == ("Missed", "Nobody came")
 
 
 @pytest.mark.parametrize("admin", [True, False])

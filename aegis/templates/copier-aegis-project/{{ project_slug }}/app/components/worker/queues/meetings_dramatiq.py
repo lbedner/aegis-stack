@@ -14,7 +14,7 @@ from app.services.meetings.service import run_meeting
 A_DAY_MS = 24 * 60 * 60 * 1000
 
 
-# A call is never run twice: one the worker lost is failed, not rejoined.
+# A call is never run twice: one the worker lost is over, not rejoined.
 @dramatiq.actor(queue_name=ServiceName.MEETINGS, max_retries=0, time_limit=A_DAY_MS)
 async def run_meeting_task(meeting_id: int) -> None:
     """Take the bot through one meeting (``bot.run_meeting``)."""

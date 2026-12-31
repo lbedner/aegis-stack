@@ -49,7 +49,7 @@ class Meeting(SQLModel, table=True):
     failure_reason: str | None = Field(
         default=None,
         max_length=MOST_ERROR_CHARS,
-        description="Why it ended as failed: refused, timed out, the page changed",
+        description="Why it ended, where not by the call ending",
     )
     bot_name: str = Field(max_length=100)
     account_id: int | None = Field(

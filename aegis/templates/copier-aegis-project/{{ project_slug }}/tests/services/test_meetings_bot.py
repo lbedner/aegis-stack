@@ -6,6 +6,7 @@ Meet page itself is tested against a fake page (``test_meet_page``)."""
 
 import asyncio
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -16,9 +17,10 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.runner.models import CLAIMED, DONE
 from app.core.config import settings
+from app.core.time import clock_gap, utcnow
 from app.services.meetings.domains.accounts import service as accounts
 from app.services.meetings.domains.actions.live import MEETING
-from app.services.meetings.domains.bot import after, card, transcript, voice
+from app.services.meetings.domains.bot import after, card, ending, transcript, voice
 from app.services.meetings.domains.bot import run as bot
 from app.services.meetings.domains.bot.meet import CallState
 from app.services.meetings.models import (
@@ -26,12 +28,17 @@ from app.services.meetings.models import (
     LEFT,
     MOST_ERROR_CHARS,
     SHORTCUT,
+    CalendarEvent,
     Caption,
     Meeting,
     MeetingParticipant,
     MeetingStatus,
 )
-from app.services.meetings.service import MeetingsService, transition
+from app.services.meetings.service import (
+    STALE_SECONDS,
+    MeetingsService,
+    transition,
+)
 from tests._meetings import (
     MEET,
     SAID,
@@ -144,14 +151,12 @@ class Broken(FakeCall):
 @pytest.mark.parametrize(
     ("call", "url", "why", "asked"),
     [
-        (FakeCall([CallState.REFUSED]), MEET, "refused", True),
-        (FakeCall([CallState.WAITING]), MEET, "admitted", True),
         (Broken([CallState.WAITING]), MEET, "Locator.click", False),
         (FakeCall([CallState.IN_CALL]), "https://zoom.us/j/81234567890", "Zoom", False),
     ],
-    ids=["refused", "never admitted", "broken", "not Meet"],
+    ids=["broken", "not Meet"],
 )
-async def test_a_bot_that_does_not_get_in_fails_with_why(
+async def test_a_bot_that_breaks_on_the_way_in_fails_with_why(
     run: Callable[..., Any],
     async_db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
@@ -160,7 +165,6 @@ async def test_a_bot_that_does_not_get_in_fails_with_why(
     why: str,
     asked: bool,
 ) -> None:
-    monkeypatch.setattr(bot, "ADMIT_TIMEOUT_SECONDS", 0)
     row = await MeetingsService(async_db_session, None).request(url, "Notes")
 
     meeting: Meeting = await run(call, row)
@@ -171,13 +175,271 @@ async def test_a_bot_that_does_not_get_in_fails_with_why(
     assert (call.asked_as is not None) is asked
 
 
-async def test_stopped_from_outside_it_has_left_and_writes_nothing(
+@pytest.fixture
+def sleep(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], Any]:
+    """The computer asleep for so many seconds, at the moment a call's
+    ``during`` runs it: the time of day moves on, the run's clock does not."""
+    slept = [0.0]
+    monkeypatch.setattr(
+        ending, "utcnow", lambda: utcnow() + timedelta(seconds=slept[0])
+    )
+    monkeypatch.setattr(ending, "clock_gap", lambda: clock_gap() + slept[0])
+
+    def asleep_for(seconds: float) -> Callable[[], Any]:
+        async def asleep() -> None:
+            slept[0] += seconds
+
+        return asleep
+
+    return asleep_for
+
+
+@pytest.mark.parametrize(
+    ("states", "why"),
+    [
+        ([CallState.REFUSED], "The host refused the bot's request"),
+        ([CallState.WAITING], "Nobody admitted the bot within 0s"),
+        ([CallState.ENDED], "The call ended before anyone let the bot in"),
+    ],
+    ids=["refused", "never admitted", "ended first"],
+)
+async def test_a_bot_nobody_let_in_missed_the_meeting(
+    run: Callable[..., Any],
+    monkeypatch: pytest.MonkeyPatch,
+    states: list[CallState],
+    why: str,
+) -> None:
+    monkeypatch.setattr(bot, "ADMIT_TIMEOUT_SECONDS", 0)
+
+    meeting: Meeting = await run(FakeCall(states))
+
+    assert meeting.status == MeetingStatus.MISSED
+    assert meeting.failure_reason == why
+    assert meeting.left_at is None  # never in it
+
+
+async def test_asleep_in_the_waiting_room_the_reason_says_so(
+    run: Callable[..., Any],
+    monkeypatch: pytest.MonkeyPatch,
+    sleep: Callable[[float], Any],
+) -> None:
+    """Its five minutes run on a clock that stops with the computer, so
+    "nobody admitted it" alone would blame the host."""
+    monkeypatch.setattr(bot, "ADMIT_TIMEOUT_SECONDS", 0)
+    call = FakeCall([CallState.WAITING], during={"ask_to_join": sleep(2940)})
+
+    meeting: Meeting = await run(call)
+
+    assert meeting.status == MeetingStatus.MISSED
+    reason = meeting.failure_reason or ""
+    assert reason.startswith("Held up for 49m (") and "Nobody admitted" in reason
+
+
+async def test_a_run_that_waited_for_its_worker_says_it_was_held_up(
+    run: Callable[..., Any],
+    async_db_session: AsyncSession,
+    meeting: Callable[..., Any],
+) -> None:
+    row: Meeting = await meeting()
+    row.created_at = utcnow() - timedelta(minutes=20)
+    await async_db_session.commit()
+
+    done: Meeting = await run(FakeCall([CallState.REFUSED]), row)
+
+    assert (done.failure_reason or "").startswith("Held up for 20m (")
+
+
+async def _on_the_calendar(db: AsyncSession, row: Meeting, ended: bool) -> None:
+    """``row`` sent from its agent's calendar, which has it started 50
+    minutes ago and ``ended`` or not."""
+    agent = await accounts.pick(db, None)
+    assert agent.id is not None
+    now = utcnow()
+    db.add(
+        CalendarEvent(
+            account_id=agent.id,
+            key="standup",
+            starts_at=now - timedelta(minutes=50),
+            ends_at=now + timedelta(minutes=-20 if ended else 10),
+            meeting_id=row.id,
+        )
+    )
+    await db.commit()
+
+
+@pytest.mark.parametrize("ended", [True, False], ids=["over", "still on"])
+async def test_held_up_past_the_end_on_the_calendar_it_does_not_knock(
+    run: Callable[..., Any],
+    async_db_session: AsyncSession,
+    meeting: Callable[..., Any],
+    ended: bool,
+) -> None:
+    row: Meeting = await meeting()
+    row.created_at = utcnow() - timedelta(minutes=50)
+    await _on_the_calendar(async_db_session, row, ended)
+    call = FakeCall([CallState.IN_CALL, CallState.ENDED])
+
+    done: Meeting = await run(call, row)
+
+    assert (call.asked_as is None) is ended
+    assert (call.on_audio is None) is ended  # never opened
+    assert done.status == (MeetingStatus.MISSED if ended else MeetingStatus.LEFT)
+    assert ("The calendar says it was over" in (done.failure_reason or "")) is ended
+
+
+def _seconds_in_it(meeting: Meeting) -> float:
+    assert meeting.joined_at and meeting.left_at
+    return abs((meeting.left_at - meeting.joined_at).total_seconds())
+
+
+@pytest.mark.parametrize("alone", [False, True], ids=["ended", "everyone gone"])
+async def test_asleep_in_the_call_it_was_cut_off(
+    run: Callable[..., Any],
+    monkeypatch: pytest.MonkeyPatch,
+    sleep: Callable[[float], Any],
+    alone: bool,
+) -> None:
+    """It ends when the bot was last in it: its length has no sleep in it."""
+    monkeypatch.setattr(bot, "WAIT_FOR_OTHERS_SECONDS", 0)
+    states = [CallState.IN_CALL] if alone else [CallState.IN_CALL, CallState.ENDED]
+    call = FakeCall(states, people=[1], during={"say": sleep(3600)})
+
+    meeting: Meeting = await run(call)
+
+    assert meeting.status == MeetingStatus.CUT_OFF
+    assert meeting.failure_reason == "The computer slept for 1h during the call"
+    assert _seconds_in_it(meeting) < 60
+
+
+async def test_a_call_that_went_on_after_the_sleep_was_not_cut_off(
+    monkeypatch: pytest.MonkeyPatch, sleep: Callable[[float], Any]
+) -> None:
+    """Back among people for a while, the call ends as any other. A count
+    read just after waking is the page's last, not who is there."""
+    clock = ending.Clock(utcnow())
+    await sleep(600)()
+    clock.seen(others=True)
+    assert clock.over().status == MeetingStatus.CUT_OFF
+
+    clock.woke -= STALE_SECONDS
+    clock.seen(others=True)
+
+    assert clock.over().status == MeetingStatus.LEFT
+
+
+async def test_asleep_only_before_it_got_in_it_left_the_call(
+    run: Callable[..., Any], sleep: Callable[[float], Any]
+) -> None:
+    call = FakeCall(
+        [CallState.IN_CALL, CallState.IN_CALL, CallState.ENDED],
+        during={"ask_to_join": sleep(3600)},
+    )
+
+    meeting: Meeting = await run(call)
+
+    assert meeting.status == MeetingStatus.LEFT and meeting.failure_reason is None
+
+
+async def test_asked_to_leave_after_a_sleep_it_left(
+    run: Callable[..., Any],
+    meeting: Callable[..., Any],
+    async_db_session: AsyncSession,
+    sleep: Callable[[float], Any],
+) -> None:
+    """Still in the call when it woke, and told to go: nothing cut it off,
+    and its length still has no sleep in it."""
+    row: Meeting = await meeting()
+
+    async def slept_then_told_to_go() -> None:
+        await sleep(3600)()
+        await MeetingsService(async_db_session, None).ask_to_leave(row.id or 0)
+
+    call = FakeCall([CallState.IN_CALL], during={"say": slept_then_told_to_go})
+
+    done: Meeting = await run(call, row)
+
+    assert call.left and done.status == MeetingStatus.LEFT
+    assert done.failure_reason is None
+    assert _seconds_in_it(done) < 60
+
+
+@pytest.mark.parametrize(
+    ("moment", "slept", "ends"),
+    [
+        ("ask_to_join", 3600, MeetingStatus.MISSED),
+        ("say", 3600, MeetingStatus.CUT_OFF),
+        ("say", 0, MeetingStatus.FAILED),
+    ],
+)
+async def test_what_breaks_as_the_computer_wakes_is_not_a_failure(
+    run: Callable[..., Any],
+    sleep: Callable[[float], Any],
+    moment: str,
+    slept: float,
+    ends: MeetingStatus,
+) -> None:
+    """Its page or the network gone while it slept, whatever the step says;
+    what broke is still in the reason."""
+
+    async def slept_and_broke() -> None:
+        await sleep(slept)()
+        raise RuntimeError("Page crashed")
+
+    call = FakeCall([CallState.IN_CALL], during={moment: slept_and_broke})
+
+    meeting: Meeting = await run(call)
+
+    assert meeting.status == ends
+    assert "Page crashed" in (meeting.failure_reason or "")
+
+
+async def test_asleep_as_the_call_opens_it_does_not_knock_once_it_is_over(
+    run: Callable[..., Any],
+    async_db_session: AsyncSession,
+    meeting: Callable[..., Any],
+    sleep: Callable[[float], Any],
+) -> None:
+    """Between two beats, which run on a clock that stops with the computer."""
+    row: Meeting = await meeting()
+    await _on_the_calendar(async_db_session, row, ended=False)
+    states = [CallState.IN_CALL, CallState.ENDED]
+    call = FakeCall(states, during={"open": sleep(3600)})
+
+    done: Meeting = await run(call, row, beat=3600)
+
+    assert call.asked_as is None and done.status == MeetingStatus.MISSED
+
+
+async def test_what_breaks_well_after_a_sleep_is_a_failure(
+    run: Callable[..., Any],
+    monkeypatch: pytest.MonkeyPatch,
+    sleep: Callable[[float], Any],
+) -> None:
+    """Awake in the waiting room for a while since: not the sleep's doing."""
+    monkeypatch.setattr(ending, "STALE_SECONDS", 0.05)
+    looks: list[int] = []
+
+    async def looked() -> None:
+        looks.append(1)
+        await asyncio.sleep(0.1 if len(looks) == 2 else 0)
+        if len(looks) == 3:
+            raise RuntimeError("Page crashed")
+
+    during = {"ask_to_join": sleep(3600), "state": looked}
+
+    meeting: Meeting = await run(FakeCall([CallState.WAITING], during=during))
+
+    assert meeting.status == MeetingStatus.FAILED
+    assert meeting.failure_reason == "Page crashed"
+
+
+async def test_stopped_from_outside_it_was_cut_off_and_writes_nothing(
     async_db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
     meeting: Callable[..., Any],
 ) -> None:
     """The app shutting down cancels the run: the browser closes with it, so
-    the meeting is left, never in a call nobody is in. The page can write
+    the meeting is over, never in a call nobody is in. The page can write
     its notes."""
     row: Meeting = await meeting()
     written: list[int] = []
@@ -200,7 +462,8 @@ async def test_stopped_from_outside_it_has_left_and_writes_nothing(
         await running
 
     await async_db_session.refresh(row)
-    assert row.status == MeetingStatus.LEFT and row.left_at
+    assert row.status == MeetingStatus.CUT_OFF and row.left_at
+    assert "stopped" in (row.failure_reason or "")
     assert written == []
 
 
@@ -473,7 +736,7 @@ async def test_a_leave_read_on_any_beat_is_kept_until_the_run_looks(
     monkeypatch.setattr(bot, "going_in", _none)
     monkeypatch.setattr(bot, "answered_in", _none)
     monkeypatch.setattr(bot, "pages_shown", _no_pages)
-    pulse = bot._Pulse(meeting_id=1)
+    pulse = bot._Pulse(1, ending.Clock(utcnow()))
 
     assert await pulse.still_wanted() is False  # the heartbeat's beat
     assert await pulse.still_wanted() is False  # the run's look, between beats
@@ -488,7 +751,7 @@ async def test_a_leave_she_was_asked_for_is_seen_as_soon_as_she_steps(
     meeting_id, _ = await asked_a_question(
         async_db_session, status=MeetingStatus.IN_CALL
     )
-    pulse = bot._Pulse(meeting_id)
+    pulse = bot._Pulse(meeting_id, ending.Clock(utcnow()))
     assert await pulse.still_wanted()
 
     await MeetingsService(async_db_session, None).ask_to_leave(meeting_id)
@@ -739,7 +1002,7 @@ def test_the_bot_looks_quickly_only_while_it_must(
 async def test_a_change_wakes_the_bot_from_its_wait_at_once() -> None:
     """Between looks the bot waits, but a run changing (or a step of hers)
     wakes it: her answer is read, said and shown as it lands."""
-    pulse = bot._Pulse(meeting_id=1)
+    pulse = bot._Pulse(1, ending.Clock(utcnow()))
     loop = asyncio.get_running_loop()
     loop.call_later(0.05, pulse.soon)
     began = loop.time()

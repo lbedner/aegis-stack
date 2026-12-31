@@ -47,6 +47,42 @@ def test_a_failing_command_still_closes_it(monkeypatch: pytest.MonkeyPatch) -> N
     assert len(closed_on) == 1
 
 
+def test_worker_pools_close_on_the_commands_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pools = pytest.importorskip("app.components.worker.pools")
+    _closing(monkeypatch)
+    closed_on: list[asyncio.AbstractEventLoop] = []
+    ran_on: list[asyncio.AbstractEventLoop] = []
+
+    async def shutdown_brokers() -> None:
+        closed_on.append(asyncio.get_running_loop())
+
+    monkeypatch.setattr(pools, "shutdown_brokers", shutdown_brokers)
+
+    async def command() -> str:
+        ran_on.append(asyncio.get_running_loop())
+        return "queued"
+
+    assert asyncio.run(cli_main.run_command(command())) == "queued"
+    assert closed_on == ran_on
+
+
+def test_unimported_worker_pools_are_not_imported_to_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+
+    _closing(monkeypatch)
+    monkeypatch.delitem(sys.modules, "app.components.worker.pools", raising=False)
+
+    async def command() -> str:
+        return "ok"
+
+    assert asyncio.run(cli_main.run_command(command())) == "ok"
+    assert "app.components.worker.pools" not in sys.modules
+
+
 def test_logs_go_to_stderr_so_stdout_is_the_output(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

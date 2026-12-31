@@ -343,28 +343,17 @@ def show_test_type_info(
 async def _start_and_wait(
     start: Callable[[], Awaitable[str]], timeout: int, wait: bool
 ) -> tuple[str, dict[str, Any] | None]:
-    """Start a run and, asked to, wait for its result, closing the brokers
-    it opened on the loop that opened them."""
-    from app.components.worker.pools import shutdown_brokers
-
-    try:
-        test_id = await start()
-        if not wait:
-            return test_id, None
-        console.print(f"\n[dim]{t('loadtest.waiting', timeout=timeout)}[/dim]")
-        return test_id, await _poll_for_result_with_progress(test_id, timeout)
-    finally:
-        await shutdown_brokers()
+    """Start a run and, asked to, wait for its result."""
+    test_id = await start()
+    if not wait:
+        return test_id, None
+    console.print(f"\n[dim]{t('loadtest.waiting', timeout=timeout)}[/dim]")
+    return test_id, await _poll_for_result_with_progress(test_id, timeout)
 
 
 async def _read_result(test_id: str) -> dict[str, Any] | None:
-    """A run's result, its connections closed in the same loop."""
-    from app.components.worker.pools import shutdown_brokers
-
-    try:
-        return await LoadTestService.get_load_test_result(test_id)
-    finally:
-        await shutdown_brokers()
+    """A run's result."""
+    return await LoadTestService.get_load_test_result(test_id)
 
 
 

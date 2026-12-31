@@ -139,6 +139,9 @@
 
 ### Fixed
 
+- **`aegis add` refuses an option a component does not take.** `redis[foo]` and
+  `database[bogus]` added the component as if the brackets were not there. They
+  are now refused with the reason `aegis init` gives.
 - **A paused scheduled job stays on Overseer and the dashboard.** A stored
   job with no next run was counted as paused and then left out of the job
   list, so it could not be opened or run. It now shows as Paused, with no

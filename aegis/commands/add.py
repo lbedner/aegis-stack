@@ -47,6 +47,7 @@ from ..core.plugins.discovery import discover_plugins
 from ..core.plugins.naming import dist_name
 from ..core.plugins.spec import PluginSpec
 from ..core.project_map import render_project_map
+from ..core.selection import typed
 from ..core.services import SERVICES
 from ..core.stack_rules import component_option_answers, idle_inference_rule
 from ..core.version_compatibility import validate_version_compatibility
@@ -532,6 +533,10 @@ def add_command(
         base = extract_base_component_name(comp)
         requested[base] = comp
         try:
+            # The scheduler's and the worker's brackets are checked where
+            # their backends are.
+            if base not in (ComponentNames.SCHEDULER, ComponentNames.WORKER):
+                parse_options(comp, typed(COMPONENTS[base]))
             option_answers[base] = component_option_answers(comp, providers)
         except ValueError as e:
             brand.error(t("add.invalid_format", error=e), err=True)

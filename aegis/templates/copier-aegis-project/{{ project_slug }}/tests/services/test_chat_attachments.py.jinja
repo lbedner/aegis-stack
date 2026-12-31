@@ -15,6 +15,7 @@ from pydantic_ai.messages import BinaryContent
 import pytest
 
 from app.components.backend.api.ai.chat import ChatTurn
+from app.core.storage import FilesystemStorage, content_key
 from app.services.ai.domains.chat.attachments import (
     MAX_ATTACHMENT_BYTES,
     MAX_ATTACHMENTS,
@@ -24,6 +25,8 @@ from app.services.ai.domains.chat.attachments import (
     build_user_content,
 {%- endif %}
     composer,
+    persist_attachments,
+    prepare_turn,
 )
 
 _PNG = base64.b64encode(b"\x89PNG fake bytes").decode()
@@ -121,3 +124,51 @@ def test_the_stored_message_names_what_was_attached(
     attached: list[ChatAttachment] | None, marker: str
 ) -> None:
     assert annotate_attachments("split this", attached) == f"split this{marker}"
+
+
+async def test_an_image_is_kept_and_the_message_says_where(
+    files: FilesystemStorage,
+) -> None:
+    """Bytes used to ride one model call and vanish: a reopened conversation
+    showed a marker for a screenshot nobody could look at again. Both chat
+    paths store, annotate and describe in one call, so neither misses a step."""
+    text, metadata = await prepare_turn("what is this?", [_shot()])
+
+    assert text == "what is this?\n\n[attached 1 image: order.png]"
+    (stored,) = metadata["attachments"]
+    assert stored == {
+        "key": content_key(b"\x89PNG fake bytes"),
+        "media_type": "image/png",
+        "name": "order.png",
+    }
+    assert await files.get(stored["key"]) == b"\x89PNG fake bytes"
+
+
+async def test_a_turn_with_no_images_is_unchanged(files: FilesystemStorage) -> None:
+    assert await prepare_turn("plain question", None) == ("plain question", {})
+    assert await persist_attachments([]) == []
+
+
+async def test_a_storage_failure_never_costs_the_user_their_message(
+    files: FilesystemStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The turn is the point; keeping the picture is a bonus. A store
+    that is full or unreachable must not swallow the question."""
+
+    async def boom(*_args: object, **_kwargs: object) -> str:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(files, "put", boom)
+
+    assert await persist_attachments([_shot()]) == []
+
+
+async def test_a_malformed_payload_is_the_callers_error_not_the_stores(
+    files: FilesystemStorage,
+) -> None:
+    """Swallowing this would drop the image silently while logging a
+    storage failure that never happened."""
+    bad = ChatAttachment(media_type="image/png", data_b64="not base64!!")
+
+    with pytest.raises(ValueError, match="base64"):
+        await persist_attachments([bad])

@@ -10,9 +10,11 @@ import pytest
 from app.core.ontology import system as ontology_system
 from app.core.ontology import system_model
 from app.core.ontology.model import (
+    AppNode,
     Edge,
     EdgeKind,
     ExternalNode,
+    FunctionNode,
     Kind,
     Mode,
     Node,
@@ -20,6 +22,7 @@ from app.core.ontology.model import (
     PartNode,
     Stack,
     SystemModel,
+    TableNode,
     parse_node_id,
 )
 from app.core.parts import Category
@@ -102,3 +105,30 @@ def dry_walk(route: str, entry: str, *edges: tuple[str, str]) -> DryPath:
         Step(source=a, target=b, kind=HopKind.CALLS, mode=Mode.SYNC) for a, b in edges
     )
     return DryPath(route=route, hops=(handler,), edges=steps, stops=())
+
+
+def an_outside_system() -> SystemModel:
+    """An outside system as it is read in: an app calling one of its
+    functions, tables linking to each other (one to itself, two both
+    ways), and a cron nothing calls."""
+    system = "external:hq"
+    tables = [TableNode(name=f"public.{n}") for n in "abc"]
+    a, b, c = (t.id for t in tables)
+    held = ("function:send-sms", "function:nightly", "app:coach", a, b, c)
+    return model_of(
+        [
+            node_of(system),
+            FunctionNode(name="send-sms", type="edge-function"),
+            FunctionNode(name="nightly", type="cron"),
+            AppNode(name="coach"),
+            *tables,
+        ],
+        [
+            *(edge_of(system, part, EdgeKind.CONTAINS) for part in held),
+            edge_of("app:coach", "function:send-sms"),
+            edge_of(a, b, EdgeKind.LINK),
+            edge_of(b, a, EdgeKind.LINK),
+            edge_of(c, b, EdgeKind.LINK),
+            edge_of(c, c, EdgeKind.LINK),
+        ],
+    )

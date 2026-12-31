@@ -22,12 +22,10 @@ async def test_a_script_calls_its_tools_then_answers() -> None:
     )
     agent = Agent(model, tools=[lookup])
 
-    streamed = []
     async with agent.run_stream_events("go") as events:
-        async for event in events:
-            streamed.append(type(event).__name__)
+        streamed = [event async for event in events]
     assert seen == [3]
-    assert "FunctionToolCallEvent" in streamed
+    assert streamed[-1].result.output == "It was found."
 
 
 async def test_an_override_model_answers_for_every_agent_built() -> None:
@@ -42,7 +40,11 @@ async def test_an_override_model_answers_for_every_agent_built() -> None:
 
 def test_a_real_turn_is_recorded_as_the_script_it_took() -> None:
     trace = [
-        {"tool": "run_code", "code": "found = await health()\nfound", "nested": [{"tool": "health"}]},
+        {
+            "tool": "run_code",
+            "code": "found = await health()\nfound",
+            "nested": [{"tool": "health"}],
+        },
         {"tool": "errors", "args": '{"service": "worker"}', "result": "none"},
     ]
 
@@ -54,12 +56,14 @@ def test_a_real_turn_is_recorded_as_the_script_it_took() -> None:
 
 
 @pytest.mark.parametrize(
-    "entry",
+    ("entry", "why"),
     [
-        {"tool": "errors", "args": '{"text": "a very long te'},
-        {"tool": "run_code", "code": "x" * TRACE_CODE_CAP},
+        ({"tool": "errors", "args": '{"text": "a very long te'}, "Unterminated string"),
+        ({"tool": "run_code", "code": "x" * TRACE_CODE_CAP}, "code too long"),
     ],
 )
-def test_a_call_the_trace_clipped_is_not_recorded(entry: dict[str, str]) -> None:
-    with pytest.raises(ValueError):
+def test_a_call_the_trace_clipped_is_not_recorded(
+    entry: dict[str, str], why: str
+) -> None:
+    with pytest.raises(ValueError, match=why):
         recorded([entry], "x")

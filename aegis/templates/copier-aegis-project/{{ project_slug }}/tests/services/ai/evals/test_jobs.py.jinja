@@ -9,10 +9,10 @@ from typing import Any
 
 import pytest
 
+from app.core.config import settings
 from app.core.db import get_async_session
 from app.services.ai.domains.evals import jobs, queries, runner
 from app.services.ai.domains.evals.datasets import UnknownDatasetError
-from app.services.ai.domains.llm.llm_service import SetModelResult
 {%- if include_worker %}
 from app.services.system import job_store
 {%- else %}
@@ -21,18 +21,7 @@ from app.services.system.jobs import get_job_runner
 {%- if include_worker %}
 from tests._jobs import queued_jobs
 {%- endif %}
-from tests.services.ai.evals._mini import answering, only_mini
-
-
-def _checked(success: bool, provider: str | None = None) -> SetModelResult:
-    return SetModelResult(
-        success=success,
-        model_id="m",
-        vendor=None,
-        provider_updated=provider is not None,
-        message="" if success else "'tts-1' is a tts model, not a chat model.",
-        provider=provider,
-    )
+from tests.services.ai.evals._mini import answering, checking, only_mini
 
 
 @pytest.fixture
@@ -70,10 +59,7 @@ async def test_a_run_is_scored_then_kept(mini: None) -> None:
 async def test_a_model_that_cannot_answer_is_refused_before_anything_runs(
     mini: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def check_model(session: object, model_id: str) -> SetModelResult:
-        return _checked(False)
-
-    monkeypatch.setattr(jobs, "check_model", check_model)
+    checking(monkeypatch, False)
 
     with pytest.raises(ValueError, match="not a chat model"):
         await jobs.start_evals("mini", model="tts-1", note=None)
@@ -81,13 +67,12 @@ async def test_a_model_that_cannot_answer_is_refused_before_anything_runs(
         await jobs.run_evals("mini", model="tts-1")
 
 
+@pytest.mark.parametrize("needs", ["anthropic", None])
 async def test_a_named_model_runs_on_the_provider_it_needs(
-    mini: None, monkeypatch: pytest.MonkeyPatch
+    mini: None, monkeypatch: pytest.MonkeyPatch, needs: str | None
 ) -> None:
-    async def check_model(session: object, model_id: str) -> SetModelResult:
-        return _checked(True, provider="anthropic")
-
-    monkeypatch.setattr(jobs, "check_model", check_model)
+    """Or on the one in use, where it needs no other."""
+    checking(monkeypatch, True, provider=needs)
     seen: set[tuple[str, str]] = set()
     chat = runner.AIService.chat
 
@@ -99,7 +84,7 @@ async def test_a_named_model_runs_on_the_provider_it_needs(
 
     await jobs.run_evals("mini", model="claude-test")
 
-    assert seen == {("claude-test", "anthropic")}
+    assert seen == {("claude-test", needs or settings.AI_PROVIDER)}
 {%- if include_worker %}
 
 

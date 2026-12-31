@@ -3,8 +3,10 @@ window, and at each pause Smart Turn judges whether the caller is done.
 Both models are stood in for here; the features Smart Turn reads are
 checked against ``transformers``' own (values captured from it)."""
 
+from collections.abc import Iterator
 from pathlib import Path
 
+import httpx
 import numpy as np
 import pytest
 
@@ -31,16 +33,18 @@ def test_a_finished_turn_is_heard_whole_from_just_before_it_began() -> None:
         return 0.9
 
     ear = Listener(vad=speech, done=done)
-    before = windows(QUIET, QUIET)
-    heard = ear.hear(before + said() + pause())
+    quiet = windows(*[QUIET] * 5 * windows_for(turns.PREROLL_MS))
+    heard = ear.hear(quiet + said() + pause())
 
     assert [h.kind for h in heard] == ["start", "end"]
     assert len(judged) == 1
     kept, sent = (
         np.frombuffer(pcm, "<i2").astype(int)
-        for pcm in (heard[1].audio, before + said() + pause())
+        for pcm in (heard[1].audio, quiet + said() + pause())
     )
-    assert len(kept) == len(sent) and abs(kept - sent).max() <= 1  # rounded
+    assert abs(kept - sent[-len(kept) :]).max() <= 1  # rounded
+    before = (len(kept) - len(said() + pause()) // 2) / turns.WINDOW
+    assert before == pytest.approx(windows_for(turns.PREROLL_MS), abs=1)
 
 
 def test_a_pause_mid_thought_waits_for_more() -> None:
@@ -115,6 +119,25 @@ def test_a_model_file_already_fetched_is_not_fetched_again(tmp_path: Path) -> No
     (tmp_path / "silero_vad.onnx").write_bytes(b"kept")
 
     assert turns.fetched(turns.SILERO, tmp_path).read_bytes() == b"kept"
+
+
+def test_a_download_cut_off_leaves_no_half_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class CutOff(httpx.SyncByteStream):
+        def __iter__(self) -> Iterator[bytes]:
+            yield b"half"
+            raise httpx.ReadError("the network went")
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, stream=CutOff()))
+    )
+    monkeypatch.setattr(turns.httpx, "stream", client.stream)
+
+    with pytest.raises(httpx.ReadError):
+        turns.fetched(turns.SILERO, tmp_path)
+
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_the_image_is_built_with_every_model_a_call_loads(

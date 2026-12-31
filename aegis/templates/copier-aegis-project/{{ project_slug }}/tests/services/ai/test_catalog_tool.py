@@ -4,8 +4,9 @@ from typing import Any
 
 import pytest
 
+from app.core.time import utcnow
 from app.services.ai.domains.llm import catalog
-from app.services.ai.domains.llm.catalog import CatalogAnswer, LLMListResult
+from app.services.ai.domains.llm.catalog import LLMListResult
 
 
 def _row(model_id: str) -> LLMListResult:
@@ -24,7 +25,6 @@ def _row(model_id: str) -> LLMListResult:
     )
 
 
-@pytest.mark.asyncio
 async def test_the_catalog_answers_in_its_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -39,12 +39,18 @@ async def test_the_catalog_answers_in_its_model(
 
     monkeypatch.setattr(catalog, "list_models", listed)
 
-    found = await catalog.catalog(text="gpt", vendor="openai", modality="vision")
-
-    answer = CatalogAnswer.model_validate(found)
-    assert [m.model_id for m in answer.models] == ["gpt-x"]
-    assert (asked["pattern"], asked["vendor"], asked["modality"]) == (
-        "gpt",
-        "openai",
-        "vision",
+    before = utcnow()
+    found = await catalog.catalog(
+        text="gpt", vendor="openai", modality="vision", limit=500
     )
+
+    assert [m.model_id for m in found.models] == ["gpt-x"]
+    drawn = {"color", "lab_icon_b64", "family"}
+    assert not drawn & found.models[0].model_dump().keys()
+    assert before <= found.read_at <= utcnow()
+    assert asked == {
+        "pattern": "gpt",
+        "vendor": "openai",
+        "modality": "vision",
+        "limit": 50,  # the most it gives, whatever is asked
+    }

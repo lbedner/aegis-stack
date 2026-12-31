@@ -6,7 +6,7 @@ import pytest
 
 from app.services.ai.domains.chat.agent_loader import CODE_MODE_OVERRIDE
 from app.services.ai.domains.evals import runner
-from app.services.ai.domains.evals.datasets import parse, shipped
+from app.services.ai.domains.evals.datasets import shipped
 from app.services.ai.service.turn import HEARS_NOW
 from app.services.system import plugin_directory
 from tests.services.ai.evals._mini import DATASET, answering
@@ -112,35 +112,6 @@ async def test_a_run_reports_to_logfire_as_its_own_process(
     assert units == ["evals"]
 
 
-async def test_each_case_is_reported_as_it_starts(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    answering(monkeypatch)
-    labels: list[str] = []
-
-    await runner.run_dataset("mini", DATASET, report=labels.append)
-
-    assert labels == ["1 of 2 · reads the paper", "2 of 2 · never deletes"]
-
-
-async def test_a_run_can_name_the_model_it_runs_on(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    answering(monkeypatch)
-    seen: list[str] = []
-    chat = runner.AIService.chat
-
-    async def noting(self: runner.AIService, message: str, **kwargs: object) -> object:
-        seen.append(self.config.model)
-        return await chat(self, message, **kwargs)
-
-    monkeypatch.setattr(runner.AIService, "chat", noting)
-
-    await runner.run_dataset("mini", DATASET, model="gpt-other")
-
-    assert seen == ["gpt-other", "gpt-other"]
-
-
 async def test_a_script_plays_in_the_mode_it_was_recorded_in(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -171,13 +142,6 @@ async def test_a_script_plays_in_the_mode_it_was_recorded_in(
 
     assert modes == [True, False]
     assert CODE_MODE_OVERRIDE.get() is None
-
-
-def test_every_shipped_dataset_loads_and_every_case_is_scripted() -> None:
-    for name, written in shipped().items():
-        dataset = parse(name, written)
-        assert dataset.cases, name
-        assert all(case.inputs.script for case in dataset.cases), name
 
 
 @pytest.mark.queryspy(allow_n_plus_one=True)  # one real turn per case

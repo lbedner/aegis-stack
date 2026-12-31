@@ -45,7 +45,7 @@ from app.services.ai.models.voice import CallSetup, VoiceProfile
 from tests._session import opens
 from tests._speech_server import PARAKEET
 from tests._voice_catalog import keep_voice_settings, no_voices, seed_voice_catalog
-from tests._voice_settings import A_CLIP
+from tests._voice_settings import speaking, A_CLIP
 from tests.web.dom import none, one, oob, select, text, triggers
 from tests.web.overseer import AI, on_session, sign_in, status_with
 
@@ -213,8 +213,7 @@ async def voices(async_db_session: AsyncSession) -> dict[str, VoiceProfile]:
     await async_db_session.commit()
     await async_db_session.refresh(marin)
     await async_db_session.refresh(nova)
-    service = SimpleNamespace(_stt_service=None, _tts_service=None)
-    profiles.apply(marin, settings, service, setup)
+    profiles.apply(marin, settings, speaking(), setup)
     return {"marin": marin, "nova": nova}
 
 

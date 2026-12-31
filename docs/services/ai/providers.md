@@ -22,6 +22,7 @@ The AI service supports multiple providers through either [Pydantic AI](https://
 | **Anthropic** | Yes | Good | Claude models |
 | **Mistral** | Yes | Good | Open models |
 | **Cohere** | Yes (free tier) | Good | Command models |
+| **OpenRouter** | Yes | Varies | Many vendors' models under one key |
 
 !!! tip "Recommendation"
     **Start:** PUBLIC (keyless anonymous tier) → **Develop:** Google Gemini (free tier) → **Production:** Groq (very fast, low cost)
@@ -33,7 +34,7 @@ All providers are configured through environment variables in your `.env` file:
 ```bash
 # Core AI Service Settings
 AI_ENABLED=true                    # Enable/disable service
-AI_PROVIDER=public                 # Provider: openai, anthropic, google, groq, mistral, cohere, ollama, public, pollinations
+AI_PROVIDER=public                 # Provider: openai, anthropic, google, groq, mistral, cohere, openrouter, ollama, public, pollinations
 AI_MODEL=auto                      # Model name (varies by provider, "auto" for PUBLIC and Pollinations)
 AI_TEMPERATURE=0.7                 # Response creativity (0.0-2.0)
 AI_MAX_TOKENS=1000                 # Maximum response length
@@ -48,6 +49,7 @@ GOOGLE_API_KEY=...                 # Google API key
 GROQ_API_KEY=gsk_...               # Groq API key
 MISTRAL_API_KEY=...                # Mistral API key
 COHERE_API_KEY=...                 # Cohere API key
+OPEN_ROUTER_API_KEY=sk-or-...      # OpenRouter API key
 ```
 
 ## Provider Setup Guides

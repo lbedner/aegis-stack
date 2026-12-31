@@ -1,16 +1,23 @@
 """Tests for the framework's reference fetchers."""
-{% if ai_backend != "memory" %}
+{%- if ai_backend != "memory" %}
 
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core.tools import acting_as
 from app.models.conversation import Conversation
 import app.services.ai.domains.chat.builtin_fetchers as builtin_fetchers_module
-from app.core.tools import acting_as
-from app.services.ai.domains.chat.fetchers import FetchContext, registered_fetcher_names, run_fetcher
+from app.services.ai.domains.chat.fetchers import (
+    FetchContext,
+    registered_fetcher_names,
+    run_fetcher,
+)
 from tests._session import opens
+
+# A table as the map writes one: its name, then what it links to.
+LINKED = "conversation_message (conversation)"
 
 
 @pytest.fixture
@@ -26,12 +33,8 @@ def session(
     return async_db_session
 
 
-class TestRegistration:
-    def test_reference_fetchers_are_registered(self) -> None:
-        names = registered_fetcher_names()
-        assert "recent_conversations" in names
-        assert "user_profile" in names
-        assert "app_map" in names
+def test_the_stub_the_docs_name_is_there_to_replace() -> None:
+    assert "user_profile" in registered_fetcher_names()
 
 
 class TestAppMap:
@@ -44,14 +47,14 @@ class TestAppMap:
             block = await run_fetcher("app_map", FetchContext(user_id="u1"))
         assert block is not None
         assert "component:backend" in block
-        assert "user" in block  # a table
+        assert LINKED in block
 
     async def test_anyone_else_reads_the_tables_alone(self) -> None:
         with acting_as(None, "assistant", admin=False):
             block = await run_fetcher("app_map", FetchContext(user_id="u1"))
         assert block is not None
         assert "component:backend" not in block
-        assert "user" in block
+        assert LINKED in block
 
 
 class TestRecentConversations:
@@ -98,11 +101,18 @@ class TestRecentConversations:
 
         assert block is None
 
+    async def test_only_the_five_latest_newest_first(
+        self, session: AsyncSession
+    ) -> None:
+        now = datetime.now(UTC)
+        for age in (3, 0, 6, 1, 5, 2, 4):
+            chat = Conversation(title=f"{age} hours old", user_id="u1")
+            chat.updated_at = now - timedelta(hours=age)
+            session.add(chat)
+        await session.commit()
 
-class TestUserProfileStub:
-    async def test_stub_returns_none(self, session: AsyncSession) -> None:
-        """The stub is a shape example for apps to replace; it emits nothing."""
-        assert (
-            await run_fetcher("user_profile", FetchContext(user_id="u1")) is None
-        )
+        block = await run_fetcher("recent_conversations", FetchContext(user_id="u1"))
+
+        assert block is not None
+        assert block.splitlines()[1:] == [f"- {age} hours old" for age in range(5)]
 {% endif %}

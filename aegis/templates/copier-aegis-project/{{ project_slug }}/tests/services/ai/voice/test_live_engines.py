@@ -216,6 +216,7 @@ class TestChoosing:
         assert made.instructions == live_engines.LIVE_CALL_INSTRUCTIONS
         assert made.max_output_tokens == live_engines.REPLY_CAP
         assert made.steers == live_engines.GEMINI_LIVE  # lent, to be tuned
+        assert "accent" in made.steers  # or a British voice is told of none
 
     @pytest.mark.asyncio
     async def test_a_new_engine_talks_like_its_kinds_row_not_codes(

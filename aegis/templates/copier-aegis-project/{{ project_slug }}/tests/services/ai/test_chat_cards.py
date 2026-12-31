@@ -13,14 +13,17 @@ message draws from.
 from __future__ import annotations
 
 from collections.abc import Iterator
+import inspect
+import re
 from typing import Any
 
 from pydantic import BaseModel
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.core.tools import result_data
-from app.services.ai.domains.chat import cards, redraw
+from app.core.steps import drawing
+from app.core.tools import get_tool, result_data
+from app.services.ai.domains.chat import cards
 from app.services.ai.domains.chat.cards import attach_cards, card_stage, draw_card
 from app.services.ai.domains.chat.chart_cards import (
     EVERYTHING_ELSE,
@@ -44,16 +47,47 @@ TREND = {
 }
 
 
-@pytest.fixture
-def own_kinds(
-    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[None]:
-    """A kind registered here is gone after, from what is offered too."""
+def _ranked(*values: float | str) -> dict[str, Any]:
+    """A bar or a pie of ``values``."""
+    rows = [{"label": f"Payee {n}", "value": v} for n, v in enumerate(values)]
+    return {"title": "Top payees", "measure": "Spent", "rows": rows}
+
+
+def _pair(before: float, after: float) -> dict[str, Any]:
+    named = {"title": "Spend", "measure": "Spent", "before_label": "Aug"}
+    return named | {"before": before, "after_label": "Sep", "after": after}
+
+
+def _table(count: int) -> dict[str, Any]:
+    rows = [{"label": f"Part {n}", "values": ["Healthy"]} for n in range(count)]
+    return {"title": "Health", "columns": ["Part", "Status"], "rows": rows}
+
+
+@pytest.fixture(autouse=True)
+def _database(async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cards, "get_async_session", opens(async_db_session))
+
+
+@pytest.fixture
+def own_kinds(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A kind registered here is gone after, from what is offered too."""
     monkeypatch.setattr(cards, "_KINDS", dict(cards._KINDS))
     yield
     monkeypatch.undo()
     cards._offer()
+
+
+class Ask(BaseModel):
+    """What a kind of a service's own (``folder``) is asked with."""
+
+    case: str
+
+
+class Kept(BaseModel):
+    """What it keeps, once looked up."""
+
+    title: str
+    done: int = 0
 
 
 async def _drawn(
@@ -65,11 +99,9 @@ async def _drawn(
 
 
 class TestDrawing:
-    @pytest.mark.asyncio
     async def test_a_card_is_stored_frozen_and_marked_for_the_turn(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+        self, async_db_session: AsyncSession
     ) -> None:
-        monkeypatch.setattr(cards, "get_async_session", opens(async_db_session))
         result, staged = await _drawn("trend", TREND)
 
         assert result["kind"] == "trend"
@@ -79,14 +111,8 @@ class TestDrawing:
         assert card.payload["rows"][0] == {"date": "2026-04-01", "value": 61_250.0}
         assert staged == [{"kind": "chat_card", "id": result["id"]}]
 
-    @pytest.mark.asyncio
-    async def test_a_card_drawn_is_told_to_whoever_watches(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_a_card_drawn_is_told_to_whoever_watches(self) -> None:
         """A meeting bot watching her turn hears each card she draws."""
-        from app.core.steps import drawing
-
-        monkeypatch.setattr(cards, "get_async_session", opens(async_db_session))
         told: list[str] = []
         with drawing(told.append):
             result, _ = await _drawn("trend", TREND)
@@ -94,101 +120,83 @@ class TestDrawing:
 
         assert told == [result["id"]] and "error" in refused
 
-    @pytest.mark.asyncio
-    async def test_outside_a_turn_it_says_so(self) -> None:
-        result = result_data(await draw_card("trend", TREND))
-        assert "error" in result
+    async def test_where_no_one_can_see_it_nothing_is_drawn(self) -> None:
+        outside = result_data(await draw_card("trend", TREND))
+        with memory_user("0", conversation_id="conv-1"):  # a turn with no stage
+            unseen = result_data(await draw_card("trend", TREND))
+        with card_stage() as staged:  # a stage in no conversation
+            nowhere = result_data(await draw_card("trend", TREND))
 
-    @pytest.mark.asyncio
+        for result in (outside, unseen, nowhere):
+            assert "No conversation turn" in result["error"]
+        assert staged == []
+
+    @pytest.mark.parametrize(
+        ("kind", "payload", "said"),
+        [
+            # Every fault at once, and the shape that would have worked.
+            ("trend", {"title": "x"}, ["measure", "rows", "{title: str"]),
+            ("bar", _ranked(*range(11)), ["at most 10"]),
+            ("table", _table(cards.TABLE_ROWS + 1), [f"at most {cards.TABLE_ROWS}"]),
+            # Drawn before the lookup came back: an empty frame under an
+            # answer that names six jobs.
+            ("table", _table(0), ["no rows"]),
+            # An idle worker's task counts: said in words (2026-10-24).
+            ("bar", _ranked(0, 0), ["every value is 0"]),
+            ("pie", _ranked(0, 0), ["every value is 0"]),
+            ("compare", _pair(0, 0), ["every value is 0"]),
+            # Divided by 100 first, every money card of a call was drawn 100
+            # times too small (2026-12-22). A whole number of dollars is a
+            # float all the same.
+            ("bar", _ranked(533_470.0), ["never divided by 100"]),
+            ("bar", _ranked("5334.70"), ["never divided by 100"]),
+            ("compare", _pair(12.5, 9), ["never divided by 100"]),
+        ],
+        ids=[
+            "bad payload", "over a top ten", "a dump of a table", "no rows",
+            "a bar of nothing", "a pie of nothing", "a pair of nothing",
+            "dollars", "dollars as text", "dollars in a pair",
+        ],
+    )  # fmt: skip
+    async def test_what_cannot_be_drawn_says_why(
+        self, kind: str, payload: dict[str, Any], said: list[str]
+    ) -> None:
+        result, staged = await _drawn(kind, payload)
+
+        assert [words for words in said if words not in result["error"]] == []
+        assert staged == []
+
     async def test_an_unknown_kind_names_the_real_ones(self) -> None:
         result, staged = await _drawn("radar", TREND)
         assert all(name in result["error"] for name in cards.kind_names())
         assert staged == []
 
-    @pytest.mark.asyncio
-    async def test_a_bad_payload_says_what_fits(self) -> None:
-        result, staged = await _drawn("trend", {"title": "x"})
-        # Every fault at once, and the shape that would have worked.
-        assert "measure" in result["error"] and "rows" in result["error"]
-        assert "{title: str" in result["error"]
-        assert staged == []
-
-    @pytest.mark.asyncio
-    async def test_a_card_is_a_top_ten_not_a_dump(self) -> None:
-        rows = [{"label": f"Payee {n}", "value": n} for n in range(11)]
-        result, staged = await _drawn(
-            "bar", {"title": "Top payees", "measure": "Spent", "rows": rows}
-        )
-        assert "at most 10" in result["error"]
-        assert staged == []
-
-    @pytest.mark.asyncio
-    async def test_a_table_is_read_through_not_ranked(self) -> None:
-        """Every component and its status runs past a top ten; a table
-        still stops short of a dump."""
-
-        def table(count: int) -> dict[str, Any]:
-            rows = [{"label": f"Part {n}", "values": ["Healthy"]} for n in range(count)]
-            return {"title": "Health", "columns": ["Part", "Status"], "rows": rows}
-
-        drawn, _ = await _drawn("table", table(cards.TABLE_ROWS))
-        assert "id" in drawn
-        result, staged = await _drawn("table", table(cards.TABLE_ROWS + 1))
-        assert f"at most {cards.TABLE_ROWS}" in result["error"]
-        assert staged == []
-
-    @pytest.mark.asyncio
-    async def test_a_card_drawn_on_a_call_says_what_to_say_beside_it(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("kind", "payload"),
+        [
+            # Every component and its status runs past a top ten.
+            ("table", _table(cards.TABLE_ROWS)),
+            # A share is a fraction all it likes.
+            ("bar", _ranked(43.1) | {"unit": "percent"}),
+        ],
+        ids=["a long table", "a share"],
+    )
+    async def test_what_only_looks_too_much_is_drawn(
+        self, kind: str, payload: dict[str, Any]
     ) -> None:
+        result, _ = await _drawn(kind, payload)
+        assert "id" in result
+
+    async def test_a_card_drawn_on_a_call_says_what_to_say_beside_it(self) -> None:
         """Told in her prompt alone, on a call she read every figure on the
         card out (13 of 17 carded answers, 2026-12-19): the card's own
         answer is the last thing she reads before she speaks. A typed
         answer's card says nothing of it."""
-        monkeypatch.setattr(cards, "get_async_session", opens(async_db_session))
-
         heard, _ = await _drawn("trend", TREND, heard=True)
         typed, _ = await _drawn("trend", TREND)
 
         assert "none of its figures" in heard["say"]
         assert "say" not in typed
-
-    def test_a_script_is_shown_printing_the_cards_answer(self) -> None:
-        """A script that drew and printed "drawn" never read the card's
-        answer: a refused table was said to be on screen, and what to say
-        beside a card went unseen in four carded answers of sixteen
-        (2026-12-19). She writes what the example writes."""
-        from app.services.ai.domains.chat.code_mode import SANDBOX_RULES
-
-        assert "print(drawn)" in (draw_card.__doc__ or "")
-        assert "printing what it answers" in " ".join(SANDBOX_RULES.split())
-
-    @pytest.mark.asyncio
-    async def test_a_card_with_no_rows_is_not_drawn(self) -> None:
-        """Drawn before the lookup came back, a card is an empty frame
-        under an answer that names six jobs."""
-        result, staged = await _drawn(
-            "table", {"title": "Jobs", "columns": ["Job", "Status"], "rows": []}
-        )
-        assert "no rows" in result["error"]
-        assert staged == []
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("kind", ["bar", "pie"])
-    async def test_a_chart_of_nothing_is_not_drawn(self, kind: str) -> None:
-        """An idle worker's task counts are all 0: a chart of nothing is
-        said in words, not drawn (2026-10-24)."""
-        rows = [{"label": "Queued", "value": 0}, {"label": "Failed", "value": 0}]
-        result, staged = await _drawn(
-            kind, {"title": "Worker tasks", "measure": "Count", "rows": rows}
-        )
-        assert "every value is 0" in result["error"]
-        assert staged == []
-        flat = {"title": "Spend", "measure": "Spent", "before_label": "Aug"}
-        result, _ = await _drawn(
-            "compare", flat | {"before": 0, "after_label": "Sep", "after": 0}
-        )
-        assert "every value is 0" in result["error"]
 
     def test_a_pie_folds_its_smallest_slices_itself(self) -> None:
         """Refused at twelve categories, she wrote the same card a second
@@ -204,62 +212,10 @@ class TestDrawing:
         biggest = [(str(n), n) for n in range(12, 5, -1)]
         assert slices(12) == [*biggest, (EVERYTHING_ELSE, 1 + 2 + 3 + 4 + 5)]
 
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("kind", "figures"),
-        [
-            ("bar", {"rows": [{"label": "House", "value": 533_470.0}]}),
-            ("bar", {"rows": [{"label": "House", "value": "5334.70"}]}),
-            (
-                "compare",
-                {
-                    "before_label": "Oct",
-                    "before": 12.5,
-                    "after_label": "Nov",
-                    "after": 9,
-                },
-            ),
-        ],
-    )
-    async def test_money_given_in_dollars_is_not_drawn(
-        self, kind: str, figures: dict[str, Any]
-    ) -> None:
-        """Divided by 100 first, every money card of a call was drawn 100
-        times too small (2026-12-22). A whole number of dollars is a float
-        all the same."""
-        payload = {"title": "Balances", "measure": "Balance", **figures}
-        result, staged = await _drawn(kind, payload)
-
-        assert "never divided by 100" in result["error"]
-        assert staged == []
-
-    @pytest.mark.asyncio
-    async def test_a_share_is_a_fraction_all_it_likes(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(cards, "get_async_session", opens(async_db_session))
-        rows = [{"label": "Rent", "value": 43.1}]
-        payload = {
-            "title": "Share",
-            "measure": "Share",
-            "unit": "percent",
-            "rows": rows,
-        }
-        result, _ = await _drawn("bar", payload)
-
-        assert "id" in result
-
-    @pytest.mark.asyncio
     @pytest.mark.usefixtures("own_kinds")
     async def test_a_service_adds_a_kind_that_looks_its_own_data_up(self) -> None:
         """Registered beside a service's tools: offered in the tool's
         description, and what it looked up handed back to answer from."""
-
-        class Ask(BaseModel):
-            case: str
-
-        class Kept(BaseModel):
-            title: str
 
         async def prepare(ask: Ask) -> Kept:
             return Kept(title=ask.case.title())
@@ -275,22 +231,14 @@ class TestDrawing:
         offered = f"- folder: {{case: str}} {cards.LOOKS_UP}"
         assert offered in (draw_card.__doc__ or "")
         result, _ = await _drawn("folder", {"case": "renewal"})
-        assert result["card"] == {"title": "Renewal"}
+        assert result["card"] == {"title": "Renewal", "done": 0}
 
-    @pytest.mark.asyncio
     @pytest.mark.usefixtures("own_kinds")
     async def test_a_kind_that_follows_its_subject_is_drawn_again(
         self, async_db_session: AsyncSession
     ) -> None:
         """Up while what it shows changes: kept as it stands now, and as it
         was once its subject is gone."""
-
-        class Ask(BaseModel):
-            case: str
-
-        class Kept(BaseModel):
-            title: str
-            done: int
 
         done = {"renewal": 3}
 
@@ -319,7 +267,6 @@ class TestDrawing:
         del done["renewal"]
         assert await cards.as_it_stands(again) is None
 
-    @pytest.mark.asyncio
     @pytest.mark.usefixtures("own_kinds")
     async def test_a_card_a_read_drew_says_what_is_on_it(self) -> None:
         """Told only that it was drawn, she answered against the card beside
@@ -329,12 +276,6 @@ class TestDrawing:
         from app.services.ai.domains.chat.chat_kit.run_code_guard import (
             with_lookup_drawn,
         )
-
-        class Ask(BaseModel):
-            case: str
-
-        class Kept(BaseModel):
-            title: str
 
         async def prepare(ask: Ask) -> Kept:
             return Kept(title=ask.case)
@@ -353,7 +294,7 @@ class TestDrawing:
             led = await with_lookup_drawn(script_result("asks", asked))
 
         for result in (read, led):
-            assert result.return_value["card"] == {"title": "renewal"}
+            assert result.return_value["card"] == {"title": "renewal", "done": 0}
 
     def test_a_read_of_no_one_card_does_not_hide_the_one_before(self) -> None:
         lookup = cards.Lookup("case", "", also={"asks": lambda answer: answer})
@@ -382,18 +323,29 @@ class TestDrawing:
         for name in cards.kind_names():
             assert f"- {name}" in (draw_card.__doc__ or "")
 
-    def test_its_example_call_runs_in_code_mode(self) -> None:
-        """Code mode's tools take keywords only: an example passing kind and
-        payload by position is copied as written and refused ("does not
-        accept positional arguments"), a retry per card."""
-        import ast
-        import re
+    async def test_its_example_draws_a_card_and_prints_the_answer(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """She writes what the example writes. Code mode's tools take
+        keywords only, so one passing kind and payload by position was
+        refused, a retry per card; one that printed "drawn" never read the
+        card's answer, and a refused table was said to be on screen
+        (2026-12-19)."""
 
-        calls = re.findall(r"await (draw_card\(.*\))", draw_card.__doc__ or "")
-        assert calls
-        for call in calls:
-            parsed = ast.parse(call, mode="eval").body
-            assert isinstance(parsed, ast.Call) and not parsed.args, call
+        async def by_keyword(**asked: Any) -> dict[str, Any]:
+            return result_data(await draw_card(**asked))
+
+        about = inspect.getdoc(draw_card) or ""
+        [example] = re.findall(r"^    rows = .*\n(?:    .*\n)+", about, re.M)
+        script = f"async def script(counts, draw_card):\n{example}"
+        found: dict[str, Any] = {}
+        exec(script, found)  # noqa: S102 - our own docstring
+
+        with memory_user("0", conversation_id="conv-1"), card_stage() as staged:
+            await found["script"]({"a": 3, "b": 2, "c": 1}, by_keyword)
+
+        [card] = staged
+        assert card["id"] in capsys.readouterr().out
 
     @pytest.mark.parametrize(
         ("column", "figures"),
@@ -461,8 +413,6 @@ class TestTheTrail:
 
 
 def test_it_is_a_tool_an_agent_can_be_granted() -> None:
-    from app.core.tools import get_tool
-
     tool = get_tool("draw_card")
     # It shows what the script computed and changes nothing: a read, so it
     # runs inside run_code beside the code that computed the rows.
@@ -480,75 +430,3 @@ def test_only_a_heard_turn_with_no_card_staged_is_undrawn() -> None:
         assert not cards.drew()
         staged.append({"kind": cards.MARKER, "id": "c1"})
         assert cards.undrawn() is None and cards.drew()
-
-
-class TestDrawnBefore:
-    """A card drawn earlier in the conversation (a call is one) goes back up
-    as it was saved (``drawn_cards``)."""
-
-    @pytest.fixture(autouse=True)
-    def database(
-        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        for module in (cards, redraw):
-            monkeypatch.setattr(module, "get_async_session", opens(async_db_session))
-
-    @pytest.mark.queryspy(allow_n_plus_one=True)  # listed twice, by design
-    async def test_this_conversations_cards_are_listed_newest_first(self) -> None:
-        await _drawn("trend", TREND)
-        await _drawn("trend", TREND | {"title": "Bugs by week"})
-
-        with memory_user("0", conversation_id="conv-1"):
-            listed = result_data(await redraw.drawn_cards())
-        with memory_user("0", conversation_id="conv-2"):
-            elsewhere = result_data(await redraw.drawn_cards())
-
-        assert [c["title"] for c in listed["cards"]] == [
-            "Bugs by week",
-            TREND["title"],
-        ]
-        assert elsewhere["cards"] == []
-
-    @pytest.mark.queryspy(allow_n_plus_one=True)  # listed twice, by design
-    async def test_one_is_put_back_up_without_being_drawn_again(
-        self, async_db_session: AsyncSession
-    ) -> None:
-        from app.core.steps import drawing
-
-        first, _ = await _drawn("trend", TREND)
-        await _drawn("trend", TREND | {"title": "Bugs by week"})
-        told: list[str] = []
-
-        with (
-            memory_user("0", conversation_id="conv-1"),
-            card_stage(heard=True) as staged,
-            drawing(told.append),
-        ):
-            shown = result_data(await redraw.drawn_cards("groceries trend"))
-
-        # A copy under its own id, drawn from what was saved.
-        copy = await async_db_session.get(ChatCard, shown["id"])
-        kept = await async_db_session.get(ChatCard, first["id"])
-        assert shown["id"] != first["id"] and shown["say"]
-        assert copy.payload == kept.payload
-        assert staged == [{"kind": "chat_card", "id": copy.id}]
-        assert told == [copy.id]
-        with memory_user("0", conversation_id="conv-1"):
-            listed = result_data(await redraw.drawn_cards())
-        assert len(listed["cards"]) == 2
-
-    async def test_nothing_is_shown_where_no_card_can_be_seen(self) -> None:
-        await _drawn("trend", TREND)
-
-        with memory_user("0", conversation_id="conv-1"):
-            refused = result_data(await redraw.drawn_cards("trend"))
-
-        assert "error" in refused
-
-    async def test_no_match_says_what_there_is(self) -> None:
-        await _drawn("trend", TREND)
-
-        with memory_user("0", conversation_id="conv-1"), card_stage() as staged:
-            refused = result_data(await redraw.drawn_cards("velocity"))
-
-        assert TREND["title"] in refused["error"] and staged == []

@@ -43,6 +43,7 @@ from app.services.ai.domains.voice.cascade import call, connection, voice
 from app.services.ai.domains.voice.cascade.call import CascadeRealtimeModel, for_call
 from app.services.ai.domains.voice.models import AudioFormat
 from app.services.ai.domains.voice.tts import realtime
+from tests._realtime import until
 from tests._cascade import ask, chain, ear, hear, said, say
 
 ANSWER = "Your checking has 42 dollars. Nothing else moved."
@@ -442,15 +443,12 @@ async def test_a_question_waits_for_the_opening_so_it_reads_from_its_cache() -> 
     model = chain(_asking(asked, gate), _saying(30))
     async with Agent().realtime(model).session() as session:
         await session.send("Greet them.")
-        async with asyncio.timeout(5):
-            while not asked:
-                await asyncio.sleep(0.01)
-            await ask(session)
-            await asyncio.sleep(0.1)
-            assert len(asked) == 1
-            gate.set()
-            while len(asked) < 2:
-                await asyncio.sleep(0.01)
+        await until(lambda: bool(asked))
+        await ask(session)
+        await asyncio.sleep(0.1)
+        assert len(asked) == 1
+        gate.set()
+        await until(lambda: len(asked) == 2)
 
     assert asked[1][-1] == "What is in checking?"
     assert "Greet them." in asked[1]
@@ -493,9 +491,7 @@ async def test_an_answer_not_yet_said_gives_way_to_more_words() -> None:
     )
     async with Agent().realtime(model).session() as session:
         await ask(session)
-        async with asyncio.timeout(5):
-            while not asked:
-                await asyncio.sleep(0.01)
+        await until(lambda: bool(asked))
         await ask(session)
         events = await _to_the_end(session)
 

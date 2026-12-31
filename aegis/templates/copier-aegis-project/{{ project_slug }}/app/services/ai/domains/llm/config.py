@@ -196,7 +196,7 @@ class AIServiceConfig(BaseModel):
         if self.provider not in KEYLESS_PROVIDERS and not api_key:
             errors.append(
                 f"Missing API key for {self.provider} provider. "
-                f"Set {self.provider.upper()}_API_KEY environment variable."
+                f"Set {api_key_env(self.provider)} environment variable."
             )
 
         # Note: Token limits vary by model within each provider,

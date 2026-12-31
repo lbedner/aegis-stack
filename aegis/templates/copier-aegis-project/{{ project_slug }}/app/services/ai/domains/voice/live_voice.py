@@ -119,7 +119,11 @@ class LiveVoice:
 
     async def carry(self, session: Any) -> None:
         """Beside the call (``drive``'s ``alongside``): her voice to
-        ``play`` as it comes, until the call is over."""
+        ``play`` as it comes, until the call is over. One that came up
+        after ``close(for_good=True)`` is hung up: no one is left to."""
+        if self.dial is None:
+            await session.close()
+            return
         self._session = session
         self.told = set()  # a new call has heard none of the meeting
         self.ready.set()

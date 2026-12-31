@@ -10,7 +10,10 @@ import pytest
 
 from app.core.tools import acting_as, get_tool, load_tools
 from app.services.ai.domains.chat import knowledge
-from app.services.ai.domains.chat.agent_loader import default_agent_config
+from app.services.ai.domains.chat.agent_loader import (
+    DEFAULT_AGENT_SLUG,
+    default_agent_config,
+)
 from app.services.rag import collections
 from app.services.rag.models import SearchResult
 
@@ -40,22 +43,21 @@ def index(monkeypatch: pytest.MonkeyPatch) -> _Index:
     return held
 
 
-def _granted(monkeypatch: pytest.MonkeyPatch, *bases: str) -> None:
-    config = replace(default_agent_config(), knowledge_base_ids=bases)
+def _granted(monkeypatch: pytest.MonkeyPatch, **bases: tuple[str, ...]) -> None:
+    """Each agent (by its slug) with the knowledge bases granted to it."""
 
     async def resolve(slug: str, **_: Any) -> Any:
-        return config
+        return replace(default_agent_config(), knowledge_base_ids=bases[slug])
 
     monkeypatch.setattr(knowledge, "resolve_agent", resolve)
 
 
-@pytest.mark.asyncio
 async def test_it_searches_the_knowledge_bases_granted_the_agent_asking(
     index: _Index, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _granted(monkeypatch, "default", "policies")
+    _granted(monkeypatch, clerk=("default", "policies"), assistant=("default",))
 
-    with acting_as(None, "assistant"):
+    with acting_as(None, "clerk"):
         found = await knowledge.knowledge("how long do refunds take?", top_k=3)
 
     assert index.asked == [("how long do refunds take?", ["default", "policies"], 3)]
@@ -65,11 +67,33 @@ async def test_it_searches_the_knowledge_bases_granted_the_agent_asking(
     assert passage.score == 0.82
 
 
-@pytest.mark.asyncio
+@pytest.mark.parametrize("asking", [None, "mcp:desk"])
+async def test_a_caller_that_is_no_agent_reads_what_illiana_knows(
+    index: _Index, monkeypatch: pytest.MonkeyPatch, asking: str | None
+) -> None:
+    _granted(monkeypatch, **{DEFAULT_AGENT_SLUG: ("default",)})
+
+    with acting_as(None, asking):
+        await knowledge.knowledge("anything")
+
+    assert index.asked == [("anything", ["default"], 5)]
+
+
+@pytest.mark.parametrize(("asked", "searched"), [(-3, 1), (0, 1), (20, 20), (500, 20)])
+async def test_it_searches_for_one_to_twenty_passages(
+    index: _Index, monkeypatch: pytest.MonkeyPatch, asked: int, searched: int
+) -> None:
+    _granted(monkeypatch, **{DEFAULT_AGENT_SLUG: ("default",)})
+
+    await knowledge.knowledge("anything", top_k=asked)
+
+    assert [top_k for *_, top_k in index.asked] == [searched]
+
+
 async def test_an_agent_granted_none_searches_nothing(
     index: _Index, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _granted(monkeypatch)
+    _granted(monkeypatch, **{DEFAULT_AGENT_SLUG: ()})
 
     found = await knowledge.knowledge("anything")
 

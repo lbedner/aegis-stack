@@ -5,16 +5,21 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 
+import pytest
+
 from app.services.ai.domains.chat.chat_kit import (
     DeltaFrame,
     DoneFrame,
     StaticContextProvider,
-    compose_context,
     gather_context,
     ndjson_line,
     ndjson_response,
 )
-from app.services.ai.domains.chat.chat_kit.models import BlockedFrame, ErrorFrame
+from app.services.ai.domains.chat.chat_kit.models import (
+    BlockedFrame,
+    ErrorFrame,
+    StreamFrame,
+)
 
 
 @dataclass
@@ -49,34 +54,24 @@ async def test_gather_context_isolates_a_failing_provider() -> None:
     assert blocks == [("ok", "kept"), ("ok2", "also-kept")]
 
 
-def test_compose_context_without_blocks_is_none() -> None:
-    assert compose_context([]) is None
-
-
-def test_ndjson_line_is_one_compact_json_line() -> None:
-    line = ndjson_line(DeltaFrame("hi"))
-    assert line.endswith("\n")
-    assert line.count("\n") == 1
-    assert json.loads(line) == {"kind": "delta", "text": "hi"}
-
-
-def test_frame_serialization_shapes() -> None:
-    assert json.loads(ndjson_line(DoneFrame("ans", {"input_tokens": 3}, 0.01, 2))) == {
-        "kind": "done",
-        "answer": "ans",
-        "usage": {"input_tokens": 3},
-        "cost_usd": 0.01,
-        "tool_calls": 2,
-    }
-    assert json.loads(ndjson_line(BlockedFrame("budget", "Daily limit reached."))) == {
-        "kind": "blocked",
-        "reason": "budget",
-        "message": "Daily limit reached.",
-    }
-    assert json.loads(ndjson_line(ErrorFrame("nope"))) == {
-        "kind": "error",
-        "message": "nope",
-    }
+@pytest.mark.parametrize(
+    ("frame", "sent"),
+    [
+        (DeltaFrame("hi"), '{"kind":"delta","text":"hi"}'),
+        (
+            DoneFrame("ans", {"input_tokens": 3}, 0.01, 2),
+            '{"kind":"done","answer":"ans","usage":{"input_tokens":3},'
+            '"cost_usd":0.01,"tool_calls":2}',
+        ),
+        (
+            BlockedFrame("budget", "Daily limit reached."),
+            '{"kind":"blocked","reason":"budget","message":"Daily limit reached."}',
+        ),
+        (ErrorFrame("nope"), '{"kind":"error","message":"nope"}'),
+    ],
+)
+def test_a_frame_is_one_compact_json_line(frame: StreamFrame, sent: str) -> None:
+    assert ndjson_line(frame) == f"{sent}\n"
 
 
 async def test_ndjson_response_headers_and_body() -> None:

@@ -26,6 +26,7 @@ ENFORCED = {
     "blueprint": [selection.blueprint_rule],
     "required-components": [],
     "scheduler-database-engine": [selection._scheduler_rule],
+    "ai-database-engine": [selection._ai_database_rule],
     "local-provider-engine": [
         stack_rules.local_engine_rule,
         selection._local_provider_rule,
@@ -103,3 +104,59 @@ def test_the_menu_carries_the_rules() -> None:
     assert list(listed) == [rule.name for rule in RULES]
     assert listed["rag-embedder"]["kind"] == "refuses"
     assert listed["ai-inference"]["brings"] == "inference[no_chat,embeddings]"
+
+
+@pytest.mark.parametrize(
+    ("components", "services", "backend", "database"),
+    [
+        ("database[postgres]", "ai[sqlite]", "sqlite", "postgres"),
+        ("database[sqlite]", "ai[postgres]", "postgres", "sqlite"),
+        ("database[neon]", "ai[sqlite]", "sqlite", "postgres"),
+        (None, "ai[sqlite],auth[postgres]", "sqlite", "postgres"),
+    ],
+)
+def test_ai_storage_and_database_engines_must_match(
+    components: str | None,
+    services: str,
+    backend: str,
+    database: str,
+) -> None:
+    with pytest.raises(SelectionError) as refused:
+        init_command_for("demo", components, services)
+    message = refused.value.rules[0]
+    assert backend in message and database in message
+
+
+@pytest.mark.parametrize(
+    ("components", "services"),
+    [
+        ("database[neon]", "ai[postgres]"),
+        ("database", "ai[sqlite]"),
+        ("database", "ai[postgres]"),
+        ("database", "ai[memory]"),
+        ("database", "ai"),
+        ("database[postgres]", "ai[memory]"),
+        ("database[postgres]", "ai"),
+        (None, "ai"),
+        (None, "ai[memory]"),
+        (None, "ai[postgres],auth[postgres]"),
+    ],
+)
+def test_ai_storage_and_database_that_agree_are_accepted(
+    components: str | None, services: str
+) -> None:
+    init_command_for("demo", components, services)
+
+
+def test_every_blueprint_and_stack_is_accepted() -> None:
+    from aegis.blueprints import BLUEPRINTS
+    from tests.cli._stacks import STACK_COMBINATIONS
+
+    for slug in sorted(BLUEPRINTS):
+        init_command_for("demo", None, None, blueprint=slug)
+    for stack in STACK_COMBINATIONS:
+        init_command_for(
+            "demo",
+            ",".join(stack.components) or None,
+            ",".join(stack.services) or None,
+        )

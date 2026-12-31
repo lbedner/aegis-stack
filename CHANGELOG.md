@@ -145,6 +145,13 @@
 
 ### Fixed
 
+- **`aegis init` refuses mismatched AI storage and database engines.** A
+  persistent AI backend (sqlite or postgres) keeps its rows in the stack's
+  one database, so `database[postgres]` beside `ai[sqlite]` is now refused
+  with a message naming both engines, and `ai[postgres]` beside
+  `database[neon]` is accepted (neon is postgres). Services that bring
+  different databases, such as `ai[sqlite],auth[postgres]`, are refused by
+  the same rule.
 - **The health routes say which build answered.** `/health/detailed` and
   `/health/dashboard` always gave `version` "0.1.0" and the project name from
   the day it was generated. They now give the app's own name and its

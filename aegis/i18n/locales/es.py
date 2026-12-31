@@ -10,6 +10,7 @@ MESSAGES: dict[str, str] = {
     "validation.inference_runs_nothing": "inference[no_chat] runs no chat model server, and with no other server it runs nothing: add one (embeddings, kokoro_fastapi or speaches), or leave the inference component out.",
     "validation.rag_no_embedder": "RAG is set to embed through a server (embed_server), and this stack would have nothing to embed with: no embeddings server, no Ollama and no OpenAI provider. Add inference[embeddings], or keep the model in the app (embed_in_process).",
     "validation.local_provider_engine": "El proveedor de IA {providers} necesita el motor del mismo nombre del componente inference; aquí el motor es '{engine}'.",
+    "validation.ai_db_engine_mismatch": "Cannot use AI storage backend '{backend}': the project's database engine is '{engine}'. They must match.",
     "validation.name_too_long": (
         "Nombre de proyecto demasiado largo. Máximo 50 caracteres."
     ),

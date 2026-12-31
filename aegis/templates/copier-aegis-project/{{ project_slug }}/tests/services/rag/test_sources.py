@@ -22,7 +22,6 @@ async def added(collection: str, **asked: Any) -> Indexed:
     return await sources.index(await sources.plan(collection, **asked))
 
 
-@pytest.mark.asyncio
 async def test_uploads_are_kept_and_indexed(index: FakeIndex, tmp_path: Path) -> None:
     """One that cannot be read is named, and not kept."""
     done = await added(
@@ -42,7 +41,6 @@ async def test_uploads_are_kept_and_indexed(index: FakeIndex, tmp_path: Path) ->
     assert (done.files, done.chunks, done.unread) == (2, 4, ["unreadable.bin"])
 
 
-@pytest.mark.asyncio
 async def test_an_upload_never_lands_outside_its_knowledge_base(
     index: FakeIndex, tmp_path: Path
 ) -> None:
@@ -58,13 +56,12 @@ async def test_an_upload_never_lands_outside_its_knowledge_base(
     ]
 
 
-@pytest.mark.asyncio
 async def test_a_folder_the_server_holds_is_added_to_the_collection(
     index: FakeIndex,
 ) -> None:
     """Read as ``rag index`` reads it; its files' old chunks go first, in
     one call, so a file that shrank leaves none; the other sources stay."""
-    index.folders["/srv/docs"] = ["/srv/docs/a.md", "/srv/docs/b.md"]
+    docs = index.docs(2)
 
     done = await added(
         "default",
@@ -74,29 +71,27 @@ async def test_a_folder_the_server_holds_is_added_to_the_collection(
     )
 
     assert index.listed == [("/srv/docs", [".md", ".py"], ["**/drafts/*"])]
-    assert index.cleared == [("default", ["/srv/docs/a.md", "/srv/docs/b.md"])]
+    assert index.cleared == [("default", docs)]
     assert index.removed == [] and index.deleted == []
     assert (done.files, done.chunks, done.unread) == (2, 4, [])
 
 
-@pytest.mark.asyncio
 async def test_replacing_a_collection_lets_the_rest_go_after(
     index: FakeIndex,
 ) -> None:
     """What ``rag index`` does, but only once the new sources are in."""
-    index.folders["/srv/docs"] = ["/srv/docs/a.md"]
+    [doc] = index.docs()
     index.held = [
-        IndexedFile(source="/srv/docs/a.md", chunks=2),
+        IndexedFile(source=doc, chunks=2),
         IndexedFile(source="/old/b.md", chunks=1),
     ]
 
     await added("default", paths=["/srv/docs"], replace=True)
 
-    assert index.indexed == [(["/srv/docs/a.md"], "default")]
+    assert index.indexed == [([doc], "default")]
     assert index.cleared[-1] == ("default", ["/old/b.md"])  # the rest, at once
 
 
-@pytest.mark.asyncio
 async def test_nothing_changes_until_something_is_read(index: FakeIndex) -> None:
     index.folders["/srv/empty"] = []
     index.held = [IndexedFile(source="/old/b.md", chunks=1)]
@@ -114,7 +109,6 @@ async def test_nothing_changes_until_something_is_read(index: FakeIndex) -> None
     assert index.cleared == [] and index.indexed == [] and index.removed == []
 
 
-@pytest.mark.asyncio
 async def test_a_part_of_this_app_is_read_by_its_files(
     index: FakeIndex, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -130,14 +124,13 @@ async def test_a_part_of_this_app_is_read_by_its_files(
     assert index.indexed[0] == (["/code/app/services/ai/chat.py"], "default")
 
 
-@pytest.mark.asyncio
 async def test_files_are_read_and_stored_a_batch_at_a_time(
     index: FakeIndex, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """However much is picked, one batch is in memory: read, chunked,
     embedded and stored, then the next; how far it has got, said each time."""
     monkeypatch.setattr(embedding, "BATCH", 2)
-    index.folders["/srv/docs"] = [f"/srv/docs/{n}.md" for n in range(5)]
+    index.docs(5)
     said: list[str] = []
 
     the = await sources.plan("default", paths=["/srv/docs"])
@@ -151,7 +144,6 @@ async def test_files_are_read_and_stored_a_batch_at_a_time(
     assert (done.files, done.chunks) == (5, 10)
 
 
-@pytest.mark.asyncio
 async def test_indexing_runs_as_a_job_one_per_collection(
     index: FakeIndex, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -159,7 +151,7 @@ async def test_indexing_runs_as_a_job_one_per_collection(
     background, its end kept for the drawer; a second while one runs refused."""
     from app.services.system.jobs import get_job_runner
 
-    index.folders["/srv/docs"] = ["/srv/docs/a.md"]
+    index.docs()
     with pytest.raises(ValueError):
         await sources.plan("default")
 
@@ -181,22 +173,20 @@ async def test_indexing_runs_as_a_job_one_per_collection(
         sources.start(await sources.held("default"))
 
 
-@pytest.mark.asyncio
 async def test_a_picker_left_empty_adds_no_upload(index: FakeIndex) -> None:
     """A form's empty file field arrives as a file with no name."""
-    index.folders["/srv/docs"] = ["/srv/docs/a.md"]
+    docs = index.docs()
 
     the = await sources.plan("default", uploads=[("", b"")], paths=["/srv/docs"])
 
-    assert the.files == ["/srv/docs/a.md"]
+    assert the.files == docs
 
 
-@pytest.mark.asyncio
 async def test_a_name_the_index_cannot_take_is_refused_at_once(
     index: FakeIndex,
 ) -> None:
     """Before anything is read or embedded, not once the first batch is in."""
-    index.folders["/srv/docs"] = ["/srv/docs/a.md"]
+    index.docs()
 
     with pytest.raises(ValueError, match="Source Code"):
         await sources.plan("Source Code", paths=["/srv/docs"])
@@ -209,7 +199,6 @@ def test_a_listed_field_reads_as_the_cli_reads_it() -> None:
     assert sources.listed(" ") == []
 
 
-@pytest.mark.asyncio
 async def test_a_reindex_reads_every_source_again(index: FakeIndex) -> None:
     """A source that can no longer be read is named, not a failure; read
     in batches, as adding is."""
@@ -224,7 +213,6 @@ async def test_a_reindex_reads_every_source_again(index: FakeIndex) -> None:
     assert (done.files, done.chunks, done.unread) == (1, 2, ["/srv/docs/moved.md"])
 
 
-@pytest.mark.asyncio
 async def test_one_source_is_read_again_only_if_the_collection_holds_it(
     index: FakeIndex,
 ) -> None:
@@ -254,7 +242,6 @@ def moved(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return moves
 
 
-@pytest.mark.asyncio
 async def test_a_collection_another_model_embedded_is_embedded_again_whole(
     index: FakeIndex, moved: list[str], tmp_path: Path
 ) -> None:
@@ -275,7 +262,6 @@ async def test_a_collection_another_model_embedded_is_embedded_again_whole(
     assert moved == ["aside", "replaced"]
 
 
-@pytest.mark.asyncio
 async def test_a_reindex_that_fails_leaves_the_collection_as_it_was(
     index: FakeIndex, moved: list[str]
 ) -> None:

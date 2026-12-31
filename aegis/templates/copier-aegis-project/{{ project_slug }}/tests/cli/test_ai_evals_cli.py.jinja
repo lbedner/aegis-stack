@@ -8,13 +8,13 @@ from pathlib import Path
 
 import pytest
 
-from app.services.ai.domains.evals import datasets, jobs
-from app.services.ai.domains.llm.llm_service import SetModelResult
+from app.services.ai.domains.evals import datasets
 from tests._cli import invoke, printed
 from tests.services.ai.evals._mini import (
     ABOUT,
     DATASET,
     answering,
+    checking,
     only_mini,
     writing,
 )
@@ -134,16 +134,7 @@ def test_an_unknown_dataset_to_run_is_told_those_there(mini: None) -> None:
 def test_a_model_that_cannot_answer_is_refused(
     mini: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def check_model(session: object, model_id: str) -> SetModelResult:
-        return SetModelResult(
-            success=False,
-            model_id=model_id,
-            vendor=None,
-            provider_updated=False,
-            message=f"Model '{model_id}' not found in catalog.",
-        )
-
-    monkeypatch.setattr(jobs, "check_model", check_model)
+    checking(monkeypatch, False)
 
     assert "nope-1" in evals("run", "mini", "--model", "nope-1", fails=True)
 

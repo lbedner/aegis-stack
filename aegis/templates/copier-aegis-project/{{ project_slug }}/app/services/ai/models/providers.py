@@ -4,12 +4,12 @@ In code, not a table: what a provider is has to be knowable before any
 storage exists (the memory backend has none)."""
 
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 
 from pydantic import BaseModel
 
 
-class AIProvider(str, Enum):
+class AIProvider(StrEnum):
     """Supported AI providers for PydanticAI integration."""
 
     OPENAI = "openai"

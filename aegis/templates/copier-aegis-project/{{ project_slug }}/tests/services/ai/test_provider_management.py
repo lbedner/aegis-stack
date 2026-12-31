@@ -26,6 +26,15 @@ from app.services.ai.domains.llm.provider_management import (
 from app.services.ai.models import PROVIDERS, AIProvider
 
 
+@pytest.fixture(autouse=True)
+def _elsewhere(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Away from the project's own ``.env``, which is written when no other
+    is named: one stray line in it and the app does not start."""
+    monkeypatch.chdir(tmp_path_factory.mktemp("elsewhere"))
+
+
 class TestProviderDependencies:
     """Tests for provider dependency mappings."""
 

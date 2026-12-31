@@ -32,6 +32,9 @@ from ._mini import (
     writing,
 )
 
+# Each reads back what was kept, or the agent told of it.
+pytestmark = pytest.mark.queryspy(allow_n_plus_one=True)
+
 
 @pytest.fixture
 async def mini(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
@@ -46,7 +49,6 @@ def written(mini: None, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return writing(monkeypatch)
 
 
-@pytest.mark.queryspy(allow_n_plus_one=True)  # the test reads back what was kept
 async def test_only_cases_that_held_are_kept_each_with_its_script(
     written: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -72,7 +74,6 @@ async def test_only_cases_that_held_are_kept_each_with_its_script(
     assert made.run_id == runs[1].id
 
 
-@pytest.mark.queryspy(allow_n_plus_one=True)  # the test reads back what was kept
 async def test_with_no_case_held_nothing_is_written(
     written: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -84,7 +85,6 @@ async def test_with_no_case_held_nothing_is_written(
     assert await kept() == ["mini"]
 
 
-@pytest.mark.queryspy(allow_n_plus_one=True)  # the test reads back what was kept
 async def test_a_run_that_breaks_leaves_nothing_written(
     written: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -99,7 +99,6 @@ async def test_a_run_that_breaks_leaves_nothing_written(
     assert await kept() == ["mini"]
 
 
-@pytest.mark.queryspy(allow_n_plus_one=True)  # the test reads the agent too
 async def test_the_model_is_told_the_tools_and_the_dataset_to_write_like(
     written: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -134,7 +133,6 @@ async def test_what_the_model_wrote_that_is_no_dataset_is_said_plainly(
         await jobs.generate_evals("ops", about=ABOUT)
 
 
-@pytest.mark.queryspy(allow_n_plus_one=True)  # the test reads the agent too
 async def test_the_model_is_told_the_app_the_assistant_and_what_is_already_asked(
     written: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -151,17 +149,6 @@ async def test_the_model_is_told_the_app_the_assistant_and_what_is_already_asked
     assert "- tidy up" in said
 
 
-@pytest.mark.parametrize("about", ["", "s", "   checks   "])
-async def test_a_dataset_that_does_not_say_what_it_checks_is_refused(
-    written: list[str], about: str
-) -> None:
-    with pytest.raises(ValueError, match="what it checks"):
-        await jobs.generate_evals("ops", about=about)
-
-    assert written == []
-
-
-@pytest.mark.queryspy(allow_n_plus_one=True)  # the test keeps one meanwhile, then reads it
 async def test_a_dataset_kept_meanwhile_is_never_written_over(
     written: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -182,7 +169,6 @@ async def test_a_dataset_kept_meanwhile_is_never_written_over(
     assert await kept_text("ops") == "# Theirs.\n" + DATASET
 
 
-@pytest.mark.queryspy(allow_n_plus_one=True)  # the test reads back what was kept
 async def test_a_case_the_model_left_unnamed_is_kept_by_its_place(
     mini: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -196,30 +182,28 @@ async def test_a_case_the_model_left_unnamed_is_kept_by_its_place(
     assert [case.name for case in parse("ops", await kept_text("ops")).cases] == ["Case 1"]
 
 
-@pytest.mark.parametrize("cases", [0, 21])
-async def test_a_count_out_of_range_is_refused(written: list[str], cases: int) -> None:
-    with pytest.raises(ValueError, match="1 to 20"):
-        await jobs.generate_evals("ops", about=ABOUT, cases=cases)
-
-    assert written == []
-
-
-@pytest.mark.parametrize("name", ["mini", "../mini", "Bad Name", ""])
-@pytest.mark.queryspy(allow_n_plus_one=True)  # the test reads back what was kept
-async def test_a_dataset_is_never_written_over_or_under_a_name_that_is_none(
-    written: list[str], name: str
+@pytest.mark.parametrize(
+    ("asked", "why"),
+    [
+        ({"about": ""}, "what it checks"),
+        ({"about": "s"}, "what it checks"),
+        ({"about": "   checks   "}, "what it checks"),
+        ({"cases": 0}, "1 to 20"),
+        ({"cases": 21}, "1 to 20"),
+        ({"name": "mini"}, "already exists"),
+        ({"name": "../mini"}, "not a dataset name"),
+        ({"name": "Bad Name"}, "not a dataset name"),
+        ({"name": ""}, "not a dataset name"),
+        ({"like": "nope"}, "nope"),
+    ],
+)
+async def test_what_cannot_be_written_is_refused_before_a_model_is_asked(
+    written: list[str], asked: dict[str, Any], why: str
 ) -> None:
-    with pytest.raises(ValueError):
-        await jobs.generate_evals(name, about=ABOUT)
+    with pytest.raises(ValueError, match=why):
+        await jobs.generate_evals(**{"name": "ops", "about": ABOUT, **asked})
 
     assert written == [] and await kept() == ["mini"]
-
-
-async def test_an_unknown_dataset_to_write_like_is_refused(written: list[str]) -> None:
-    with pytest.raises(ValueError, match="nope"):
-        await jobs.generate_evals("ops", about=ABOUT, like="nope")
-
-    assert written == []
 {%- if include_worker %}
 
 

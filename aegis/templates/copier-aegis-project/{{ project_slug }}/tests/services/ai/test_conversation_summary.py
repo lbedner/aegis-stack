@@ -23,6 +23,7 @@ from app.services.ai.models import AIProvider, Conversation, MessageRole
 from tests.services.ai._threads import built, thread
 
 EARLIER = "Earlier in this conversation"
+BISCUIT = "They have a dog called Biscuit."
 
 
 def _conversation(turns: int, size: int = 100) -> Conversation:
@@ -34,6 +35,12 @@ def _conversation(turns: int, size: int = 100) -> Conversation:
     return thread(texts, "What is the dog called?")
 
 
+def _summarised(conversation: Conversation, text: str, through: int) -> None:
+    """What fell out of ``conversation`` up to ``through``, folded already."""
+    kept = {"text": text, "through": through}
+    conversation.metadata[summary.SUMMARY_KEY] = kept
+
+
 def _build(conversation: Conversation, budget: int) -> str:
     begin_turn_context()
     return built(conversation, budget)
@@ -43,6 +50,19 @@ def _build(conversation: Conversation, budget: int) -> str:
 def folds(monkeypatch: pytest.MonkeyPatch) -> None:
     """A stack whose worker folds."""
     monkeypatch.setattr(summary, "FOLDS", True)
+
+
+@pytest.fixture
+def condensed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """What the model was asked to condense; it answers with the dog."""
+    asked: list[str] = []
+
+    async def condense(prompt: str, **_: Any) -> str:
+        asked.append(prompt)
+        return BISCUIT
+
+    monkeypatch.setattr(summary, "_condense", condense)
+    return asked
 
 
 def test_a_thread_with_nothing_in_it_is_no_history() -> None:
@@ -58,10 +78,7 @@ class TestTheSummaryRides:
         conversation = _conversation(40)
         _build(conversation, budget=1_000)
         upto = current_turn().fold_to  # type: ignore[union-attr]
-        conversation.metadata[summary.SUMMARY_KEY] = {
-            "text": "They have a dog called Biscuit.",
-            "through": upto,
-        }
+        _summarised(conversation, BISCUIT, upto)
 
         built = _build(conversation, budget=1_000)
 
@@ -74,10 +91,7 @@ class TestTheSummaryRides:
         landed before what the summary reaches: the summary rode beside
         the turns it already tells. The history starts where it ends."""
         conversation = _conversation(40)
-        conversation.metadata[summary.SUMMARY_KEY] = {
-            "text": "They have a dog called Biscuit.",
-            "through": 30,
-        }
+        _summarised(conversation, BISCUIT, 30)
 
         built = _build(conversation, budget=3_000)
 
@@ -86,7 +100,7 @@ class TestTheSummaryRides:
 
     def test_a_thread_inside_the_window_carries_no_summary(self) -> None:
         conversation = _conversation(4)
-        conversation.metadata[summary.SUMMARY_KEY] = {"text": "STALE", "through": 2}
+        _summarised(conversation, "STALE", 2)
 
         assert "STALE" not in _build(conversation, budget=10_000)
 
@@ -106,10 +120,7 @@ class TestTheSummaryRides:
             )
             # The worker folds what the turn says is due before the next.
             if upto := stamp.fold_to:
-                conversation.metadata[summary.SUMMARY_KEY] = {
-                    "text": f"{EARLIER}: through {upto}.",
-                    "through": upto,
-                }
+                _summarised(conversation, f"{EARLIER}: through {upto}.", upto)
             conversation.messages[-1].content = f"question {turn}".ljust(100, ".")
             conversation.add_message(MessageRole.ASSISTANT, "a".ljust(100, "."))
             conversation.add_message(MessageRole.USER, "What is the dog called?")
@@ -136,51 +147,36 @@ class TestTheSummaryRides:
 
 class TestTheFold:
     async def test_fallen_turns_fold_into_the_summary(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, condensed: list[str]
     ) -> None:
         conversation = _conversation(40)
-        conversation.metadata[summary.SUMMARY_KEY] = {
-            "text": "Earlier: hello.",
-            "through": 0,
-        }
-        asked: list[str] = []
-
-        async def condense(prompt: str, **_: Any) -> str:
-            asked.append(prompt)
-            return "They have a dog called Biscuit."
-
-        monkeypatch.setattr(summary, "_condense", condense)
+        _summarised(conversation, "Earlier: hello.", 0)
 
         assert await summary.fold(conversation, upto=30) is True
         kept = conversation.metadata[summary.SUMMARY_KEY]
-        assert kept == {"text": "They have a dog called Biscuit.", "through": 30}
-        assert "Earlier: hello." in asked[0]  # the summary so far is folded in
-        assert "Our dog is called Biscuit" in asked[0]  # with the turns that fell
+        assert kept == {"text": BISCUIT, "through": 30}
+        [prompt] = condensed
+        assert "Earlier: hello." in prompt  # the summary so far is folded in
+        assert "Our dog is called Biscuit" in prompt  # with the turns that fell
 
     async def test_a_fold_already_done_is_not_paid_for_again(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, condensed: list[str]
     ) -> None:
         conversation = _conversation(40)
-        conversation.metadata[summary.SUMMARY_KEY] = {"text": "Done.", "through": 30}
-
-        async def condense(prompt: str, **_: Any) -> str:
-            raise AssertionError("no model call for work already done")
-
-        monkeypatch.setattr(summary, "_condense", condense)
+        _summarised(conversation, "Done.", 30)
 
         assert await summary.fold(conversation, upto=30) is False
+        assert condensed == []
 
 
 @pytest.mark.skipif(not present("app.components.worker"), reason="no worker")
 class TestOffTheRequestPath:
     async def test_a_due_fold_is_queued_once(
-        self, monkeypatch: pytest.MonkeyPatch, queued: list[tuple[object, ...]]
+        self, queued: list[tuple[object, ...]]
     ) -> None:
         """The summary does not move until a fold finishes, so every turn
         while one runs finds it due again: queued once per cut, on any
         worker engine."""
-        monkeypatch.setattr(summary, "FOLDS", True)
-
         for _turn in range(3):
             await summary.enqueue_fold("c1", 20)
         await summary.enqueue_fold("c1", 30)
@@ -195,17 +191,34 @@ class TestOffTheRequestPath:
     ) -> None:
         from app.components.worker import pools, queue_once
 
-        async def broken(*_: object, **__: object) -> None:
+        asked: list[object] = []
+
+        async def broken(task: str, *_: object, **__: object) -> None:
+            asked.append(task)
             raise ConnectionError("redis is down")
 
         monkeypatch.setattr(pools, "enqueue_task", broken)
         monkeypatch.setattr(queue_once, "get_cache", CacheService)
-        monkeypatch.setattr(summary, "FOLDS", True)
 
         await summary.enqueue_fold("c1", 20)
 
+        assert asked == ["fold_conversation_task"]
+
 
 class TestATurnDoesNotUndoTheFold:
+    @staticmethod
+    async def _saved(turns: int) -> tuple[ConversationManager, Conversation]:
+        """A conversation of ``turns`` messages, and what keeps it."""
+        manager = ConversationManager()
+        conversation = await manager.create_conversation(
+            provider=AIProvider.OLLAMA, model="test-model", user_id="u1"
+        )
+        for index in range(turns):
+            role = MessageRole.USER if index % 2 == 0 else MessageRole.ASSISTANT
+            conversation.add_message(role, f"turn {index}")
+        await manager.save_conversation(conversation)
+        return manager, conversation
+
     # One conversation read back after each writer, on purpose.
     @pytest.mark.queryspy(allow_n_plus_one=True)
     async def test_the_job_writes_only_the_summary(
@@ -214,14 +227,7 @@ class TestATurnDoesNotUndoTheFold:
         """A turn may land while the fold runs: the job keeps the metadata
         as it is now and adds the summary, rather than saving the whole
         conversation it read earlier."""
-        manager = ConversationManager()
-        conversation = await manager.create_conversation(
-            provider=AIProvider.OLLAMA, model="test-model", user_id="u1"
-        )
-        for index in range(30):
-            role = MessageRole.USER if index % 2 == 0 else MessageRole.ASSISTANT
-            conversation.add_message(role, f"turn {index}")
-        await manager.save_conversation(conversation)
+        manager, conversation = await self._saved(30)
 
         async def condense(prompt: str, **_: Any) -> str:
             later = await manager.get_conversation(conversation.id)
@@ -247,17 +253,14 @@ class TestATurnDoesNotUndoTheFold:
     async def test_a_stale_turn_keeps_the_newer_summary(self) -> None:
         """A turn read the conversation before the fold landed; saving it
         must not put back the older summary."""
-        manager = ConversationManager()
-        conversation = await manager.create_conversation(
-            provider=AIProvider.OLLAMA, model="test-model", user_id="u1"
-        )
-        conversation.metadata[summary.SUMMARY_KEY] = {"text": "old", "through": 10}
+        manager, conversation = await self._saved(0)
+        _summarised(conversation, "old", 10)
         await manager.save_conversation(conversation)
         stale = await manager.get_conversation(conversation.id)
         newer = await manager.get_conversation(conversation.id)
         assert stale is not None and newer is not None
 
-        newer.metadata[summary.SUMMARY_KEY] = {"text": "new", "through": 30}
+        _summarised(newer, "new", 30)
         await manager.save_conversation(newer)
         stale.add_message(MessageRole.USER, "and another thing")
         await manager.save_conversation(stale)

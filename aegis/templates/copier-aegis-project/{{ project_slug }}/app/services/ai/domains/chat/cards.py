@@ -354,7 +354,7 @@ async def draw_card(kind: str, payload: dict[str, Any]) -> Drawn | Refused:
     what to fix):
         rows = [{"label": k, "value": v} for k, v in counts.items()]
         if len(rows) >= 3:
-            card = {"title": "Errors", "rows": rows}
+            card = {"title": "Errors", "measure": "Count", "unit": "count", "rows": rows}
             drawn = await draw_card(kind="bar", payload=card)
             print(drawn)
 

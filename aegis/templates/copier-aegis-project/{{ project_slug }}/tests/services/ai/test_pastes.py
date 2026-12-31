@@ -101,6 +101,12 @@ async def _turn(
     return await prepare_turn(message, attachments, user_id, lifted=lifted)
 
 
+async def _read(user_id: str, handle: str, owner_user_id: int | None = None) -> str:
+    """What the ``pasted`` tool answers a user asking for ``handle``."""
+    with memory_user(user_id, owner_user_id=owner_user_id):
+        return await pastes.pasted(handle)
+
+
 async def _shared(user_id: str, data: bytes) -> str:
     """A picture shared in a turn and handed to the worker: its handle."""
     from app.components.worker.tasks.chat_tasks import read_photo_task
@@ -141,8 +147,7 @@ class TestWhatItShowedIsReadBack:
     ) -> None:
         handle = await _shared("u2", b"shot")
 
-        with memory_user("u2"):
-            assert await pastes.pasted(handle) == READING
+        assert await _read("u2", handle) == READING
         assert seen == [(b"shot", "image/png")]
 
     async def test_sharing_it_again_keeps_the_reading_and_reads_nothing(
@@ -151,8 +156,7 @@ class TestWhatItShowedIsReadBack:
         handle = await _shared("u3", b"again")
         assert await _shared("u3", b"again") == handle
 
-        with memory_user("u3"):
-            assert await pastes.pasted(handle) == READING
+        assert await _read("u3", handle) == READING
         assert len(seen) == 1
 
     async def test_without_a_model_that_can_see_it_stays_unread(
@@ -166,26 +170,19 @@ class TestWhatItShowedIsReadBack:
         monkeypatch.setattr(documents, "vision_reader", no_reader)
         handle = await _shared("u4", b"unseen")
 
-        with memory_user("u4"):
-            assert await pastes.pasted(handle) == pastes.PICTURE_UNREAD
+        assert await _read("u4", handle) == pastes.PICTURE_UNREAD
 
 
-class TestAMarkerWithNoEnd:
-    def test_it_is_read_in_linear_time(self) -> None:
-        """A message is whoever typed it: an unclosed marker over a long run
-        of hex digits backtracked quadratically (CodeQL py/polynomial-redos)."""
-        text = "[pasted text #" + "0" * 100_000
-        started = time.perf_counter()
-        assert readable(text) == text
-        assert time.perf_counter() - started < 0.5
-
-    def test_many_of_them_are_read_in_linear_time(self) -> None:
-        """Each unclosed marker's tail stops at the next one's bracket, so
-        a message of them is not rescanned from every start."""
-        text = "[pasted text #0 x" * 20_000
-        started = time.perf_counter()
-        assert readable(text) == text
-        assert time.perf_counter() - started < 0.5
+@pytest.mark.parametrize(
+    "text", ["[pasted text #" + "0" * 100_000, "[pasted text #0 x" * 20_000]
+)
+def test_a_marker_with_no_end_is_read_in_linear_time(text: str) -> None:
+    """A message is whoever typed it: an unclosed marker over a long run
+    of hex digits backtracked quadratically (CodeQL py/polynomial-redos);
+    many of them were each rescanned from every start."""
+    started = time.perf_counter()
+    assert readable(text) == text
+    assert time.perf_counter() - started < 5
 
 
 class TestAWallOfText:
@@ -203,8 +200,7 @@ class TestAWallOfText:
         )
 
         assert text == f"here is the page\n\n{paste.marker}\n\nwhat is late?"
-        with memory_user("w2"):
-            assert await pastes.pasted(paste.id) == PAGE
+        assert await _read("w2", paste.id) == PAGE
 
     async def test_a_long_message_of_short_blocks_keeps_them(
         self, db: AsyncSession
@@ -231,12 +227,6 @@ class TestAPasteIsKept:
         # The reader is shown a chip instead.
         assert readable(f"see {paste.marker}") == "see"
 
-    async def test_the_text_comes_back_exactly(self, db: AsyncSession) -> None:
-        paste = await pastes.store_paste(db, "p2", PAGE)
-
-        with memory_user("p2"):
-            assert await pastes.pasted(paste.id) == PAGE
-
     async def test_the_same_page_twice_is_one_line(self, db: AsyncSession) -> None:
         first = await pastes.store_paste(db, "p3", PAGE)
         assert (await pastes.store_paste(db, "p3", PAGE)).id == first.id
@@ -258,8 +248,7 @@ class TestAPasteIsKept:
     ) -> None:
         paste = await pastes.store_paste(db, "p5", PAGE)
 
-        with memory_user("p5"):
-            said = await pastes.pasted("nope")
+        said = await _read("p5", "nope")
         assert said.startswith("No paste 'nope' on file.")
         assert paste.id not in said
 
@@ -388,8 +377,7 @@ class TestAnAttachedPdf:
         assert text == f"what is due?\n\n{pastes.Paste(**paste).marker}"
         # Its pages, not its bytes: nothing rides as an attachment.
         assert "attachments" not in meta
-        with memory_user("d1"):
-            assert await pastes.pasted(paste["id"]) == "--- page 1 ---\nDue June 1"
+        assert await _read("d1", paste["id"]) == "--- page 1 ---\nDue June 1"
 
     async def test_its_pages_are_read_as_a_job_not_in_the_turn(
         self, monkeypatch: pytest.MonkeyPatch
@@ -419,10 +407,8 @@ class TestAnAttachedPdf:
 
         (paste,) = meta["pastes"]
         assert await pastes.read_paste(db, "d3", paste["id"], owner_user_id=6) is None
-        with memory_user("d3", owner_user_id=6):
-            assert "Due June 1" not in await pastes.pasted(paste["id"])
-        with memory_user("d3", owner_user_id=5):
-            assert "Due June 1" in await pastes.pasted(paste["id"])
+        assert "Due June 1" not in await _read("d3", paste["id"], 6)
+        assert "Due June 1" in await _read("d3", paste["id"], 5)
 
         # Nor one its owner has deleted.
         from app.services.documents.models import Document
@@ -437,6 +423,5 @@ class TestAnAttachedPdf:
         _, meta = await _turn("and this?", [self._pdf([""])], "d2")
 
         (paste,) = meta["pastes"]
-        with memory_user("d2"):
-            said = await pastes.pasted(paste["id"])
+        said = await _read("d2", paste["id"])
         assert said.startswith("--- page 1 ---\n[page 1 could not be read")

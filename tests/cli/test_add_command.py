@@ -61,6 +61,26 @@ def test_a_directory_copier_did_not_make_is_refused(
             "worker[dramatq]",
             ["Invalid worker backend: 'dramatq'"],
         ),
+        # Brackets the component does not take, for the reason init gives.
+        (
+            "redis[foo]",
+            ["Invalid component format: Unknown value 'foo' in redis[...] syntax."],
+        ),
+        (
+            "ingress[foo]",
+            ["Invalid component format: Unknown value 'foo' in ingress[...] syntax."],
+        ),
+        (
+            "database[bogus]",
+            [
+                "Invalid component format: Unknown value 'bogus' in database[...] "
+                "syntax. Valid engine: neon, postgres, sqlite."
+            ],
+        ),
+        (
+            "scheduler,redis[foo]",
+            ["Invalid component format: Unknown value 'foo' in redis[...] syntax."],
+        ),
         (
             "",
             [
@@ -94,13 +114,23 @@ def test_a_request_that_is_refused(tmp_path: Path, asked: str, said: list[str]) 
     assert load_copier_answers(tmp_path) == {}
 
 
-@pytest.mark.parametrize("component", ["scheduler", "database"])
+@pytest.mark.parametrize(
+    ("asked", "component"),
+    [
+        ("scheduler", "scheduler"),
+        ("database", "database"),
+        # The brackets it does take are not refused.
+        ("database[sqlite]", "database"),
+        ("database[postgres]", "database"),
+        ("database[neon]", "database"),
+    ],
+)
 def test_a_component_already_there_is_not_added_again(
-    tmp_path: Path, component: str
+    tmp_path: Path, asked: str, component: str
 ) -> None:
     """In a project that does not say its version, which is not gated."""
     project = answers_only(tmp_path, **{f"include_{component}": True})
-    assert done_on(project, "add", component)[-2:] == [
+    assert done_on(project, "add", asked)[-2:] == [
         f"Already enabled: {component}",
         "All requested components are already enabled!",
     ]

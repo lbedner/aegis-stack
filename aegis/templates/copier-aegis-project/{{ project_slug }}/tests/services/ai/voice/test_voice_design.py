@@ -20,7 +20,7 @@ from app.services.ai.domains.voice.delivery import compose, of, styled
 from app.services.ai.domains.voice.tts import server
 from app.services.ai.models.voice import VoiceProfile
 from tests._voice_catalog import keep_voice_settings, only_profile, told
-from tests._voice_settings import A_CLIP
+from tests._voice_settings import A_CLIP, speaking
 
 
 @pytest.fixture
@@ -29,6 +29,15 @@ async def hers(
 ) -> VoiceProfile:
     keep_voice_settings(monkeypatch)
     return await only_profile(async_db_session)
+
+
+async def _saved(
+    session: AsyncSession, hers: VoiceProfile, picked: design.Design
+) -> VoiceProfile:
+    """Her profile once ``picked`` is saved onto it."""
+    await design.save_design(session, hers.id, picked, speaking())
+    await session.refresh(hers)
+    return hers
 
 
 async def test_the_designer_opens_on_the_profile(
@@ -54,13 +63,7 @@ async def test_saving_puts_the_voice_and_its_delivery_on_the_profile(
     model that speaks her. The choices are kept."""
     picked = design.Design(voice="marin", delivery=styled("calm"), speed=1.1)
 
-    await design.save_design(
-        async_db_session,
-        hers.id,
-        picked,
-        SimpleNamespace(_stt_service=None, _tts_service=None),
-    )
-    await async_db_session.refresh(hers)
+    await _saved(async_db_session, hers, picked)
 
     assert (hers.voice, hers.tts_speed) == ("marin", 1.1)
     assert hers.tts_model == "gpt-realtime-2.1-mini"
@@ -78,39 +81,41 @@ def test_a_design_is_heard_unsaved_as_it_would_be_said() -> None:
     assert told(heard) == compose(styled("newsreader"))
 
 
-def test_a_design_from_a_form_says_what_is_wrong() -> None:
-    picked, errors = design.parse_design({"voice": "nobody", "pace": "glacial"})
-
-    assert picked is None and len(errors) == 2
-
-
 @pytest.mark.parametrize(
-    ("typed", "model", "extra"),
+    ("typed", "model", "extra", "speed"),
     [
-        ({"model": "tts-1", "extra": " Smile. "}, "tts-1", "Smile."),
-        ({"model": "", "extra": " "}, None, None),
-        ({}, None, None),
+        ({"model": "tts-1", "extra": " Smile. "}, "tts-1", "Smile.", 1.0),
+        # Left blank it is the voice's, and as recorded.
+        ({"model": "", "extra": " ", "speed": ""}, None, None, 1.0),
+        ({}, None, None, 1.0),
+        ({"speed": "0.25"}, None, None, 0.25),
+        ({"speed": "4"}, None, None, 4.0),
     ],
 )
-def test_a_form_left_blank_leaves_it_to_the_voice(
-    typed: dict[str, str], model: str | None, extra: str | None
+def test_what_is_typed_is_the_design(
+    typed: dict[str, str], model: str | None, extra: str | None, speed: float
 ) -> None:
     picked, errors = design.parse_design({"voice": "alloy"} | typed)
 
     assert picked is not None and errors == []
-    assert (picked.model, picked.delivery.extra) == (model, extra)
+    assert (picked.model, picked.delivery.extra, picked.speed) == (model, extra, speed)
 
 
 @pytest.mark.parametrize(
-    ("typed", "speed"),
-    [("", 1.0), ("0.25", 0.25), ("4", 4.0), ("fast", None), ("99", None)],
+    ("typed", "said"),
+    [
+        ({"voice": "nobody", "pace": "glacial"}, ["Pace: pick one", "Pick a voice"]),
+        ({"speed": "fast"}, ["Speed is a number"]),
+        ({"speed": "99"}, ["Speed is a number"]),
+    ],
 )
-def test_a_speed_typed_is_kept_or_refused(typed: str, speed: float | None) -> None:
-    """None is a speed refused, said once; left blank it is as recorded."""
-    picked, errors = design.parse_design({"voice": "alloy", "speed": typed})
+def test_a_design_from_a_form_says_each_thing_wrong_once(
+    typed: dict[str, str], said: list[str]
+) -> None:
+    picked, errors = design.parse_design({"voice": "alloy"} | typed)
 
-    assert (picked and picked.speed) == speed
-    assert len(errors) == (speed is None)
+    assert picked is None and len(errors) == len(said)
+    assert all(any(word in error for error in errors) for word in said)
 
 
 def test_a_style_just_picked_sets_the_dials_then_they_are_yours() -> None:
@@ -159,13 +164,8 @@ async def test_each_profile_is_summed_up_as_speaks_as_shows_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "OPENAI_API_KEY", "set")
-    await design.save_design(
-        async_db_session,
-        hers.id,
-        design.Design(voice="marin", delivery=styled("calm"), speed=1.1),
-        SimpleNamespace(_stt_service=None, _tts_service=None),
-    )
-    await async_db_session.refresh(hers)
+    marin = design.Design(voice="marin", delivery=styled("calm"), speed=1.1)
+    await _saved(async_db_session, hers, marin)
     model = get_tts_model(hers.tts_model or "")
 
     [summary] = await design.profile_summaries(async_db_session)
@@ -295,17 +295,17 @@ async def test_the_voices_models_are_offered_each_saying_if_it_takes_instruction
 async def test_a_model_picked_is_kept_and_one_that_cannot_speak_the_voice_is_not(
     async_db_session: AsyncSession, hers: VoiceProfile
 ) -> None:
-    noop = SimpleNamespace(_stt_service=None, _tts_service=None)
+    calm = styled("calm")
     march = design.Design(
-        voice="marin", model="gpt-4o-mini-tts-2025-03-20", delivery=styled("calm")
+        voice="marin", model="gpt-4o-mini-tts-2025-03-20", delivery=calm
     )
-    await design.save_design(async_db_session, hers.id, march, noop)
-    assert await _speaks_on(async_db_session, hers) == "gpt-4o-mini-tts-2025-03-20"
+    saved = await _saved(async_db_session, hers, march)
+    assert saved.tts_model == "gpt-4o-mini-tts-2025-03-20"
 
-    wrong = design.Design(voice="marin", model="tts-1", delivery=styled("calm"))
-    await design.save_design(async_db_session, hers.id, wrong, noop)
     # tts-1 does not speak marin
-    assert await _speaks_on(async_db_session, hers) == "gpt-realtime-2.1-mini"
+    wrong = design.Design(voice="marin", model="tts-1", delivery=calm)
+    saved = await _saved(async_db_session, hers, wrong)
+    assert saved.tts_model == "gpt-realtime-2.1-mini"
 
 
 # Each step reads the profile once (as each request does); the
@@ -317,22 +317,12 @@ async def test_a_voice_for_another_engine_is_spoken_there(
     """A Gemini voice designed for her moves her onto Gemini, on a model
     that says it: what was designed is what is heard. One voice: her
     OpenAI one goes (her there is another profile)."""
-    noop = SimpleNamespace(_stt_service=None, _tts_service=None)
     kore = design.Design(voice="Kore", delivery=styled("calm"))
 
-    await design.save_design(async_db_session, hers.id, kore, noop)
-    await async_db_session.refresh(hers)
+    saved = await _saved(async_db_session, hers, kore)
 
-    assert hers.voice == "Kore"
-    assert hers.tts_provider == "gemini"
-    assert await _speaks_on(async_db_session, hers) in {
-        m.id for m in get_tts_models("gemini")
-    }
-
-
-async def _speaks_on(session: AsyncSession, hers: VoiceProfile) -> str | None:
-    await session.refresh(hers)
-    return hers.tts_model
+    assert (saved.voice, saved.tts_provider) == ("Kore", "gemini")
+    assert saved.tts_model in {m.id for m in get_tts_models("gemini")}
 
 
 async def test_an_accent_the_model_cannot_steer_is_left_to_the_voice(
@@ -374,21 +364,28 @@ async def test_the_speed_is_the_models_own(
     )
 
     view = await design.design_view(async_db_session, hers.id, fast)
-    await design.save_design(
-        async_db_session,
-        hers.id,
-        fast,
-        SimpleNamespace(_stt_service=None, _tts_service=None),
-    )
-    await async_db_session.refresh(hers)
+    saved = await _saved(async_db_session, hers, fast)
 
-    assert view.speed == 1.5 and hers.tts_speed == 1.5
+    assert view.speed == 1.5 and saved.tts_speed == 1.5
 
 
-def test_a_kokoro_voice_is_blended_from_the_rows_drawn_for_it() -> None:
-    """The blend rows mix the voice they were drawn for (``blend_of``),
-    each voice by its weight; a voice just picked from the list is that
-    voice, not the old rows' blend."""
+@pytest.mark.parametrize(
+    ("typed", "voice"),
+    [
+        # Each voice by its weight.
+        ({}, "bf_emma(2)+af_heart"),
+        ({"mix2": "", "weight2": "1"}, "bf_emma(2)+af_heart"),
+        # One just picked from the list is that voice, not the old rows'.
+        ({"voice": "local_server:af_sky"}, "af_sky"),
+        # A voice's "+ Blend" adds it, by 1; a part's remove drops it.
+        ({"blend_add": "local_server:jf_alpha"}, "bf_emma(2)+af_heart+jf_alpha"),
+        ({"blend_drop": "0"}, "af_heart"),
+    ],
+)
+def test_a_kokoro_voice_is_blended_from_the_rows_drawn_for_it(
+    typed: dict[str, str], voice: str
+) -> None:
+    """The blend rows mix the voice they were drawn for (``blend_of``)."""
     form = {
         "voice": "local_server:bf_emma",
         "blend_of": "local_server:bf_emma",
@@ -396,34 +393,11 @@ def test_a_kokoro_voice_is_blended_from_the_rows_drawn_for_it() -> None:
         "weight0": "2",
         "mix1": "af_heart",
         "weight1": "1",
-        "mix2": "",
-        "weight2": "1",
     }
 
-    picked, _ = design.parse_design(form)
-    other, _ = design.parse_design(form | {"voice": "local_server:af_sky"})
+    picked, _ = design.parse_design(form | typed)
 
-    assert picked is not None and picked.voice == "local_server:bf_emma(2)+af_heart"
-    assert other is not None and other.voice == "local_server:af_sky"
-
-
-def test_a_voice_is_added_to_the_blend_or_dropped_from_it() -> None:
-    """A voice's "+ Blend" adds it, by 1; a part's remove drops it."""
-    form = {
-        "voice": "local_server:bf_emma(2)+af_heart",
-        "blend_of": "local_server:bf_emma(2)+af_heart",
-        "mix0": "bf_emma",
-        "weight0": "2",
-        "mix1": "af_heart",
-        "weight1": "1",
-    }
-
-    added, _ = design.parse_design(form | {"blend_add": "local_server:jf_alpha"})
-    dropped, _ = design.parse_design(form | {"blend_drop": "0"})
-
-    assert added is not None
-    assert added.voice == "local_server:bf_emma(2)+af_heart+jf_alpha"
-    assert dropped is not None and dropped.voice == "local_server:af_heart"
+    assert picked is not None and picked.voice == f"local_server:{voice}"
 
 
 @pytest.fixture
@@ -444,11 +418,15 @@ def mlx(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
 
 @pytest.fixture
-def ryan(hers: VoiceProfile, mlx: SimpleNamespace) -> VoiceProfile:
+async def ryan(
+    async_db_session: AsyncSession, hers: VoiceProfile, mlx: SimpleNamespace
+) -> VoiceProfile:
     """Hers as Ryan, a Qwen speaker, on the fast 0.6B (which ignores her
     delivery)."""
     hers.tts_provider, hers.tts_model = "mlx_audio", server.QWEN_FAST
     hers.voice, hers.extra = "mlx_audio:ryan", "Slowly."
+    async_db_session.add(hers)
+    await async_db_session.commit()
     return hers
 
 
@@ -456,11 +434,7 @@ def ryan(hers: VoiceProfile, mlx: SimpleNamespace) -> VoiceProfile:
 async def test_the_model_step_offers_only_models_that_say_the_voice_with_their_facts(
     async_db_session: AsyncSession, ryan: VoiceProfile, mlx: SimpleNamespace
 ) -> None:
-    async_db_session.add(ryan)
-    await async_db_session.commit()
-
     view = await design.design_view(async_db_session, ryan.id, None)
-
     again = await design.design_view(async_db_session, ryan.id, None)
 
     facts = {m.id: m.facts.split(" · ") for m in view.models}
@@ -481,9 +455,6 @@ async def test_a_server_holding_nothing_says_each_model_downloads_first(
     async_db_session: AsyncSession, ryan: VoiceProfile, mlx: SimpleNamespace
 ) -> None:
     mlx.held = {}
-    async_db_session.add(ryan)
-    await async_db_session.commit()
-
     view = await design.design_view(async_db_session, ryan.id, None)
 
     assert all(m.facts.endswith("downloads on first use") for m in view.models)
@@ -506,9 +477,6 @@ def test_with_no_model_to_choose_the_model_step_lands_on_delivery() -> None:
 async def test_a_model_that_ignores_delivery_names_the_ones_that_follow_it(
     async_db_session: AsyncSession, ryan: VoiceProfile
 ) -> None:
-    async_db_session.add(ryan)
-    await async_db_session.commit()
-
     view = await design.design_view(async_db_session, ryan.id, None)
     on_custom = await design.design_view(
         async_db_session,

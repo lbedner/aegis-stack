@@ -1,11 +1,15 @@
 """What ``meetings`` prints in the terminal: a meeting, what a search found
 and a series, each as the pages read it."""
 
-from app.cli.meetings import describe, found, series_lines
+import pytest
+import typer
+
+from app.cli.meetings import describe, found, say_how_it_ended, series_lines
 from app.core.time import utcnow
 from app.services.meetings.models import (
     ActionItem,
     MeetingSeries,
+    MeetingStatus,
     NoteItem,
     Notes,
     SeriesRecord,
@@ -24,6 +28,21 @@ def test_it_refuses_a_link_it_cannot_join() -> None:
 
     assert result.exit_code == 1
     assert "Google Meet, Microsoft Teams or Zoom" in result.output
+
+
+def test_only_a_meeting_that_broke_fails_the_command(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    meeting = shared_record().meeting
+
+    meeting.status, meeting.failure_reason = MeetingStatus.CUT_OFF, "It slept"
+    say_how_it_ended(meeting)
+    meeting.status, meeting.failure_reason = MeetingStatus.FAILED, "Page crashed"
+    with pytest.raises(typer.Exit):
+        say_how_it_ended(meeting)
+
+    said = capsys.readouterr().out
+    assert "Cut off" in said and "It slept" in said and "Page crashed" in said
 
 
 def test_it_shows_a_meeting_as_the_pages_read_it() -> None:

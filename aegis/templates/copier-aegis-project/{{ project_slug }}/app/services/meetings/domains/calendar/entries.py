@@ -10,9 +10,9 @@ from pydantic import BaseModel, ConfigDict
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.time import as_local, as_stored, utcnow
-from app.services.meetings.models import BotAccount, CalendarEvent
 from app.services.meetings.domains.labels import status_label
 from app.services.meetings.domains.people.heard import voice, voices
+from app.services.meetings.models import BotAccount, CalendarEvent, MeetingStatus
 from app.services.meetings.service import can_join
 
 from .queries import between, one, speakers_on
@@ -21,8 +21,9 @@ DAY = timedelta(days=1)
 # The most days one read covers: a month's six weeks.
 MOST_DAYS = 42
 # Where a meeting the agent was not (or is no longer) in stands; one it was
-# sent into stands as that call's status (``MeetingStatus``).
-UPCOMING, MISSED, CANCELLED = "upcoming", "missed", "cancelled"
+# sent into, or that ended without it (missed), stands as a call's status
+# (``MeetingStatus``).
+UPCOMING, CANCELLED = "upcoming", "cancelled"
 NO_LINK, CANNOT_JOIN = "no_link", "cannot_join"
 # Sent in, and that call since deleted.
 SENT = "sent"
@@ -184,4 +185,4 @@ def _state(row: CalendarEvent, status: str | None, now: datetime) -> str:
         return NO_LINK
     if not can_join(row.url):
         return CANNOT_JOIN
-    return MISSED if row.ends_at <= now else UPCOMING
+    return MeetingStatus.MISSED if row.ends_at <= now else UPCOMING

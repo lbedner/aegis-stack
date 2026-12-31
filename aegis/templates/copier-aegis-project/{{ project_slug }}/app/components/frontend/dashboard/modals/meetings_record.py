@@ -180,6 +180,7 @@ class RecordView(PartTabs):
         facts = [
             ("Link", meeting.get("url") if meeting.get("title") else None),
             ("Status", record.get("status")),
+            ("Reason", meeting.get("failure_reason")),
             ("Length", record.get("length")),
             ("Bot", meeting.get("bot_name")),
             ("Owner", meeting.get("owner_user_id")),

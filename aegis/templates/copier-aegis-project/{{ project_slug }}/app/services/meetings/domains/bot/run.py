@@ -1,23 +1,22 @@
 """The meeting bot's run: ask to join, wait to be admitted, say who it is,
-stay until there is a reason to leave, and write each step on the meeting
-row.
+stay until there is a reason to leave, each step written on its row.
 
 It runs inside whichever process starts it: the CLI waits for it
 (``meetings join``), and the app hands it to the worker, or runs it in its
 own process where the stack has none (``domains.bot.dispatch``). Stopped
-at shutdown, it records itself as left. It writes the
-row only through the service's ``transition`` and ``heartbeat``. Each step
-opens its own short session, so an hour-long call holds no database
-connection. What it hears goes to whoever the captions say was talking
-(``audio.Hearing``). Its camera shows its card; it says who it is in the
-chat, and speaks (``voice``) only to answer.
-"""
+at shutdown, it records how far it got. It writes the row only through
+``domains.bot.row``. Each step opens its own short session, so an hour-long
+call holds no database connection. What it hears goes to whoever the captions
+say was talking (``audio.Hearing``). Its camera shows its card; it says who it
+is in the chat, and speaks (``voice``) only to answer."""
 
 import asyncio
 from collections.abc import AsyncIterator
 import contextlib
+from datetime import datetime
 import math
 from pathlib import Path
+import time
 from typing import Any
 
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -25,6 +24,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.components.runner.runs import watching as runs_watching
 from app.core.config import settings
 from app.core.db import get_async_session
+from app.core.formatting import format_span
 from app.core.hooks import bound
 from app.core.log import logger
 from app.core.tools import acting_as
@@ -36,11 +36,18 @@ from app.services.meetings.domains.bot.after import write_up
 from app.services.meetings.domains.bot.answers import Answers
 from app.services.meetings.domains.bot.audio import Hearing
 from app.services.meetings.domains.bot.dispatch import start_meeting
+from app.services.meetings.domains.bot.ending import Clock, RunEnded
 from app.services.meetings.domains.bot.meet import CallState, MeetPage, open_meet
 from app.services.meetings.domains.bot.pages import Turns, asker
-from app.services.meetings.domains.bot.row import heartbeat, keep_steps, transition
+from app.services.meetings.domains.bot.row import (
+    heartbeat,
+    keep_steps,
+    stopped,
+    transition,
+)
 from app.services.meetings.domains.bot.transcript import BEAT_SECONDS, Transcript
 from app.services.meetings.domains.bot.voice import live, live_engine_of, voice_of
+from app.services.meetings.domains.calendar.queries import ends_at
 from app.services.meetings.domains.pages.queries import shown as pages_shown
 from app.services.meetings.domains.people.participants import keep_heard
 from app.services.meetings.models import (
@@ -86,24 +93,16 @@ GONE_SECONDS = 10.0
 CAPTIONS_WAIT_MS = 3_000
 
 
-class _RunEnded(Exception):  # noqa: N818 - control flow, not an error
-    """The run ends here, as ``status``; a row already done (failed by
-    another process) keeps what it says."""
-
-    def __init__(self, status: MeetingStatus, reason: str | None = None) -> None:
-        self.status, self.reason = status, reason
-
-
 class _Pulse:
     """The run's heartbeat, every ``BEAT_SECONDS``: False once the meeting
-    is no longer one the run should be in (asked to leave, or failed by
+    is no longer one the run should be in (asked to leave, or ended by
     another process). Each beat also reads, for its card, its pages, the
     call's runs not yet done (``going``) and its last answers (``answered``);
     all but its pages, while any is going or once wanted (``soon``), between
     beats too, every ``GOING_SECONDS``."""
 
-    def __init__(self, meeting_id: int) -> None:
-        self.meeting_id = meeting_id
+    def __init__(self, meeting_id: int, clock: Clock) -> None:
+        self.meeting_id, self.clock = meeting_id, clock
         self.last = self.read = float("-inf")
         self.going: list[Going] = []
         self.answered: list[Going] = []  # its last answers, for the card's trail
@@ -146,40 +145,53 @@ class _Pulse:
             self.staying = status in STILL_WANTED
         return self.staying
 
+    async def go_on(self) -> None:
+        """On its way in, the run ends here if asked to, or once its
+        calendar says the meeting is over."""
+        if not await self.still_wanted():
+            raise RunEnded(MeetingStatus.LEFT)
+        self.clock.seen(others=True)
+        self.clock.not_over()
+
 
 async def _move(
     meeting_id: int,
     to: MeetingStatus,
     from_: tuple[MeetingStatus, ...],
     reason: str | None = None,
+    left_at: datetime | None = None,
 ) -> bool:
     async with get_async_session() as session:
-        return await transition(session, meeting_id, to, from_=from_, reason=reason)
+        return await transition(
+            session, meeting_id, to, from_=from_, reason=reason, left_at=left_at
+        )
+
+
+async def _end(meeting_id: int, end: RunEnded) -> None:
+    await _move(meeting_id, end.status, NOT_DONE, end.reason, end.left_at)
 
 
 async def _step(meeting_id: int, to: MeetingStatus, from_: MeetingStatus) -> None:
     """The next step, or the run's end when the row moved elsewhere."""
     if not await _move(meeting_id, to, (from_,)):
-        raise _RunEnded(MeetingStatus.LEFT)
+        raise RunEnded(MeetingStatus.LEFT)
 
 
 async def _admitted(call: MeetPage, pulse: _Pulse) -> None:
     """Back once the host lets the bot in; ends the run otherwise."""
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + ADMIT_TIMEOUT_SECONDS
+    deadline = time.monotonic() + ADMIT_TIMEOUT_SECONDS
     while True:
         state = await call.state()
         if state == CallState.IN_CALL:
             return
         if state == CallState.REFUSED:
-            raise _RunEnded(MeetingStatus.FAILED, "The host refused the bot's request")
-        if state == CallState.ENDED or not await pulse.still_wanted():
-            raise _RunEnded(MeetingStatus.LEFT)
-        if loop.time() >= deadline:
-            raise _RunEnded(
-                MeetingStatus.FAILED,
-                f"Nobody admitted the bot within {ADMIT_TIMEOUT_SECONDS:.0f} seconds",
-            )
+            raise pulse.clock.missed("The host refused the bot's request")
+        await pulse.go_on()
+        if state == CallState.ENDED:
+            raise pulse.clock.missed("The call ended before anyone let the bot in")
+        if time.monotonic() >= deadline:
+            within = format_span(ADMIT_TIMEOUT_SECONDS)
+            raise pulse.clock.missed(f"Nobody admitted the bot within {within}")
         await asyncio.sleep(POLL_SECONDS)
 
 
@@ -212,7 +224,7 @@ async def _stay(
                 gone = loop.time() - gone_since >= GONE_SECONDS
                 if state != CallState.WAITING or gone:
                     await _left_because(call, transcript.meeting_id, state)
-                    raise _RunEnded(MeetingStatus.LEFT)
+                    raise pulse.clock.over()
                 await asyncio.sleep(POLL_SECONDS)
                 continue
             gone_since = None
@@ -237,6 +249,7 @@ async def _stay(
                 return
             saying = answering.saying()
             shown.pages.watched = alone_since is None  # someone is there
+            pulse.clock.seen(others=alone_since is None)
             await shown.update(
                 pulse.going,
                 saying,
@@ -328,6 +341,7 @@ async def _join(
     engine: Any | None,
     taken: list[Took],
     ledger: AsyncSession,
+    clock: Clock,
 ) -> None:
     """Into the call signed in as the agent it was sent as (``login``),
     showing its card (``start``), speaking in ``voice`` (``voice_of``), her
@@ -335,7 +349,8 @@ async def _join(
     their cost kept on ``ledger``. What it did on the page and has not kept
     yet ends up in ``taken``."""
     meeting_id: int = meeting.id  # type: ignore[assignment]
-    pulse = _Pulse(meeting_id)
+    pulse = _Pulse(meeting_id, clock)
+    await pulse.go_on()
     keep_in = settings.MEETINGS_KEEP_AUDIO_DIR
     hearing = Hearing(Path(keep_in) / str(meeting_id) if keep_in else None)
     async with (
@@ -357,14 +372,14 @@ async def _in_call(
     engine: Any | None,
     ledger: AsyncSession,
 ) -> None:
-    """The call, from asking to join to leaving."""
+    """The call, from asking to join to leaving: ends the run."""
     meeting_id: int = meeting.id  # type: ignore[assignment]
-    if not await pulse.still_wanted():
-        raise _RunEnded(MeetingStatus.LEFT)
+    await pulse.go_on()
     await call.ask_to_join(meeting.bot_name)
     await _step(meeting_id, MeetingStatus.WAITING, MeetingStatus.JOINING)
     await _admitted(call, pulse)
     await _step(meeting_id, MeetingStatus.IN_CALL, MeetingStatus.WAITING)
+    pulse.clock.joined()
     transcript = Transcript(meeting_id, meeting.bot_name)
     # Hearing first: posting in the chat can take seconds.
     captions = await call.turn_on_captions(CAPTIONS_WAIT_MS)
@@ -404,6 +419,7 @@ async def _in_call(
                 pages.close()
     await call.show(status=card.LEAVING, focus=None, pills=[], page=None)
     await call.leave()
+    raise pulse.clock.over()
 
 
 async def run_meeting(meeting_id: int) -> None:
@@ -419,32 +435,32 @@ async def run_meeting(meeting_id: int) -> None:
         voice = await voice_of(session)
         start = await card.joining_as(session, meeting.bot_name, account, voice)
         engine = await live_engine_of(session, voice)
+        clock = Clock(meeting.created_at, await ends_at(session, meeting_id))
     # What the bot spends (her answers, its speech, the notes after) is the
     # meeting owner's, bound once for the run.
     taken: list[Took] = []
     with acting_as(meeting.owner_user_id, None):
         try:
             if meeting.platform not in JOINS:
-                raise _RunEnded(
+                raise RunEnded(
                     MeetingStatus.FAILED,
                     f"The bot joins Google Meet so far, not {meeting.platform.title()}",
                 )
             # Her live voice's cost: each write commits as it lands.
             async with get_async_session() as ledger:
-                await _join(
-                    meeting, account.login_secret, start, voice, engine, taken, ledger
-                )
-            await _move(meeting_id, MeetingStatus.LEFT, NOT_DONE)
-        except _RunEnded as ended:
-            await _move(meeting_id, ended.status, NOT_DONE, ended.reason)
+                login = account.login_secret
+                await _join(meeting, login, start, voice, engine, taken, ledger, clock)
+        except RunEnded as ended:
+            await _end(meeting_id, ended)
         except asyncio.CancelledError:
             # Stopped from outside (Ctrl-C, the app shutting down): the browser
-            # closed on the way out, so the bot has left the call.
-            await _move(meeting_id, MeetingStatus.LEFT, NOT_DONE)
+            # closed on the way out, so the bot is out of the call.
+            async with get_async_session() as session:
+                await stopped(session, meeting_id, clock.over().left_at)
             raise
         except Exception as exc:
             logger.exception("Meeting bot failed", meeting_id=meeting_id)
-            await _move(meeting_id, MeetingStatus.FAILED, NOT_DONE, str(exc))
+            await _end(meeting_id, clock.broke(str(exc)))
         finally:
             if taken:
                 async with get_async_session() as session:

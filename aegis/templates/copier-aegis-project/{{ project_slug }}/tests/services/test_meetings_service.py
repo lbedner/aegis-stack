@@ -6,16 +6,19 @@ from datetime import timedelta
 from pathlib import Path
 import subprocess
 import sys
+from typing import Any
 
 import pytest
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.components.backend import background
 from app.components.backend.startup import meetings_recovery
 from app.core.constants import CHART_RAMP
 from app.core.time import utcnow
 from app.services.meetings.domains.notes.service import keep_failure, keep_notes
 from app.services.meetings.models import (
+    NOT_DONE,
     ActionItem,
     MeetingParticipant,
     MeetingsCounts,
@@ -33,13 +36,21 @@ from app.services.meetings.service import (
     NothingToWriteError,
     UnsupportedMeetingLinkError,
     detect_platform,
-    fail_interrupted,
+    end_interrupted,
     heard_line,
     transition,
     voice,
     voices,
 )
-from tests._meetings import MEET, a_meeting, ended, hold_the_writer, in_call, said
+from tests._meetings import (
+    MEET,
+    a_meeting,
+    died_in_call,
+    ended,
+    hold_the_writer,
+    in_call,
+    said,
+)
 from tests._session import opens
 
 
@@ -217,7 +228,7 @@ async def test_the_app_keeps_sweeping_for_stopped_runs(
     async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Not only at startup: a ``meetings join`` killed while the app runs
-    is failed on a later sweep."""
+    is ended on a later sweep."""
     sweeps: list[int] = []
 
     async def sweep(db: AsyncSession) -> int:
@@ -228,7 +239,7 @@ async def test_the_app_keeps_sweeping_for_stopped_runs(
 
     monkeypatch.setattr(meetings_recovery, "STALE_SECONDS", 0)
     monkeypatch.setattr(meetings_recovery, "get_async_session", opens(async_db_session))
-    monkeypatch.setattr(meetings_recovery, "fail_interrupted", sweep)
+    monkeypatch.setattr(meetings_recovery, "end_interrupted", sweep)
 
     with pytest.raises(asyncio.CancelledError):
         await meetings_recovery.sweep_forever()
@@ -236,26 +247,92 @@ async def test_the_app_keeps_sweeping_for_stopped_runs(
     assert len(sweeps) == 3
 
 
-async def test_only_a_run_that_stopped_beating_is_failed(
-    async_db_session: AsyncSession,
+async def test_a_sweep_that_slept_too_leaves_the_runs_time_to_beat(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A restart fails the meetings its runs died in, never one another
-    process (``meetings join``) is still beating for."""
+    """Just after waking, every live run's heartbeat is as old as the
+    sleep: a sweep then would end a call still on."""
+    gaps = iter([0.0, 600.0, 600.0])
+    monkeypatch.setattr(background, "clock_gap", lambda: next(gaps))
+    sweeps: list[int] = []
+
+    async def sweep(_: Any) -> int:
+        sweeps.append(1)
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await background.sweep_every(0, sweep, opens(None), "run(s)")  # type: ignore[arg-type]
+
+    assert len(sweeps) == 1 and next(gaps, None) is None
+
+
+@pytest.mark.parametrize(
+    ("status", "joined", "ends"),
+    [
+        (MeetingStatus.WAITING, False, MeetingStatus.MISSED),
+        (MeetingStatus.IN_CALL, True, MeetingStatus.CUT_OFF),
+        # Asked to leave before its run stopped: it went.
+        (MeetingStatus.LEAVING, True, MeetingStatus.LEFT),
+    ],
+)
+async def test_a_run_that_stopped_ends_as_how_far_it_got(
+    async_db_session: AsyncSession,
+    status: MeetingStatus,
+    joined: bool,
+    ends: MeetingStatus,
+) -> None:
+    """In the call until its last beat, not until someone looked."""
     svc = MeetingsService(async_db_session, None)
-    live = await svc.request("https://meet.google.com/aaa-bbbb-ccc")
-    dead = await svc.request("https://meet.google.com/ddd-eeee-fff")
-    done = await svc.request("https://meet.google.com/ggg-hhhh-iii")
-    live.status = dead.status = MeetingStatus.IN_CALL
-    done.status = MeetingStatus.LEFT
-    live.seen_at = utcnow()
-    dead.seen_at = utcnow() - timedelta(seconds=STALE_SECONDS + 1)
+    row = await svc.request(MEET)
+    row.status, row.seen_at = status, utcnow() - timedelta(hours=1)
+    row.joined_at = row.seen_at - timedelta(minutes=5) if joined else None
+    beat = row.seen_at
     await async_db_session.commit()
 
-    assert await fail_interrupted(async_db_session) == 1
+    assert await end_interrupted(async_db_session) == 1
+
+    await async_db_session.refresh(row)
+    assert row.status == ends
+    assert row.left_at == (beat if joined else None)
+    assert (row.failure_reason is None) is (ends == MeetingStatus.LEFT)
+
+
+async def test_asked_to_leave_it_left_whatever_its_run_says(
+    async_db_session: AsyncSession,
+) -> None:
+    """The run may not have read the request yet: the row has it."""
+    meeting_id = await in_call(async_db_session)
+    svc = MeetingsService(async_db_session, None)
+    await svc.ask_to_leave(meeting_id)
+
+    cut = MeetingStatus.CUT_OFF
+    assert await transition(
+        async_db_session, meeting_id, cut, from_=NOT_DONE, reason="It slept"
+    )
+
+    async_db_session.expire_all()
+    meeting = await svc.get(meeting_id)
+    assert meeting.status == MeetingStatus.LEFT and meeting.left_at
+    assert meeting.failure_reason is None
+
+
+async def test_only_a_run_that_stopped_beating_is_ended(
+    async_db_session: AsyncSession,
+) -> None:
+    """A restart ends the meetings its runs died in, never one another
+    process (``meetings join``) is still beating for."""
+    svc = MeetingsService(async_db_session, None)
+    live = await svc.get(await in_call(async_db_session))
+    dead = await svc.get(await died_in_call(async_db_session))
+    done = await svc.request("https://meet.google.com/ggg-hhhh-iii")
+    done.status = MeetingStatus.LEFT
+    await async_db_session.commit()
+
+    assert await end_interrupted(async_db_session) == 1
 
     async_db_session.expire_all()
     await svc.list_meetings()  # one read brings all three back
-    assert dead.status == MeetingStatus.FAILED and "stopped" in dead.failure_reason  # type: ignore[operator]
+    assert dead.status == MeetingStatus.CUT_OFF and "stopped" in dead.failure_reason  # type: ignore[operator]
     assert live.status == MeetingStatus.IN_CALL
     assert done.status == MeetingStatus.LEFT
 

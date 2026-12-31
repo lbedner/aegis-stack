@@ -11,8 +11,9 @@
 {% if length %}<span class="text-xs tabular-nums text-aegis-muted">{{ length }}</span>{% endif %}
 {% endmacro %}
 
-{% macro failure(meeting) %}
-{% if meeting.failure_reason %}<p role="alert" class="text-sm text-error">{{ meeting.failure_reason }}</p>{% endif %}
+{# Why it ended as it did, where not by the call ending, in its status's tone. #}
+{% macro failure(meeting, tone) %}
+{% if meeting.failure_reason %}<p role="alert" data-tone="{{ tone }}" class="toned text-sm">{{ meeting.failure_reason }}</p>{% endif %}
 {% endmacro %}
 
 {# What the bot did on Meet's page (``models.bot``), a value for the

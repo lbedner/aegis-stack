@@ -145,6 +145,12 @@
 
 ### Fixed
 
+- **A hearing server error says why instead of only "speaches stopped".**
+  `ServerSTTProvider.transcribe` now raises `SpeechServerError` naming the
+  hearing server and a one-line reason from the response body (capped at 200
+  characters, falling back to the HTTP status code) whenever the server answers
+  with an error status, while keeping model-download notices ahead of the body
+  and leaving unreachable servers as `RuntimeError` (#2665).
 - **The health routes say which build answered.** `/health/detailed` and
   `/health/dashboard` always gave `version` "0.1.0" and the project name from
   the day it was generated. They now give the app's own name and its

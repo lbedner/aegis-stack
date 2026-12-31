@@ -75,7 +75,7 @@ async def test_each_transcription_is_charted_for_its_page(
     openai_answering(monkeypatch, lambda: next(answers))
 
     await heard.transcribe(CLIP)
-    with pytest.raises(RuntimeError, match="Transcription failed"):
+    with pytest.raises(speech_server.SpeechServerError, match="400"):
         await heard.transcribe(CLIP)
 
     assert [list(points) for points in charted] == [[hearing_server.LATENCY]]
@@ -97,6 +97,88 @@ async def test_one_that_fails_while_its_model_arrives_says_so(
         f"speaches is downloading its model ({HALFWAY_SAID}):"
         " nothing is heard until it has"
     )
+
+
+async def test_a_server_error_with_a_reason_names_the_server_and_its_reason(
+    heard: BaseSTTProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    openai_answering(
+        monkeypatch,
+        lambda: httpx.Response(404, json={"detail": "Model 'nope' is not installed"}),
+    )
+
+    with pytest.raises(speech_server.SpeechServerError) as refused:
+        await heard.transcribe(CLIP)
+
+    assert "speaches" in str(refused.value)
+    assert "Model 'nope' is not installed" in str(refused.value)
+
+
+async def test_a_long_multiline_reason_is_cut_to_one_line_of_at_most_200_chars(
+    heard: BaseSTTProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    long_detail = "bad audio\n" + ("x" * 250)
+    openai_answering(
+        monkeypatch,
+        lambda: httpx.Response(422, json={"detail": long_detail}),
+    )
+
+    with pytest.raises(speech_server.SpeechServerError) as refused:
+        await heard.transcribe(CLIP)
+
+    message = str(refused.value)
+    assert "\n" not in message
+    assert message.startswith("speaches: ")
+    reason = message.removeprefix("speaches: ")
+    assert len(reason) <= 200
+    assert reason.startswith("bad audio ")
+
+
+async def test_a_server_error_with_no_readable_body_names_its_status_code(
+    heard: BaseSTTProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    openai_answering(monkeypatch, lambda: httpx.Response(502, content=b""))
+
+    with pytest.raises(speech_server.SpeechServerError) as refused:
+        await heard.transcribe(CLIP)
+
+    assert "speaches" in str(refused.value)
+    assert "502" in str(refused.value)
+
+
+async def test_fetching_wins_over_an_error_body(
+    heard: BaseSTTProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(hearing_server, "fetching", lambda: {PARAKEET: HALFWAY})
+    openai_answering(
+        monkeypatch,
+        lambda: httpx.Response(500, json={"detail": "model still loading"}),
+    )
+
+    with pytest.raises(speech_server.SpeechServerError) as refused:
+        await heard.transcribe(CLIP)
+
+    assert str(refused.value) == (
+        f"speaches is downloading its model ({HALFWAY_SAID}):"
+        " nothing is heard until it has"
+    )
+
+
+async def test_an_unreachable_server_still_raises_runtime_error(
+    heard: BaseSTTProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refused_connection() -> httpx.Response:
+        raise httpx.ConnectError("Connection refused")
+
+    openai_answering(monkeypatch, refused_connection)
+
+    with pytest.raises(RuntimeError, match="Transcription failed"):
+        await heard.transcribe(CLIP)
 
 
 def test_it_is_refused_until_its_address_is_set() -> None:

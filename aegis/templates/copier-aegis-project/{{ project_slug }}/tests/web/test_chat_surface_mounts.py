@@ -23,7 +23,9 @@ from app.components.web_frontend.routes.partials.chat_surface import (
     chat_router,
     live_sockets,
 )
-from app.services.shared.deps import get_optional_owner_user_id
+from app.core.config import settings
+from app.services.ai.domains.chat.attachments import MAX_ATTACHMENT_BYTES, composer
+from app.services.ai.domains.chat.page_actions import page_action
 from app.services.ai.models import (
     AIProvider,
     Conversation,
@@ -31,10 +33,9 @@ from app.services.ai.models import (
     MessageRole,
     StreamingMessage,
 )
-from app.services.ai.domains.chat.attachments import MAX_ATTACHMENT_BYTES, composer
-from app.services.ai.domains.chat.page_actions import page_action
+from app.services.shared.deps import get_optional_owner_user_id
 from tests._pages import LANDING
-from tests.web.dom import none, one
+from tests.web.dom import none, one, select
 
 MOUNT = ChatSurface(path="/chat", user="", surface="metrics", agent_slug="illiana")
 
@@ -70,6 +71,15 @@ async def bind(request: Request) -> ChatSurface:
     return replace(
         MOUNT, user=request.headers["x-user"], subject=request.headers["x-project"]
     )
+
+
+def _mounted(surface: ChatSurface = MOUNT, **headers: str) -> TestClient:
+    """An app of its own with ``surface`` mounted (the shared one is
+    session-wide, and a router included there outlives the test), asked
+    by user 7 in project 3."""
+    app = FastAPI()
+    app.include_router(chat_router(surface, allow))
+    return TestClient(app, headers={"x-user": "7", "x-project": "3"} | headers)
 
 
 async def gate(request: Request) -> str | None:
@@ -124,11 +134,7 @@ def turns(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
 @pytest.fixture
 def client(turns: list[dict[str, Any]]) -> TestClient:
-    # An app of its own: the shared one is session-wide, and a router
-    # included there outlives the test.
-    app = FastAPI()
-    app.include_router(chat_router(replace(MOUNT, bind=bind, gate=gate), allow))
-    return TestClient(app, headers={"x-user": "7", "x-project": "3"})
+    return _mounted(replace(MOUNT, bind=bind, gate=gate))
 
 
 def _events(body: str) -> list[str]:
@@ -186,13 +192,8 @@ def test_a_turn_read_out_is_heard(
 def test_only_a_signed_in_user_of_the_app_answers_on_a_model_of_their_own(
     turns: list[dict[str, Any]], operator: bool, user: str, owner: int | None, own: bool
 ) -> None:
-    async def bound() -> ChatSurface:
-        return replace(MOUNT, user=user, operator_controls=operator)
-
-    app = FastAPI()
-    app.include_router(chat_router(replace(MOUNT, bind=bound), allow))
-    app.dependency_overrides[get_optional_owner_user_id] = lambda: owner
-    client = TestClient(app)
+    client = _mounted(replace(MOUNT, user=user, operator_controls=operator))
+    client.app.dependency_overrides[get_optional_owner_user_id] = lambda: owner  # type: ignore[attr-defined]
 
     client.post("/chat/stream", json={"message": "downloads?"})
 
@@ -260,47 +261,13 @@ def test_another_users_or_projects_conversation_is_absent(client: TestClient) ->
     assert client.get("/chat/messages/other-user/a1").status_code == 404
 
 
-def test_a_mount_for_an_apps_users_has_no_operator_controls(
-    turns: list[dict[str, Any]],
-) -> None:
-    """The model and voice chips set what the whole install answers with.
-    A mount for an app's own users turns them off, and then neither the
-    chips, their routes nor (unless it says so, ``calls``) the call exist.
-    Speaking a turn and hearing one stay."""
-    closed = replace(MOUNT, operator_controls=False)
-
-    async def bind_closed(request: Request) -> ChatSurface:
-        return replace(closed, user=request.headers["x-user"])
-
-    app = FastAPI()
-    app.include_router(chat_router(replace(closed, bind=bind_closed), allow))
-    client = TestClient(app, headers={"x-user": "7", "x-project": "3"})
-
-    drawer = client.get("/chat/drawer").text
-    for absent in ('id="chat-model"', 'id="chat-voice"', 'id="chat-live"'):
-        assert absent not in drawer
-    assert client.get("/chat/models").status_code == 404
-    assert client.post("/chat/models", data={"model_id": "m"}).status_code == 404
-    assert client.get("/chat/voices").status_code == 404
-    assert client.post("/chat/voices").status_code in (404, 405)
-    if chat_surface.HAS_VOICE:
-        assert 'id="chat-mic"' in drawer
-
-
 def test_a_mount_may_take_calls_without_the_operator_controls(
     turns: list[dict[str, Any]],
 ) -> None:
     """Calls are their own switch: a mount for signed-out visitors keeps the
     model and voice chips (what the whole install answers with) out and
     still offers the phone, which calls on what the install calls with."""
-    calling = replace(MOUNT, operator_controls=False, calls=True)
-
-    async def bind_calling(request: Request) -> ChatSurface:
-        return replace(calling, user=request.headers["x-user"])
-
-    app = FastAPI()
-    app.include_router(chat_router(replace(calling, bind=bind_calling), allow))
-    client = TestClient(app, headers={"x-user": "7", "x-project": "3"})
+    client = _mounted(replace(MOUNT, operator_controls=False, calls=True))
 
     drawer = client.get("/chat/drawer").text
     assert 'id="chat-model"' not in drawer and 'id="chat-voice"' not in drawer
@@ -314,23 +281,11 @@ def test_a_mount_may_take_calls_without_the_operator_controls(
         assert client.get("/chat/stage").status_code == 404
 
 
-def test_a_mount_speaks_where_voice_is_installed_unless_it_says_not() -> None:
-    assert chat_surface.speaks(MOUNT) is chat_surface.HAS_VOICE
-    assert chat_surface.speaks(replace(MOUNT, speech=False)) is False
-
-
 def test_a_mount_may_leave_speech_out(turns: list[dict[str, Any]]) -> None:
     """Hearing a turn and saying one are paid per use: a mount whose users
     spend from a budget that does not count them leaves both out
     (``speech``), the microphone, read-aloud and their routes."""
-    quiet = replace(MOUNT, speech=False)
-
-    async def bind_quiet(request: Request) -> ChatSurface:
-        return replace(quiet, user=request.headers["x-user"], subject="3")
-
-    app = FastAPI()
-    app.include_router(chat_router(replace(quiet, bind=bind_quiet), allow))
-    client = TestClient(app, headers={"x-user": "7", "x-project": "3"})
+    client = _mounted(replace(MOUNT, speech=False, user="7", subject="3"))
 
     drawer = client.get("/chat/drawer").text
     assert "Yes." in drawer
@@ -353,9 +308,7 @@ def test_a_mount_may_count_the_quiet_on_a_call_its_own_way(
 ) -> None:
     """How long a call may go quiet before she checks in is the voice
     profile's, install-wide, unless the mount says (``idle_seconds``)."""
-    app = FastAPI()
-    app.include_router(chat_router(replace(MOUNT, idle_seconds=20), allow))
-    drawer = TestClient(app, headers={"x-user": "7"}).get("/chat/drawer").text
+    drawer = _mounted(replace(MOUNT, idle_seconds=20)).get("/chat/drawer").text
     assert json.loads(one(drawer, "#chat-mic").get("data-voice"))["idle"] == 20
 
 
@@ -368,8 +321,6 @@ def test_the_mic_is_told_whether_its_answer_is_heard(
 ) -> None:
     """Which replies are read out is the server's (``voice_settings.HEARD``):
     "text" only writes the answer, the mic dictating."""
-    from app.core.config import settings
-
     monkeypatch.setattr(settings, "VOICE_REPLY", reply)
     drawer = client.get("/chat/drawer").text
 
@@ -385,9 +336,7 @@ def test_a_mount_that_takes_calls_but_does_not_speak_still_runs_its_calls(
     the call counts its quiet, and the page can say the microphone is
     blocked, with no microphone of its own for a spoken turn."""
     quiet = replace(MOUNT, calls=True, speech=False, idle_seconds=20)
-    app = FastAPI()
-    app.include_router(chat_router(quiet, allow))
-    drawer = TestClient(app, headers={"x-user": "7"}).get("/chat/drawer").text
+    drawer = _mounted(quiet).get("/chat/drawer").text
     assert json.loads(one(drawer, "#chat-live").get("data-voice"))["idle"] == 20
     one(drawer, '#chat-mic-states [data-state="denied"]')
     none(drawer, "#chat-mic")
@@ -398,32 +347,33 @@ def test_a_bound_mount_gives_its_operators_the_controls_and_no_one_else(
 ) -> None:
     """``bind`` decides per request: an operator's request gets the model
     and voice chips and their routes and the live call, anyone else's
-    none of them (a call binds as the page does: ``chat_live``)."""
+    none of them (a call binds as the page does: ``chat_live``). The chips
+    set what the whole install answers with. Speaking a turn and hearing
+    one stay."""
 
     async def bind_by_role(request: Request) -> ChatSurface:
         return replace(
-            bound,
+            MOUNT,
             user=request.headers["x-user"],
             operator_controls=request.headers.get("x-operator") == "yes",
         )
 
     bound = replace(MOUNT, bind=bind_by_role)
-    app = FastAPI()
-    app.include_router(chat_router(bound, allow))
-    operator = TestClient(app, headers={"x-user": "1", "x-operator": "yes"})
-    customer = TestClient(app, headers={"x-user": "7"})
+    operator = _mounted(bound, **{"x-user": "1", "x-operator": "yes"})
+    customer = _mounted(bound)
 
     if chat_surface.PERSISTED:  # the model catalog is rows
         assert 'id="chat-model"' in operator.get("/chat/drawer").text
         assert operator.get("/chat/models").status_code == 200
     drawer = customer.get("/chat/drawer").text
-    assert 'id="chat-model"' not in drawer and 'id="chat-voice"' not in drawer
+    none(drawer, "#chat-model, #chat-voice, #chat-live")
     assert customer.get("/chat/models").status_code == 404
     assert customer.post("/chat/models", data={"model_id": "m"}).status_code == 404
+    assert customer.get("/chat/voices").status_code == 404
+    assert customer.post("/chat/voices").status_code in (404, 405)
     if chat_surface.HAS_VOICE:
         assert 'id="chat-voice"' in operator.get("/chat/drawer").text
-        assert customer.get("/chat/voices").status_code == 404
-        assert 'id="chat-live"' not in customer.get("/chat/drawer").text
+        one(drawer, "#chat-mic")
     calls = 'id="chat-live"' in operator.get("/chat/drawer").text
     assert calls is chat_surface.HAS_CALLS
 
@@ -446,9 +396,7 @@ def test_a_turn_acts_on_the_page_the_chat_says_it_is_on(
         )
 
     monkeypatch.setattr(ai_service, "stream_chat", stream_chat)
-    app = FastAPI()
-    app.include_router(chat_router(replace(MOUNT, pages={"/": LANDING}), allow))
-    client = TestClient(app, headers={"x-user": "7"})
+    client = _mounted(replace(MOUNT, pages={"/": LANDING}))
 
     def turn(page: str) -> str:
         return client.post("/chat/stream", json={"message": "?", "page": page}).text
@@ -490,22 +438,28 @@ def test_an_install_that_holds_no_calls_has_no_socket(
     assert live_sockets(MOUNT, allow) is None
 
 
+@pytest.mark.skipif(not chat_surface.HAS_CALLS, reason="the button sits with the calls")
+@pytest.mark.parametrize("builds", [False, True])
 def test_only_a_mount_that_says_so_offers_to_build_a_stack(
-    turns: list[dict[str, Any]],
+    turns: list[dict[str, Any]], builds: bool
 ) -> None:
     """Building a stack on the stage is Overseer's: an app's own chat, an
     operator's included, leaves the button out."""
-    if not chat_surface.HAS_CALLS:
-        pytest.skip("the button sits with the calls")
-    for builds, count in ((False, 0), (True, 1)):
-        app = FastAPI()
-        app.include_router(chat_router(replace(MOUNT, builds_stacks=builds), allow))
-        client = TestClient(app, headers={"x-user": "7"})
-        drawer = client.get("/chat/drawer").text
-        # Typing the stage's address opens it on no more than the button does.
-        stage = one(client.get("/chat/stage?opening=build").text, "#chat-stage")
-        assert stage.get("data-opening") == ("build" if builds else None)
-        if count:
-            one(drawer, "[data-build-stack]")
-        else:
-            none(drawer, "[data-build-stack]")
+    client = _mounted(replace(MOUNT, builds_stacks=builds))
+    buttons = select(client.get("/chat/drawer").text, "[data-build-stack]")
+    assert len(buttons) == builds
+    # Typing the stage's address opens it on no more than the button does.
+    stage = one(client.get("/chat/stage?opening=build").text, "#chat-stage")
+    assert stage.get("data-opening") == ("build" if builds else None)
+
+
+def test_every_link_on_a_mount_leads_back_to_it(
+    turns: list[dict[str, Any]],
+) -> None:
+    """The same routes at an app's own path as Overseer's chat has at its:
+    nothing on it posts to Overseer, and its replies open no agent editor,
+    which is Overseer's."""
+    client = _mounted()
+    form = one(client.get("/chat/drawer").text, "form[hx-post]")
+    assert form.get("hx-post") == "/chat/turns"
+    assert client.get("/chat/messages/mine/a1/agent").status_code == 404

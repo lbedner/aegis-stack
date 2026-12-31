@@ -10,6 +10,8 @@ adding ``ai`` without voice copied the whole voice package.
 
 from __future__ import annotations
 
+import ast
+import re
 from pathlib import Path
 from typing import Any
 
@@ -19,17 +21,20 @@ from aegis.constants import AIFrameworks, AnswerKeys, StorageBackends
 from aegis.core import post_gen_tasks
 from aegis.core.component_files import (
     AI_LIVE_CALLS,
+    AI_PYDANTIC,
     _expand_directories_to_files,
     get_all_owned_paths,
     get_component_files,
+    get_template_path,
 )
 from aegis.core.components import COMPONENTS
 from aegis.core.services import SERVICES
 from tests._files import read_tree, write_tree
 from tests.core._compose import render
-from tests.core.conftest import minimal_answers
+from tests.core.conftest import maximal_answers, minimal_answers
 
 SPECS = {**SERVICES, **COMPONENTS}
+TEMPLATE = get_template_path() / "{{ project_slug }}"
 
 
 def _answer_groups() -> list[tuple[str, str]]:
@@ -46,6 +51,8 @@ def test_an_option_that_is_off_ships_none_of_its_files(
     """By init or by add, and both leave the same."""
     # A persistence group is off on its memory backend, Copier's default.
     answers = {**minimal_answers(spec), group: False}
+    if group == AI_PYDANTIC:
+        answers[AnswerKeys.AI_FRAMEWORK] = AIFrameworks.LANGCHAIN
     every = get_component_files(spec, full=True)
     write_tree(tmp_path, dict.fromkeys(every, "x = 1\n"))
     post_gen_tasks.cleanup_components(tmp_path, answers)
@@ -141,6 +148,45 @@ def test_live_calls_ship_with_pydantic_ai_voice_and_a_database(
     assert ("app.services.ai.domains.voice.cascade" in dockerfile) is ships
 
 
+def _imports(source: str, package: str) -> bool:
+    """Whether importing the module imports ``package``."""
+    found = [
+        name
+        for node in ast.parse(source).body
+        if isinstance(node, ast.Import | ast.ImportFrom)
+        for name in (
+            [node.module or ""]
+            if isinstance(node, ast.ImportFrom)
+            else [alias.name for alias in node.names]
+        )
+    ]
+    return any(name.split(".")[0] == package for name in found)
+
+
+@pytest.mark.parametrize("backend", [StorageBackends.MEMORY, StorageBackends.SQLITE])
+def test_adding_ai_on_langchain_brings_nothing_of_pydantic_ais(backend: str) -> None:
+    """It does not install the package. A test that skips without it may
+    come."""
+    answers = maximal_answers() | {
+        AnswerKeys.AI_FRAMEWORK: AIFrameworks.LANGCHAIN,
+        AnswerKeys.AI_BACKEND: backend,
+        AnswerKeys.AI_VOICE: True,
+        AnswerKeys.AI_RAG: True,
+    }
+    modules = {
+        rel: (TEMPLATE / rel).read_text()
+        if (TEMPLATE / rel).exists()
+        else render(f"{rel}.jinja", **answers)
+        for rel in get_component_files("ai", answers=answers)
+        if rel.endswith(".py")
+    }
+    assert not [
+        rel
+        for rel, source in modules.items()
+        if _imports(source, "pydantic_ai") and 'importorskip("pydantic_ai' not in source
+    ]
+
+
 @pytest.mark.parametrize(
     "rel", ["app/core/github.py", "tests/_github.py", "tests/core/test_github.py"]
 )
@@ -182,3 +228,22 @@ def test_removing_auth_takes_its_options_with_it() -> None:
     assert "api.auth" in render(router, **had)
     assert "api.auth" not in render(router, **left)
     assert not [key for key, value in left.items() if value is True]
+
+
+@pytest.mark.parametrize("answers", [minimal_answers(), maximal_answers()])
+def test_every_page_the_docs_menu_links_is_there(
+    tmp_path: Path, answers: dict[str, Any]
+) -> None:
+    """``docs/components`` once went with the last component, its load
+    testing page still in the menu."""
+    nav = render("mkdocs.yml.jinja", **answers).split("\nnav:")[1].split("\n\n")[0]
+    linked = {f"docs/{page}" for page in re.findall(r"\S+\.md", nav)}
+    ships = {
+        str(page.relative_to(TEMPLATE)).removesuffix(".jinja")
+        for page in (TEMPLATE / "docs").rglob("*.md*")
+    }
+    write_tree(tmp_path, dict.fromkeys(ships, "# a page\n"))
+    post_gen_tasks.cleanup_components(tmp_path, answers)
+    # The rest are written by ``scripts/gen_docs.py``.
+    assert linked & ships
+    assert linked & ships <= set(read_tree(tmp_path))

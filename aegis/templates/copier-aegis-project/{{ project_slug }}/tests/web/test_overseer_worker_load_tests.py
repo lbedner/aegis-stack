@@ -13,7 +13,12 @@ from app.services.system import ui_worker
 from app.services.system.models import ComponentStatus
 from tests._fake_runtime import queue_status, worker_status
 from tests.web.dom import one, select, text, triggers
-from tests.web.overseer import page_html, sent_events, sign_in, status_with
+from tests.web.overseer import (
+    page_html,
+    sent_html,
+    sign_in,
+    status_with,
+)
 
 WORKER = worker_status(queue_status("load_test"), message="TaskIQ worker")
 PAGE = "/overseer/components/worker/load-tests"
@@ -47,23 +52,29 @@ def started() -> list[Any]:
 
 
 @pytest.fixture
+def ran(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``RUN`` is the one recent run."""
+
+    async def runs() -> list[dict[str, Any]]:
+        return [RUN]
+
+    monkeypatch.setattr(load_tests, "load_runs", runs)
+
+
+@pytest.fixture
 def signed_in(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch, started: list[Any]
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch, started: list[Any], ran: None
 ) -> Generator[TestClient]:
     sign_in(app, monkeypatch, status_with(WORKER))
 
     async def worker() -> ComponentStatus:
         return WORKER
 
-    async def runs() -> list[dict[str, Any]]:
-        return [RUN]
-
     async def begin(config: Any) -> str:
         started.append(config)
         return "wlt_new"
 
     monkeypatch.setattr(ui_worker, "load_worker", worker)
-    monkeypatch.setattr(load_tests, "load_runs", runs)
     monkeypatch.setattr(load_tests, "load_queues", lambda: ["load_test", "system"])
     monkeypatch.setattr(load_tests, "begin", begin)
     with TestClient(app) as client:
@@ -118,15 +129,10 @@ def test_the_services_refusal_is_the_toast(
     assert toast["tone"] == "error" and "10,000" in toast["text"]
 
 
-@pytest.mark.asyncio
+@pytest.mark.usefixtures("ran")
 async def test_the_stream_sends_the_runs_only_when_they_change(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def runs() -> list[dict[str, Any]]:
-        return [RUN]
-
-    monkeypatch.setattr(load_tests, "load_runs", runs)
     monkeypatch.setattr(load_tests, "INTERVAL_SECONDS", 0)
-    events = await sent_events(load_tests.events(max_frames=3))
-    assert len(events) == 1
-    assert events[0].startswith(f"event: {load_tests.EVENT}\n")
+    sent = await sent_html(load_tests.events(max_frames=3))
+    assert RUN["test_id"] in text(one(sent[load_tests.EVENT], "tbody tr"))

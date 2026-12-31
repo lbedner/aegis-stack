@@ -11,12 +11,12 @@ from app.components.web_frontend import overseer_meetings
 from app.services.meetings.domains.series import service as series_service
 from app.services.meetings.models import NoteItem, Theme
 from tests._meetings import THEIRS, asked_twice, hold_the_series_writer, kept_series
+from tests.web.conftest import HX
 from tests.web.dom import none, one, select, text
 from tests.web.overseer import MEETINGS, overseer_with, page_html
 
 SERIES = f"{overseer_meetings.PAGE}/series"
 PARTIALS = f"{overseer_meetings.PARTIALS}/series"
-HX = {"HX-Request": "true"}
 
 
 overseer = overseer_with(services=[MEETINGS])

@@ -8,13 +8,19 @@ from fastapi.testclient import TestClient
 from jinja2.runtime import Macro
 import pytest
 
-from app.components.web_frontend import macro_catalog, overseer_patterns
+from app.components.web_frontend import (
+    macro_catalog,
+    overseer_conformance,
+    overseer_patterns,
+)
 from app.components.web_frontend.rendering import templates
+from app.services.system import patterns, service_parts
 from app.services.system.models import ComponentStatus
 from app.services.system.route_patterns import ROUTE
 from tests._conformance import CONFORMANCE
 from tests.web.dom import one, select, text
 from tests.web.overseer import page_html, sign_in, status_with
+from tests.web.zoomed import finding_of
 
 
 @pytest.fixture
@@ -68,6 +74,9 @@ class TestRoutePattern:
         steps = select(_get(client), "#pattern-steps [data-step]")
         assert text(one(steps[0], "[data-step-label]")) == "Request"
         assert text(one(steps[-1], "[data-step-label]")) == "Response model"
+        last = patterns.report(ROUTE, client.app.routes).steps[-1]
+        shown = text(one(steps[-1], "[data-step-count]"))
+        assert shown == f"{last.followed} of {last.applicable}"
 
     def test_the_canonical_example_shows_its_source(self, client: TestClient) -> None:
         example = one(_get(client), "#pattern-canonical")
@@ -156,21 +165,19 @@ def test_the_parts_section_says_what_is_exempt_and_why(client: TestClient) -> No
     assert exempt and all(text(one(e, "[data-why]")) for e in exempt)
 
 
-def test_each_part_lists_its_places_to_fix_as_the_map_does(
-    client: TestClient,
+def test_each_part_lists_its_places_to_fix(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The map's hover and this page read one list (``conformance.todos``):
-    each finding's action, and every place it points at, linked to its line
-    with what is there."""
-    from app.services.system import pattern_findings, service_parts
+    """What to do, and every place it points at with its line, on the part
+    it is about alone."""
+    part = service_parts.report().instances[0].label
+    finding = finding_of("reads", "Reads", ("app/main.py:3", "app/core/log.py:5"))
+    found = overseer_conformance.Conformance({}, {}, {part: [finding]})
+    monkeypatch.setattr(overseer_conformance, "conformance", lambda: found)
+    monkeypatch.setattr(overseer_patterns, "_VIEWS", {})
 
-    found = pattern_findings.findings(service_parts.report())
-    html = _get(client, "parts")
-    todos = select(html, "[data-todo]")
-    assert len(todos) == len(found)
-    listed = [text(t) for t in todos]
-    for finding in found:  # each listed with its action and every place
-        places = [f"{path}:" for path in finding.files]
-        assert any(
-            finding.action in t and all(p in t for p in places) for t in listed
-        ), finding.check
+    todo = one(_get(client, "parts"), "[data-todo]")
+
+    assert text(one(todo, "p")) == finding.action
+    places = [text(p).split()[0] for p in select(todo, "li")]
+    assert places == list(finding.evidence)

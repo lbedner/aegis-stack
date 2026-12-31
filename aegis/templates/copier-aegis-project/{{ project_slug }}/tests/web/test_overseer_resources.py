@@ -2,9 +2,9 @@
 
 import asyncio
 
-import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import pytest
 
 from app.components.web_frontend import overseer_resources
 from app.core.config import settings
@@ -24,7 +24,7 @@ from tests._fake_runtime import (
     use_runtime,
 )
 from tests.web.dom import chart_json, checked, none, one, select, text
-from tests.web.overseer import page_html, sign_in, status_with
+from tests.web.overseer import page_html, sent_html, sign_in, status_with
 
 PAGE = "/overseer/resources"
 
@@ -98,14 +98,6 @@ def test_nothing_is_listed_while_every_container_runs(
     none(html, "#resources-containers")
 
 
-async def test_the_stream_sends_the_page_again(monkeypatch: pytest.MonkeyPatch) -> None:
-    use_runtime(monkeypatch, FakeRuntime(REDIS, STOPPED))
-    use_host_checks(monkeypatch)
-    frames = [f async for f in overseer_resources.events(max_frames=1)]
-    assert frames[0].startswith(f"event: {overseer_resources.EVENT}")
-    assert STOPPED.name in frames[0]
-
-
 def test_an_unhealthy_container_says_so_in_amber(
     app: FastAPI, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -125,28 +117,25 @@ def test_it_charts_every_figure_over_the_chosen_window(client: TestClient) -> No
     assert "window=3600" in one(html, "#resources").get("sse-connect")
 
 
-async def test_the_stream_sends_each_split_apart(
+async def _sent(
+    monkeypatch: pytest.MonkeyPatch, *instances: Instance
+) -> dict[str, str]:
+    """What the stream sends first, by event."""
+    use_runtime(monkeypatch, FakeRuntime(*instances))
+    use_host_checks(monkeypatch)
+    return await sent_html(overseer_resources.events(max_frames=1))
+
+
+async def test_the_stream_sends_each_split_and_chart_apart(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """In its chart's header, so a frame of its own."""
-    use_runtime(monkeypatch, FakeRuntime(REDIS, STOPPED))
-    use_host_checks(monkeypatch)
-    frames = [f async for f in overseer_resources.events(max_frames=1)]
-    sent = {frame.split("\n", 1)[0]: frame for frame in frames}
-    split = sent[f"event: {overseer_resources.SPLIT_EVENT}-memory"]
-    body = sent[f"event: {overseer_resources.EVENT}"]
+    """The split is in its chart's header, so a frame of its own."""
+    sent = await _sent(monkeypatch, REDIS, STOPPED)
+    body = sent[overseer_resources.EVENT]
+    split = sent[f"{overseer_resources.SPLIT_EVENT}-memory"]
     assert 'data-part="free"' in split and "sse-swap" not in split
     assert 'data-part="free"' not in body and STOPPED.name in body
-
-
-async def test_the_stream_sends_each_chart(monkeypatch: pytest.MonkeyPatch) -> None:
-    use_runtime(monkeypatch, FakeRuntime(REDIS))
-    use_host_checks(monkeypatch)
-    frames = [f async for f in overseer_resources.events(max_frames=1)]
-    sent = {frame.split("\n", 1)[0] for frame in frames}
-    assert {
-        f"event: {overseer_resources.EVENT}-{key}" for key in ("cpu", "memory")
-    } <= sent
+    assert {f"{overseer_resources.EVENT}-{key}" for key in ("cpu", "memory")} <= {*sent}
 
 
 @pytest.mark.parametrize("measured", [True, False])
@@ -174,8 +163,6 @@ async def test_the_stream_leaves_the_load_costs_out(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Measured once a day: re-sent every tick, its chart would draw again."""
-    use_runtime(monkeypatch, FakeRuntime(REDIS, STOPPED))
-    use_host_checks(monkeypatch)
     use_load_costs(monkeypatch, LoadCosts(core=1, parts={"backend": 2}))
-    frames = [f async for f in overseer_resources.events(max_frames=1)]
-    assert not [f for f in frames if "resources-load" in f]
+    sent = await _sent(monkeypatch, REDIS, STOPPED)
+    assert sent and "resources-load" not in str(sent)

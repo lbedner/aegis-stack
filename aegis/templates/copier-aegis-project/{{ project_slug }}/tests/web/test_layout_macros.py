@@ -7,13 +7,13 @@ from types import SimpleNamespace
 import pytest
 
 from app.components.web_frontend.rendering import templates
-from tests.web.dom import none, one, select, text
+from tests.web.dom import facts, none, one, select, text
 
 IMPORT = (
     '{% from "components/macros/layout.html" '
     "import card, stat_tile, chart_panel, dialog, badge, menu_item, dropdown, "
     "confirm, progress, page_header, figures, stats_strip, ranked_rows, "
-    "tab_bar, tab_item, chip, facts, stat_row %}"
+    "tab_bar, tab_item, chip, facts, stat_row, avatar %}"
 )
 
 
@@ -57,6 +57,15 @@ class TestStatTile:
         assert "text-error" in (one(bad, "dd").get("class") or "")
         assert "text-error" not in (one(good, "dd").get("class") or "")
 
+    def test_caption_and_attributes_make_a_clickable_cell(self) -> None:
+        html = render(
+            '{{ stat_tile("Bills", "$10.00", caption="3 bills", '
+            'attrs=\'hx-get="/x/bills" hx-target="#dialog-body"\') }}'
+        )
+        tile = one(html, "div[hx-get]")
+        assert tile.get("hx-target") == "#dialog-body"
+        assert [text(dd) for dd in select(tile, "dd")] == ["$10.00", "3 bills"]
+
 
 class TestChartPanel:
     DATA = {"labels": ["Jan", "Feb"], "series": [{"label": "Net", "values": [1, 2]}]}
@@ -84,22 +93,10 @@ class TestChartPanel:
 
 
 class TestDialog:
-    def test_is_a_native_dialog_as_wide_as_its_content_asks(self) -> None:
-        html = render("{{ dialog() }}")
-        dialog = one(html, "dialog#dialog")
+    def test_is_a_native_dialog_with_a_way_out(self) -> None:
+        dialog = one(render("{{ dialog() }}"), "dialog#dialog")
         one(dialog, "#dialog-body")
-        assert one(dialog, "button[aria-label='Close']") is not None
-
-        # A table or a result in the dialog (``data-snug``) is not cut to the dialog's
-        # width.
-        classes = (dialog.get("class") or "").split()
-        assert "has-[[data-snug]]:w-fit" in classes
-
-        # A dialog is wide enough for two cards side by side; a short form asks for a
-        # column (``data-narrow``), one with much to show for more (``data-wide``).
-        assert "max-w-4xl" in classes
-        assert "has-[[data-narrow]]:max-w-md" in classes
-        assert any(c.startswith("has-[[data-wide]]:max-w-") for c in classes)
+        one(dialog, "button[aria-label='Close']")
 
     def test_mounted_once_by_the_base_layout(self, shell: str) -> None:
         page = shell
@@ -124,7 +121,7 @@ class TestDropdown:
     def test_menu_items_are_the_menus_buttons(self) -> None:
         """What closes the menu (a click outside it, or on an item) is
         app.js's one listener, keyed on ``data-dropdown``
-        (``tests/web/test_app_js.py``)."""
+        (``tests/web/test_app_js_panels.py``)."""
         html = render(
             '{% call dropdown("More") %}'
             '{{ menu_item("Edit", \'hx-get="/x/edit" hx-target="#dialog-body"\') }}'
@@ -136,13 +133,6 @@ class TestDropdown:
         assert [text(i) for i in items] == ["Edit", "Remove"]
         assert items[0].get("hx-get") == "/x/edit"
         assert "text-error" in items[1].get("class")
-
-    def test_app_js_places_every_dropdown(self) -> None:
-        """One listener in app.js places any dropdown on opening, keyed on
-        ``data-dropdown`` (``tests/web/test_app_js.py``)."""
-        html = render('{% call dropdown("More") %}<li>x</li>{% endcall %}')
-        details = one(html, "details[data-dropdown]")
-        one(details, "summary + [role=menu]")
 
     def test_a_row_with_nothing_to_offer_has_no_options(self) -> None:
         none(render("{% call dropdown(options=True) %} {% endcall %}"), "details")
@@ -179,17 +169,6 @@ class TestConfirm:
 
     def test_a_question_is_a_column_not_the_dialog_s_width(self) -> None:
         one(render('{{ confirm("Remove it?", "", "/x") }}'), "[data-narrow]")
-
-
-class TestStatTileExtras:
-    def test_caption_and_attributes_make_a_clickable_cell(self) -> None:
-        html = render(
-            '{{ stat_tile("Bills", "$10.00", caption="3 bills", '
-            'attrs=\'hx-get="/x/bills" hx-target="#dialog-body"\') }}'
-        )
-        tile = one(html, "div[hx-get]")
-        assert tile.get("hx-target") == "#dialog-body"
-        assert [text(dd) for dd in select(tile, "dd")] == ["$10.00", "3 bills"]
 
 
 class TestProgress:
@@ -307,107 +286,50 @@ class TestRankedRows:
 
 
 class TestTabsAndChips:
-    def test_tabs_are_an_underlined_tablist(self) -> None:
+    def test_the_tab_open_is_the_current_one(self) -> None:
         html = render(
             '{% call tab_bar("Views", id="v") %}'
             '{{ tab_item("One", True, "/one") }}{{ tab_item("Two", False, "/two") }}'
             "{% endcall %}"
         )
-        nav = one(html, "nav#v[role=tablist]")
-        assert "border-b" in nav.get("class")
-        links = select(nav, "a")
-        assert [link.get("class") for link in links] == ["tab", "tab"]
-        assert links[0].get("aria-current") == "page"  # .tab underlines it
-        assert links[1].get("aria-current") is None
+        links = select(one(html, "nav#v[role=tablist]"), "a")
+        assert [(a.get("href"), a.get("aria-current")) for a in links] == [
+            ("/one", "page"),
+            ("/two", None),
+        ]
 
-    def test_chip_is_the_date_range_recipe(self) -> None:
-        active = one(render('{{ chip("30d", True, "/x?days=30") }}'), "a")
-        idle = one(render('{{ chip("90d", False, "/x?days=90") }}'), "a")
-        assert (
-            "bg-aegis-teal/10" in active.get("class")
-            and active.get("aria-current") == "page"
-        )
-        assert "bg-aegis-teal/10" not in idle.get("class")
-        assert idle.get("class").startswith("text-xs px-2 py-0.5")
+    @pytest.mark.parametrize(("active", "current"), [(True, "page"), (False, None)])
+    def test_a_chip_says_when_it_is_the_one_chosen(
+        self, active: bool, current: str | None
+    ) -> None:
+        chip = render('{{ chip("30d", active, "/x?days=30") }}', active=active)
+        assert one(chip, "a").get("aria-current") == current
 
 
-class TestFacts:
-    def test_label_value_pairs_skip_blank_values(self) -> None:
-        html = render(
-            '{{ facts([("State", "Healthy"), ("Note", none), ("Tags", ["a", "b"])]) }}'
-        )
-        assert [text(dt) for dt in select(html, "dt")] == ["State", "Tags"]
-        assert [text(dd) for dd in select(html, "dd")] == ["Healthy", "a, b"]
+@pytest.mark.parametrize(
+    ("source", "said"),
+    [
+        (
+            '{{ facts([("State", "Up"), ("Note", none), ("Tags", ["a", "b"])]) }}',
+            {"State": "Up", "Tags": "a, b"},  # a blank one is left out
+        ),
+        (
+            '{{ stat_row([("p95 ms", "4.2"), ("Clients", 3)]) }}',
+            {"p95 ms": "4.2", "Clients": "3"},
+        ),
+    ],
+)
+def test_figures_are_pairs_of_a_name_and_its_value(
+    source: str, said: dict[str, str]
+) -> None:
+    assert facts(render(source), "dl") == said
 
 
-class TestStatRow:
-    def test_label_over_value_figures(self) -> None:
-        html = render('{{ stat_row([("p95 ms", "4.2"), ("Clients", 3)]) }}')
-        assert [text(dt) for dt in select(html, "dt")] == ["p95 ms", "Clients"]
-        assert [text(dd) for dd in select(html, "dd")] == ["4.2", "3"]
-
-
-def test_a_toggle_action_shows_when_it_is_on() -> None:
-    """Wrap, Pause: a pressed action reads as on, as a pressed chip does."""
-    html = render(
-        '{% from "components/macros/form.html" import action %}{{ action("Wrap", \'aria-pressed="true"\') }}'
-    )
-    assert "action" in one(html, "button").get("class").split()  # input.css
-
-
-def test_a_primary_button_is_as_tall_as_an_action() -> None:
-    """Save stands as tall as Read pages: one button height, whichever
-    macro drew it."""
-    html = render(
-        '{% from "components/macros/form.html" import action, primary_button %}'
-        '{{ primary_button("Save") }}{{ action("Read pages", "", "primary") }}'
-    )
-    save, read = select(html, "button")
-
-    def size(button: object) -> set[str]:
-        classes = (button.get("class") or "").split()  # type: ignore[attr-defined]
-        return {
-            c for c in classes if c.startswith(("text-xs", "text-sm", "py-", "px-"))
-        }
-
-    assert size(save) == size(read)
-
-
-def test_a_filled_button_is_the_pages_one_action() -> None:
-    """Make it: the accent as its fill, as tall as every other button."""
-    html = render(
-        '{% from "components/macros/form.html" import primary_button %}'
-        '{{ primary_button("Make it", filled=True) }}{{ primary_button("Save") }}'
-    )
-    made, save = (set((b.get("class") or "").split()) for b in select(html, "button"))
-    assert "btn-primary" in made and "btn-outline" not in made
-    assert "btn-outline" in save
-    assert {c for c in made if c.startswith(("btn-xs", "btn-sm"))} == {
-        c for c in save if c.startswith(("btn-xs", "btn-sm"))
-    }
-
-
-class TestButtonType:
-    """A button macro takes ``type`` as its argument, never in ``attrs``:
-    the second ``type`` is one the browser ignores."""
-
-    def test_type_is_the_macros_argument(self) -> None:
-        html = render(
-            '{% from "components/macros/form.html" import action %}'
-            "{{ action('Go', 'data-write', type='submit') }}"
-        )
-        assert one(html, "button").get("type") == "submit"
-
-    @pytest.mark.parametrize(
-        "source",
-        [
-            '{% from "components/macros/form.html" import action %}'
-            """{{ action('Go', 'type="submit" data-write') }}""",
-            '{% from "components/macros/form.html" import primary_button %}'
-            """{{ primary_button('Go', attrs='type="submit"') }}""",
-            """{{ menu_item('Go', 'type="submit"') }}""",
-        ],
-    )
-    def test_type_in_attrs_is_refused(self, source: str) -> None:
-        with pytest.raises(ValueError, match="type="):
-            render(source)
+def test_an_avatar_comes_in_sizes() -> None:
+    """One mark macro at every size the kit draws a brand at (a footer's
+    tiny tile, a table's, a group heading's), never a hand-copied tile."""
+    tiny = render('{{ avatar("OpenAI", "/i/openai", size="xs") }}')
+    big = render('{{ avatar("Groq", size="lg") }}')
+    assert "w-3.5 h-3.5" in one(tiny, "span").get("class")
+    assert one(tiny, "img").get("src") == "/i/openai"
+    assert "w-7 h-7" in one(big, "[data-avatar]").get("class")

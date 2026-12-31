@@ -137,3 +137,11 @@ def test_an_outside_nodes_wiring_is_what_points_at_it_and_what_it_points_at() ->
     assert staged_paths.around(model, "external:hq") is None
     with pytest.raises(ValueError, match="function:send-sm"):
         staged_paths.around(model, "function:send-sm")
+
+
+def test_a_queue_is_its_own_box_not_a_part_named_like_it() -> None:
+    """The load test queue is drawn as itself, not on the load test
+    service's box."""
+    assert staged_paths.registry_of("queue:load_test") == "queue:load_test"
+    assert staged_paths.registry_of("task:cpu_task") == "task:cpu_task"
+    assert staged_paths.registry_of("shared:load_test") == "load_test"

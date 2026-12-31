@@ -14,7 +14,7 @@ from app.services.system import ui_runtime
 from app.services.system.models import CacheView, ComponentStatus
 from tests._fake_runtime import SERVER, FakeRuntime, use_runtime
 from tests.web.dom import figures, none, one, select, text
-from tests.web.overseer import page_html, sign_in, status_with
+from tests.web.overseer import page_html, sent_html, sign_in, status_with
 
 ROUTES = [
     {
@@ -491,14 +491,11 @@ class TestConnections:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         self._serve(monkeypatch)
-        [frame] = [
-            f
-            async for f in overseer_connections.connections_events(
-                {"state": "closed"}, max_frames=1
-            )
-        ]
-        assert frame.startswith(f"event: {overseer_connections.EVENT}")
-        assert "/api/v1/jobs/events" in frame and "/dashboard/ws" not in frame
+        stream = overseer_connections.connections_events(
+            {"state": "closed"}, max_frames=1
+        )
+        table = (await sent_html(stream))[overseer_connections.EVENT]
+        assert "/api/v1/jobs/events" in table and "/dashboard/ws" not in table
 
     def test_nothing_remembered_says_so(
         self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch

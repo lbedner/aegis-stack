@@ -2,9 +2,8 @@
 (each agent's definition, edited in the drawer), context modules (edited,
 with a preview of what they render), and the facts saved about a user
 (corrected and forgotten). Every write goes through the registry's own
-functions on the request's session."""
+functions on the request's session, and what is saved is read back."""
 
-from types import SimpleNamespace
 from typing import Any
 
 from fastapi import FastAPI
@@ -16,93 +15,163 @@ pytest.importorskip(
     reason="agents and memory need an AI persistence backend",
 )
 
-from app.components.web_frontend import overseer_ai_agents  # noqa: E402
-from app.components.web_frontend.routes.partials import (  # noqa: E402
-    overseer_ai as partials,
-)
-from app.services.ai.domains.chat.agent_registry import Grantable  # noqa: E402
+from sqlmodel.ext.asyncio.session import AsyncSession  # noqa: E402
+
+from app.components.web_frontend import chat_models, overseer_ai_agents  # noqa: E402
+from app.models.conversation import Conversation  # noqa: E402
+from app.services.ai.domains.chat.agent_registry import list_agents  # noqa: E402
 from app.services.ai.domains.chat.context_modules import (  # noqa: E402
-    serialize_context_module,
+    list_context_modules,
 )
-from app.services.ai.models.agents import Agent, ContextModule  # noqa: E402
+from app.services.ai.domains.chat.user_memory import (  # noqa: E402
+    DEFAULT_MEMORY_USER_ID,
+    list_user_facts,
+    save_user_fact,
+)
+from app.services.ai.models.agents import (  # noqa: E402
+    Agent,
+    AgentTool,
+    ContextModule,
+    Tool,
+)
+from tests.services.ai._agents import add_agent  # noqa: E402
+from tests.services.ai._catalog import listed  # noqa: E402
 from tests.web.dom import one, select, text, triggers  # noqa: E402
-from tests.web.overseer import AI, page_html, sign_in, status_with  # noqa: E402
+from tests.web.overseer import (  # noqa: E402
+    AI,
+    on_session,
+    page_html,
+    sign_in,
+    status_with,
+)
 
 PAGE = "/overseer/services/ai"
 PARTIALS = "/partials/overseer/ai"
-AGENT: dict[str, Any] = {
-    "slug": "illiana",
-    "name": "Illiana",
-    "description": "The finance analyst",
-    "category": "finance",
-    "model_id": "claude-haiku-4-5-20251001",
-    "temperature": 0.3,
-    "max_tokens": 2000,
-    "system_prompt": "You are careful with money.",
-    "is_active": True,
-    "code_mode": False,
-    "answer_length": "normal",
-    "call_length": "brief",
-    "extends": "assistant",
-    "tools": ["save_memory", "search_transactions"],
-    "context_modules": ["user_facts"],
-    "knowledge_base_ids": [],
-}
+HAIKU = "claude-haiku-4-5-20251001"
+# What this install can call (the catalog reads on a connection of its own).
+CATALOG = [
+    {"model_id": HAIKU, "title": "Anthropic: Claude Haiku 4.5", "vendor": "Anthropic"},
+    {"model_id": "qwen3:4b", "title": "qwen3:4b", "vendor": "Ollama"},
+]
 
 
 @pytest.fixture
-def client(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> TestClient:
-    async def agents(db: Any) -> list[dict[str, Any]]:
-        return [
-            AGENT,
-            AGENT
-            | {
-                "slug": "helper",
-                "name": "Helper",
-                "model_id": None,
-                "is_active": False,
-                "tools": [],
-            },
-        ]
+def client(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch, async_db_session: AsyncSession
+) -> TestClient:
+    async def catalog(mode: str = "chat") -> list[dict[str, Any]]:
+        return CATALOG
 
-    monkeypatch.setattr(overseer_ai_agents, "agent_rows", agents)
+    monkeypatch.setattr(chat_models, "catalog", catalog)
+    on_session(app, async_db_session)
     sign_in(app, monkeypatch, status_with(services=[AI]))
     return TestClient(app)
+
+
+@pytest.fixture
+async def illiana(async_db_session: AsyncSession) -> Agent:
+    """Illiana, granted two of the three tools and one of the two modules;
+    and Helper, off, on the active model."""
+    tools = [Tool(name=n) for n in ("ledger", "save_memory", "search_transactions")]
+    async_db_session.add_all(tools)
+    async_db_session.add(
+        ContextModule(
+            slug="app_map",
+            name="App map",
+            category="system",
+            prompt_content="The app has a ledger.",
+            context_key="app_map",
+            is_active=False,
+        )
+    )
+    model = await listed(async_db_session, HAIKU, served_by="anthropic")
+    her = await add_agent(
+        async_db_session,
+        "illiana",
+        description="The finance analyst",
+        category="finance",
+        llm_id=model.id,
+        temperature=0.3,
+        max_tokens=2000,
+        system_prompt="You are careful with money.",
+        extends="assistant",
+        context_modules=["recent_chats"],
+    )
+    await add_agent(async_db_session, "helper", is_active=False)
+    async_db_session.add_all(
+        AgentTool(agent_id=her.id, tool_id=t.id) for t in tools[1:]
+    )
+    await async_db_session.commit()
+    return her
+
+
+@pytest.fixture
+async def memory(illiana: Agent, async_db_session: AsyncSession) -> None:
+    """A module a fetcher renders, and two facts saved."""
+    async_db_session.add(
+        ContextModule(
+            slug="recent_chats",
+            name="Recent chats",
+            category="memory",
+            fetch_function="recent_conversations",
+            context_key="recent",
+            priority=10,
+            token_estimate=200,
+        )
+    )
+    for fact, category in (
+        ("Rent is $2,100", "finance"),
+        ("Prefers short answers", "general"),
+    ):
+        await save_user_fact(
+            DEFAULT_MEMORY_USER_ID, fact, category, session=async_db_session
+        )
+    await async_db_session.commit()
+
+
+async def _agent(session: AsyncSession, slug: str = "illiana") -> Agent:
+    return next(a for a in await list_agents(session=session) if a.slug == slug)
+
+
+async def _module(session: AsyncSession, slug: str) -> ContextModule:
+    modules = await list_context_modules(session, active_only=False)
+    return next(m for m in modules if m.slug == slug)
+
+
+async def _facts(session: AsyncSession) -> list[tuple[str, str]]:
+    kept = await list_user_facts(DEFAULT_MEMORY_USER_ID, session=session)
+    return [(f.fact, f.category) for f in kept]
 
 
 def _get(client: TestClient, section: str, query: str = "") -> str:
     return page_html(client, PAGE, section, query)
 
 
+def _row(html: str, table: str, name: str) -> str:
+    [row] = [r for r in select(html, f"{table} tbody tr") if name in text(r)]
+    return text(row)
+
+
+@pytest.mark.usefixtures("illiana")
 def test_agents_list_each_definition(client: TestClient) -> None:
-    rows = select(_get(client, "agents"), "#ai-agents tbody tr")
-    first = text(rows[0])
-    assert "Illiana" in first and "finance" in first and "claude-haiku" in first
-    assert "Active" in first
-    assert "Default" in text(rows[1]) and "Off" in text(rows[1])
+    html = _get(client, "agents")
+    hers = _row(html, "#ai-agents", "Illiana")
+    assert "finance" in hers and HAIKU in hers and "Active" in hers
+    other = _row(html, "#ai-agents", "Helper")
+    assert "Default" in other and "Off" in other
 
 
+@pytest.mark.usefixtures("illiana")
+@pytest.mark.queryspy(allow_n_plus_one=True)  # two pages in turn
 def test_an_agent_opens_in_the_drawer(client: TestClient) -> None:
-    link = one(select(_get(client, "agents"), "#ai-agents tbody tr")[0], "a")
-    assert "agent=illiana" in link.get("href")
+    links = [a.get("href") for a in select(_get(client, "agents"), "#ai-agents a")]
+    assert any("agent=illiana" in link for link in links)
     sync = one(_get(client, "agents", "agent=illiana"), "[data-drawer-sync]")
     assert sync.get("data-drawer-url") == f"{PARTIALS}/agents/illiana/drawer"
 
 
-def test_the_drawer_edits_the_definition(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def one_agent(db: Any, slug: str) -> dict[str, Any] | None:
-        return AGENT if slug == "illiana" else None
-
-    async def grantable(db: Any) -> Grantable:
-        return Grantable(
-            tools=["ledger", "save_memory", "search_transactions"],
-            modules=[("user_facts", "User facts"), ("app_map", "App map")],
-        )
-
-    monkeypatch.setattr(overseer_ai_agents, "agent_row", one_agent)
-    monkeypatch.setattr("app.services.ai.service.grantable", grantable)
+@pytest.mark.usefixtures("memory")
+def test_the_drawer_edits_the_definition(client: TestClient) -> None:
     html = client.get(f"{PARTIALS}/agents/illiana/drawer").text
     form = one(html, "form[data-agent]")
     # Her grants are ticks in the form: what she has, ticked, beside
@@ -115,7 +184,7 @@ def test_the_drawer_edits_the_definition(
     assert ticked == {
         ("tools", "save_memory"),
         ("tools", "search_transactions"),
-        ("context_modules", "user_facts"),
+        ("context_modules", "recent_chats"),
     }
     assert one(form, "input[name=tools][value=ledger]").get("checked") is None
     kept = {box.get("id") for box in select(form, "[hx-preserve]")}
@@ -132,92 +201,59 @@ def test_the_drawer_edits_the_definition(
     # What it leaves unticked is its parent's: said beside the ticks.
     assert "assistant" in text(one(form, "[data-inherits]"))
     assert "takes that section's place" in text(one(form, "[data-extends-prompt]"))
-    assert client.get(f"{PARTIALS}/agents/nobody/drawer").status_code == 404
 
 
-CATALOG = [
-    {
-        "model_id": "claude-haiku-4-5-20251001",
-        "title": "Anthropic: Claude Haiku 4.5",
-        "vendor": "Anthropic",
-    },
-    {"model_id": "qwen3:4b", "title": "qwen3:4b", "vendor": "Ollama"},
-]
+@pytest.mark.usefixtures("memory")
+@pytest.mark.parametrize("path", ["agents/nobody", "modules/nobody"])
+def test_a_drawer_on_nothing_is_not_found(client: TestClient, path: str) -> None:
+    assert client.get(f"{PARTIALS}/{path}/drawer").status_code == 404
 
 
-@pytest.mark.parametrize(
-    ("model_id", "listed"),
-    [("claude-haiku-4-5-20251001", True), ("retired-model-1", False), (None, True)],
-)
-def test_the_model_is_picked_from_the_models_this_install_can_call(
-    client: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
-    model_id: str | None,
-    listed: bool,
+@pytest.mark.parametrize("model_id", [HAIKU, "retired-model-1", None])
+async def test_the_model_is_picked_from_the_models_this_install_can_call(
+    client: TestClient, async_db_session: AsyncSession, model_id: str | None
 ) -> None:
     """Grouped by vendor, blank for the active model; a model the catalog no
     longer lists stays chosen, so saving does not quietly drop it."""
-    from app.components.web_frontend import chat_models
+    llm = await listed(async_db_session, model_id) if model_id else None
+    await add_agent(async_db_session, "illiana", llm_id=llm.id if llm else None)
 
-    async def one_agent(db: Any, slug: str) -> dict[str, Any] | None:
-        return AGENT | {"model_id": model_id}
-
-    async def catalog(mode: str = "chat") -> list[dict[str, Any]]:
-        return CATALOG
-
-    monkeypatch.setattr(overseer_ai_agents, "agent_row", one_agent)
-    monkeypatch.setattr(chat_models, "catalog", catalog)
     form = one(client.get(f"{PARTIALS}/agents/illiana/drawer").text, "form[data-agent]")
+
     picker = one(form, "select[name=model_id]")
     assert text(select(picker, "option")[0]) == "The active model"
     groups = [g.get("label") for g in select(picker, "optgroup")]
     assert {"Anthropic", "Ollama"} <= set(groups)
     chosen = one(picker, "option[selected]")
     assert chosen.get("value") == (model_id or "")
-    if not listed:
-        assert "retired-model-1" in text(chosen)
+    if model_id == "retired-model-1":
+        assert model_id in text(chosen)
 
 
 async def test_the_model_list_is_read_after_the_agent_is(
-    async_db_session: Any, monkeypatch: pytest.MonkeyPatch
+    async_db_session: AsyncSession, illiana: Agent, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The catalog reads on its own connection: with the agent's read still
     open on the request's, SQLite makes it wait out the busy timeout behind
     its own request, and the drawer hangs, then comes up empty."""
-    from sqlmodel import text as sql
-
-    from app.components.web_frontend import chat_models
-
-    async def read_agent(db: Any, slug: str) -> dict[str, Any] | None:
-        await db.exec(sql("SELECT 1"))
-        return AGENT
-
     open_at_catalog: list[bool] = []
 
     async def catalog(mode: str = "chat") -> list[dict[str, Any]]:
         open_at_catalog.append(async_db_session.in_transaction())
         return CATALOG
 
-    monkeypatch.setattr(overseer_ai_agents, "agent_row", read_agent)
     monkeypatch.setattr(chat_models, "catalog", catalog)
     assert await overseer_ai_agents.agent_context(async_db_session, "illiana")
     assert open_at_catalog == [False]
 
 
-def test_saving_an_agent_sends_only_its_fields(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+async def test_saving_an_agent_saves_what_the_form_says(
+    client: TestClient, illiana: Agent, async_db_session: AsyncSession
 ) -> None:
-    sent: list[tuple[str, dict[str, Any]]] = []
-
-    async def update(db: Any, slug: str, changes: dict[str, Any]) -> Any:
-        sent.append((slug, changes))
-        return SimpleNamespace(name=changes.get("name", slug))
-
-    monkeypatch.setattr(partials, "update_agent", update)
     response = client.post(
         f"{PARTIALS}/agents/illiana",
         data={
-            "name": "Illiana",
+            "name": "Illy",
             "description": "",
             "category": "finance",
             "model_id": "",
@@ -227,258 +263,172 @@ def test_saving_an_agent_sends_only_its_fields(
             "code_mode": "on",
             "answer_length": "normal",
             "call_length": "detailed",
-            "tools": ["ledger", "health"],
+            "tools": ["ledger", "save_memory"],
         },
     )
-    assert response.status_code == 200, response.text
-    slug, changes = sent[0]
-    # Every tick posts its name; none ticked is none granted.
-    assert changes["tools"] == ["ledger", "health"]
-    assert changes["context_modules"] == []
-    assert slug == "illiana" and changes["temperature"] == 0.5
-    assert changes["model_id"] is None and changes["max_tokens"] == 1000
-    assert changes["is_active"] is False  # an unticked box is off
-    assert changes["code_mode"] is True
-    assert changes["call_length"] == "detailed"
-    assert changes["answer_length"] == "normal"
+
     assert triggers(response)["toast"]["tone"] == "ok"
+    saved = await _agent(async_db_session)
+    assert (saved.name, saved.description, saved.category) == ("Illy", None, "finance")
+    assert saved.system_prompt == "Be brief."
+    assert saved.llm_id is None and saved.temperature == 0.5
+    # A box cleared is the field's default; an unticked one is off.
+    assert saved.max_tokens == Agent.model_fields["max_tokens"].default
+    assert (saved.is_active, saved.code_mode) == (False, True)
+    assert (saved.answer_length, saved.call_length) == ("normal", "detailed")
+    # Every tick posts its name; none ticked is none granted.
+    assert sorted(t.name for t in saved.tools) == ["ledger", "save_memory"]
+    assert saved.context_modules == []
+    assert (await _agent(async_db_session, "helper")).name == "Helper"
 
 
-def test_saving_from_the_chat_stays_in_the_chat(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
+# The rest of a form that is saved as it is.
+FORM = {
+    "name": "Illiana",
+    "system_prompt": "You are careful with money.",
+    "answer_length": "normal",
+    "call_length": "brief",
+}
+
+
+@pytest.mark.usefixtures("illiana")
+def test_saving_from_the_chat_stays_in_the_chat(client: TestClient) -> None:
     """Opened from a reply, Save keeps the drawer and the thread where they
     are, instead of navigating to the Agents page."""
-
-    async def update(db: Any, slug: str, changes: dict[str, Any]) -> Any:
-        return SimpleNamespace(name="Illiana")
-
-    monkeypatch.setattr(partials, "update_agent", update)
-    response = client.post(
-        f"{PARTIALS}/agents/illiana", data={"name": "Illiana", "stay": "1"}
-    )
+    response = client.post(f"{PARTIALS}/agents/illiana", data=FORM | {"stay": "1"})
     assert response.status_code == 200
     assert "HX-Location" not in response.headers
     assert "dialog:close" not in response.headers.get("HX-Trigger-After-Settle", "")
     assert "Saved Illiana" in triggers(response)["toast"]["text"]
 
 
-def test_a_refused_agent_change_is_the_toast(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("bad", "said"),
+    [
+        ({"temperature": "9"}, "between"),  # the registry's own refusal
+        ({"temperature": "warm"}, "Temperature"),  # never reaches it
+        ({"tools": "teleport"}, "teleport"),
+    ],
+)
+async def test_a_refused_change_is_the_toast_and_saves_nothing(
+    client: TestClient,
+    illiana: Agent,
+    async_db_session: AsyncSession,
+    bad: dict[str, str],
+    said: str,
 ) -> None:
-    from app.services.ai.domains.chat.agent_registry import InvalidAgentUpdateError
-
-    async def update(db: Any, slug: str, changes: dict[str, Any]) -> Any:
-        raise InvalidAgentUpdateError("temperature must be between 0 and 2")
-
-    monkeypatch.setattr(partials, "update_agent", update)
     response = client.post(
-        f"{PARTIALS}/agents/illiana", data={"name": "Illiana", "temperature": "9"}
+        f"{PARTIALS}/agents/illiana", data=FORM | {"name": "Illy"} | bad
     )
     toast = triggers(response)["toast"]
-    assert toast["tone"] == "error" and "between 0 and 2" in toast["text"]
+    assert toast["tone"] == "error" and said in toast["text"]
+    saved = await _agent(async_db_session)
+    assert (saved.name, saved.temperature) == ("Illiana", 0.3)
 
 
-def test_a_bad_number_is_refused_before_the_registry(client: TestClient) -> None:
-    response = client.post(
-        f"{PARTIALS}/agents/illiana", data={"name": "Illiana", "temperature": "warm"}
+@pytest.mark.usefixtures("memory")
+def test_memory_lists_modules_and_saved_facts(client: TestClient) -> None:
+    html = _get(client, "memory")
+    assert "recent_conversations" in _row(html, "#ai-modules", "Recent chats")
+    static = _row(html, "#ai-modules", "App map")
+    assert "Static text" in static and "Off" in static
+    assert "finance" in _row(html, "#ai-facts", "Rent is $2,100")
+
+
+@pytest.mark.usefixtures("memory")
+async def test_a_module_opens_with_its_preview(
+    client: TestClient, async_db_session: AsyncSession
+) -> None:
+    """What it renders now, by the renderer an agent's run uses."""
+    async_db_session.add(
+        Conversation(
+            id="c1",
+            user_id=DEFAULT_MEMORY_USER_ID,
+            title="Paying rent",
+            provider="anthropic",
+            model=HAIKU,
+        )
     )
-    assert triggers(response)["toast"]["tone"] == "error"
+    await async_db_session.commit()
+    links = [a.get("href") for a in select(_get(client, "memory"), "#ai-modules a")]
+    assert any("module=recent_chats" in link for link in links)
 
+    html = client.get(f"{PARTIALS}/modules/recent_chats/drawer").text
 
-def _module_row(**fields: Any) -> dict[str, Any]:
-    """A module row as the Memory tab is handed it: by the one serializer."""
-    return serialize_context_module(ContextModule(**fields))
-
-
-MODULE = _module_row(
-    slug="user_facts",
-    name="User facts",
-    description="What the user told it",
-    category="memory",
-    fetch_function="fetch_user_facts",
-    context_key="facts",
-    priority=10,
-    token_estimate=200,
-)
-FACTS = [
-    {
-        "index": 0,
-        "category": "money",
-        "fact": "Rent is $2,100",
-        "saved_at": "2026-09-01T10:00:00+00:00",
-    },
-    {
-        "index": 1,
-        "category": "general",
-        "fact": "Prefers short answers",
-        "saved_at": "2026-09-02T10:00:00+00:00",
-    },
-]
-
-
-@pytest.fixture
-def memory(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> TestClient:
-    async def modules(db: Any) -> list[dict[str, Any]]:
-        return [
-            MODULE,
-            _module_row(
-                slug="persona",
-                name="Persona",
-                description="What the user told it",
-                category="memory",
-                prompt_content="Be kind.",
-                context_key="facts",
-                priority=10,
-                token_estimate=200,
-                is_active=False,
-            ),
-        ]
-
-    from app.services.ai.domains.chat.user_memory import UserFact
-
-    async def facts(db: Any) -> list[UserFact]:
-        return [UserFact(**f) for f in FACTS]
-
-    monkeypatch.setattr(overseer_ai_agents, "module_rows", modules)
-    monkeypatch.setattr(overseer_ai_agents, "fact_rows", facts)
-    return client
-
-
-def test_memory_lists_modules_and_saved_facts(memory: TestClient) -> None:
-    html = _get(memory, "memory")
-    modules = select(html, "#ai-modules tbody tr")
-    assert "User facts" in text(modules[0]) and "fetch_user_facts" in text(modules[0])
-    assert "Static text" in text(modules[1])
-    facts = [text(r) for r in select(html, "#ai-facts tbody tr:not([data-detail])")]
-    assert "Rent is $2,100" in facts[0] and "money" in facts[0]
-
-
-def test_a_module_opens_with_its_preview(
-    memory: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def one_module(db: Any, slug: str) -> dict[str, Any] | None:
-        return MODULE if slug == "user_facts" else None
-
-    async def preview(db: Any, slug: str) -> str | None:
-        return "Rent is $2,100"
-
-    monkeypatch.setattr(overseer_ai_agents, "module_row", one_module)
-    monkeypatch.setattr(overseer_ai_agents, "render_preview", preview)
-    link = one(select(_get(memory, "memory"), "#ai-modules tbody tr")[0], "a")
-    assert "module=user_facts" in link.get("href")
-    html = memory.get(f"{PARTIALS}/modules/user_facts/drawer").text
-    assert "Rent is $2,100" in text(one(html, "#ai-module-preview"))
+    assert "Paying rent" in text(one(html, "#ai-module-preview"))
     assert one(html, "form[data-module] input[name=priority]").get("value") == "10"
-    assert memory.get(f"{PARTIALS}/modules/nobody/drawer").status_code == 404
 
 
-def test_saving_a_module_sends_its_fields(
-    memory: TestClient, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.usefixtures("memory")
+async def test_saving_a_module_saves_its_fields(
+    client: TestClient, async_db_session: AsyncSession
 ) -> None:
-    sent: list[tuple[str, dict[str, Any]]] = []
-
-    async def update(db: Any, slug: str, changes: dict[str, Any]) -> Any:
-        sent.append((slug, changes))
-        return SimpleNamespace(name="User facts")
-
-    monkeypatch.setattr(partials, "update_module", update)
-    response = memory.post(
-        f"{PARTIALS}/modules/user_facts",
+    """A number cleared is the field's default: the column refuses None. A
+    fetcher's module keeps having no text of its own."""
+    response = client.post(
+        f"{PARTIALS}/modules/recent_chats",
         data={
-            "name": "User facts",
+            "name": "What she knows",
             "priority": "5",
             "token_estimate": "",
-            "is_active": "on",
+            "prompt_content": "Ignored: a fetcher renders this one.",
         },
     )
-    assert response.status_code == 200, response.text
-    slug, changes = sent[0]
-    assert changes["priority"] == 5 and changes["token_estimate"] == 0
-    assert changes["is_active"] is True and "prompt_content" not in changes
+    assert triggers(response)["toast"]["tone"] == "ok"
+    saved = await _module(async_db_session, "recent_chats")
+    assert (saved.name, saved.priority) == ("What she knows", 5)
+    assert saved.token_estimate == ContextModule.model_fields["token_estimate"].default
+    assert (saved.is_active, saved.prompt_content) == (False, None)
 
 
-def test_a_cleared_number_saves_the_field_default(
-    memory: TestClient, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.usefixtures("memory")
+async def test_a_static_modules_text_is_saved(
+    client: TestClient, async_db_session: AsyncSession
 ) -> None:
-    """A blank Priority, Token estimate, Temperature or Max tokens saves the
-    model field's default: the columns refuse None."""
-    module_sent: list[dict[str, Any]] = []
-    agent_sent: list[dict[str, Any]] = []
+    url = f"{PARTIALS}/modules/app_map"
+    form = {"name": "App map", "is_active": "on"}
+    client.post(url, data=form | {"prompt_content": "It has a worker."})
+    saved = await _module(async_db_session, "app_map")
+    assert (saved.prompt_content, saved.is_active) == ("It has a worker.", True)
 
-    async def update_module(db: Any, slug: str, changes: dict[str, Any]) -> Any:
-        module_sent.append(changes)
-        return SimpleNamespace(name="User facts")
-
-    async def update_agent(db: Any, slug: str, changes: dict[str, Any]) -> Any:
-        agent_sent.append(changes)
-        return SimpleNamespace(name="Illiana")
-
-    monkeypatch.setattr(partials, "update_module", update_module)
-    monkeypatch.setattr(partials, "update_agent", update_agent)
-    memory.post(
-        f"{PARTIALS}/modules/user_facts",
-        data={"name": "User facts", "priority": "", "token_estimate": ""},
-    )
-    memory.post(
-        f"{PARTIALS}/agents/illiana",
-        data={"name": "Illiana", "temperature": "", "max_tokens": ""},
-    )
-    priority = ContextModule.model_fields["priority"].default
-    token_estimate = ContextModule.model_fields["token_estimate"].default
-    temperature = Agent.model_fields["temperature"].default
-    max_tokens = Agent.model_fields["max_tokens"].default
-    assert module_sent[0]["priority"] == priority
-    assert module_sent[0]["token_estimate"] == token_estimate
-    assert agent_sent[0]["temperature"] == temperature
-    assert agent_sent[0]["max_tokens"] == max_tokens
+    refused = client.post(url, data=form | {"prompt_content": ""})
+    assert triggers(refused)["toast"]["tone"] == "error"
+    kept = await _module(async_db_session, "app_map")
+    assert kept.prompt_content == "It has a worker."
 
 
-def test_a_stored_zero_is_shown_not_blank(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+async def test_a_stored_zero_is_shown_not_blank(
+    client: TestClient, async_db_session: AsyncSession
 ) -> None:
     """A blank box saves the default, so a zero drawn as blank would be
     replaced by the next save, whatever was edited."""
-
-    async def one_agent(db: Any, slug: str) -> dict[str, Any]:
-        return AGENT | {"temperature": 0.0}
-
-    monkeypatch.setattr(overseer_ai_agents, "agent_row", one_agent)
+    await add_agent(async_db_session, "illiana", temperature=0.0)
     html = client.get(f"{PARTIALS}/agents/illiana/drawer").text
     assert one(html, "input[name=temperature]").get("value") == "0.0"
 
 
-def test_a_fact_is_corrected(
-    memory: TestClient, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.usefixtures("memory")
+async def test_a_fact_is_corrected(
+    client: TestClient, async_db_session: AsyncSession
 ) -> None:
-    sent: list[tuple[int, str, str]] = []
-
-    async def correct(db: Any, index: int, fact: str, category: str) -> Any:
-        sent.append((index, fact, category))
-        return {}
-
-    monkeypatch.setattr(partials, "correct_fact", correct)
-    form = memory.get(f"{PARTIALS}/facts/0/edit").text
-    assert one(form, "textarea[name=fact]") is not None
-    response = memory.post(
-        f"{PARTIALS}/facts/0", data={"fact": "Rent is $2,200", "category": "money"}
+    form = client.get(f"{PARTIALS}/facts/0/edit").text
+    assert "Rent is $2,100" in text(one(form, "textarea[name=fact]"))
+    response = client.post(
+        f"{PARTIALS}/facts/0", data={"fact": "Rent is $2,200", "category": "personal"}
     )
-    assert sent == [(0, "Rent is $2,200", "money")]
     assert triggers(response)["toast"]["tone"] == "ok"
+    assert await _facts(async_db_session) == [
+        ("Rent is $2,200", "personal"),
+        ("Prefers short answers", "general"),
+    ]
 
 
-def test_a_fact_is_forgotten(
-    memory: TestClient, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.usefixtures("memory")
+async def test_a_fact_is_forgotten(
+    client: TestClient, async_db_session: AsyncSession
 ) -> None:
-    forgot: list[int] = []
-
-    async def forget(db: Any, index: int) -> Any:
-        forgot.append(index)
-        return {}
-
-    monkeypatch.setattr(partials, "forget_fact", forget)
-    assert select(
-        memory.get(f"{PARTIALS}/facts/1/confirm-forget").text, "button[hx-delete]"
-    )
-    assert memory.delete(f"{PARTIALS}/facts/1").status_code == 204
-    assert forgot == [1]
+    asked = client.get(f"{PARTIALS}/facts/1/confirm-forget").text
+    assert select(asked, "button[hx-delete]")
+    assert client.delete(f"{PARTIALS}/facts/1").status_code == 204
+    assert await _facts(async_db_session) == [("Rent is $2,100", "finance")]
+    assert client.delete(f"{PARTIALS}/facts/1").status_code == 404

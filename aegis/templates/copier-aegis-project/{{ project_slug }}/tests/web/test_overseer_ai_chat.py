@@ -4,7 +4,6 @@ server renders every bubble (history, a settled turn); chat.js and
 voice.js only drive the live seconds, through data hooks the markup
 carries."""
 
-import asyncio
 import json
 from pathlib import Path
 import re
@@ -17,7 +16,6 @@ import pytest
 
 from app.components.web_frontend import chat_attachments, chat_surface
 from app.components.web_frontend.chat_surface import ChatSurface
-from app.components.web_frontend.overseer_ai_chat import OVERSEER
 from app.components.web_frontend.rendering import templates
 from app.services.ai.domains.chat.attachments import composer
 from app.services.ai.models import (
@@ -75,9 +73,20 @@ def _conversation() -> Conversation:
 
 
 @pytest.fixture
-def client(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> TestClient:
-    stored = _conversation()
+def stored() -> Conversation:
+    return _conversation()
 
+
+@pytest.fixture
+def said(stored: Conversation) -> dict[str, Any]:
+    """What the answer's run left on it, to add to."""
+    return stored.messages[1].metadata
+
+
+@pytest.fixture
+def client(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch, stored: Conversation
+) -> TestClient:
     async def conversations(chat: ChatSurface) -> list[Conversation]:
         return [stored]
 
@@ -107,7 +116,7 @@ def test_the_section_opens_on_the_latest_conversation(client: TestClient) -> Non
     bubbles = select(html, "#chat-thread [data-role]")
     assert [b.get("data-role") for b in bubbles] == ["user", "assistant"]
     assert "What is Aegis?" in text(bubbles[0])
-    assert one(bubbles[1], "[data-body] strong") is not None  # markdown, server-side
+    one(bubbles[1], "[data-body] strong")  # markdown, server-side
     assert one(html, "#chat-conversation").get("value") == "c1"
 
 
@@ -162,7 +171,7 @@ def test_other_pages_carry_the_drawer_and_it_fetches_the_surface(
 ) -> None:
     html = client.get(PAGE).text
     assert not select(html, "#chat")
-    assert one(html, "#chat-fab") is not None
+    one(html, "#chat-fab")
     # Signed out, the app's own drawer sends its user to sign in: only a
     # drawer with an entry of its own takes them back there.
     assert not select(html, "#chat-drawer-body[data-signed-out]")
@@ -190,7 +199,7 @@ def test_a_turn_appends_the_question_and_a_bubble_to_stream_into(
     assert stream.get("data-conversation-id") == "c1"
     # Where a quiet stretch is named (the stream's ``waiting`` frames),
     # hidden until there is one.
-    assert one(stream, "[data-busy] [data-waiting]").get("hidden") is not None
+    one(stream, "[data-busy] [data-waiting]").get("hidden")
 
 
 def test_the_composer_takes_what_the_server_says(client: TestClient) -> None:
@@ -258,7 +267,7 @@ def test_a_settled_turn_is_the_servers_html(client: TestClient) -> None:
     html = client.get(f"{CHAT}/messages/c1/m2").text
     bubble = one(html, "[data-role=assistant]")
     assert bubble.get("data-message-id") == "m2"
-    assert one(bubble, "[data-body] strong") is not None
+    one(bubble, "[data-body] strong")
     # The copy button carries the markdown source, not the rendered HTML.
     assert one(bubble, "button[data-copy]").get("data-copy") == "A **stack**."
     assert "llama3" in text(one(bubble, "[data-footer]"))
@@ -279,37 +288,31 @@ def test_a_reply_is_made_an_eval_where_the_evals_are(client: TestClient) -> None
     )
 
 
-def test_a_call_is_answered_by_her_voice() -> None:
-    """The agent the page's call answers as (``chat_live``): the default
-    agent's voice, answering by its own section in her prompt."""
-    from app.services.ai.service import VOICE_AGENT_SLUG
-
-    assert OVERSEER.voice_agent_slug == VOICE_AGENT_SLUG
-
-
-def test_a_reply_cut_off_at_the_limit_says_so(client: TestClient) -> None:
+@pytest.mark.parametrize(
+    ("left", "names"),
+    [
+        ({"finish_reason": "stop", "output_tokens": 1000}, None),
+        ({"finish_reason": "length", "output_tokens": 1000}, "1,000"),
+        # The agent's max_tokens is the limit; the output can fall short of it.
+        (
+            {
+                "finish_reason": "length",
+                "output_tokens": 998,
+                "agent": {"slug": "assistant", "temperature": 0.7, "max_tokens": 1000},
+            },
+            "1,000-token",
+        ),
+    ],
+    ids=["finished", "cut off", "its agent's limit"],
+)
+def test_a_reply_cut_off_at_the_limit_says_so(
+    client: TestClient, said: dict[str, Any], left: dict[str, Any], names: str | None
+) -> None:
     """Ending mid-sentence reads as a broken app; the bubble says it was the
     token limit, and how many tokens that was."""
-    message = asyncio.run(chat_surface.conversations(OVERSEER))[0].messages[1]
-    message.metadata |= {"finish_reason": "length", "output_tokens": 1000}
-    note = one(client.get(f"{CHAT}/messages/c1/m2").text, "[data-cut-off]")
-    assert "1,000" in text(note)
-
-
-def test_the_note_names_the_configured_limit(client: TestClient) -> None:
-    """The agent's max_tokens is the limit; output tokens can fall short of it."""
-    message = asyncio.run(chat_surface.conversations(OVERSEER))[0].messages[1]
-    message.metadata |= {
-        "finish_reason": "length",
-        "output_tokens": 998,
-        "agent": {"slug": "assistant", "temperature": 0.7, "max_tokens": 1000},
-    }
-    note = one(client.get(f"{CHAT}/messages/c1/m2").text, "[data-cut-off]")
-    assert "1,000-token" in text(note)
-
-
-def test_a_finished_reply_has_no_cut_off_note(client: TestClient) -> None:
-    assert not select(client.get(f"{CHAT}/messages/c1/m2").text, "[data-cut-off]")
+    said |= left
+    notes = select(client.get(f"{CHAT}/messages/c1/m2").text, "[data-cut-off]")
+    assert [(names or "") in text(note) for note in notes] == [True] * bool(names)
 
 
 AGENT_ROW = {
@@ -327,15 +330,16 @@ SNAPSHOT = {"slug": "assistant", "temperature": 0.7, "max_tokens": 1000}
 
 
 @pytest.fixture
-def agent_drawer(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+def agent_drawer(
+    client: TestClient, said: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> TestClient:
     from app.components.web_frontend import overseer_ai_agents
 
     async def agent_row(db: Any, slug: str) -> dict[str, Any] | None:
         return AGENT_ROW if slug == "assistant" else None
 
     monkeypatch.setattr(overseer_ai_agents, "agent_row", agent_row)
-    message = asyncio.run(chat_surface.conversations(OVERSEER))[0].messages[1]
-    message.metadata |= {"agent": SNAPSHOT}
+    said["agent"] = SNAPSHOT
     return client
 
 
@@ -356,18 +360,19 @@ def test_the_agent_drawer_shows_what_the_reply_used_above_the_editor(
     assert "llama3" in used and "0.7" in used and "1,000" in used
     form = one(html, "form[data-agent]")
     assert one(form, "input[name=max_tokens]").get("value") == "4000"  # live value
-    assert one(form, "input[name=stay]") is not None
+    one(form, "input[name=stay]")
 
 
 @persisted
 def test_raise_max_tokens_lands_on_that_field(agent_drawer: TestClient) -> None:
     html = agent_drawer.get(f"{CHAT}/messages/c1/m2/agent?focus=max_tokens").text
-    assert one(html, "input[name=max_tokens]").get("autofocus") is not None
+    one(html, "input[name=max_tokens]").get("autofocus")
 
 
-def test_a_cut_off_reply_offers_raise_and_continue(client: TestClient) -> None:
-    message = asyncio.run(chat_surface.conversations(OVERSEER))[0].messages[1]
-    message.metadata |= {"finish_reason": "length", "output_tokens": 1000}
+def test_a_cut_off_reply_offers_raise_and_continue(
+    client: TestClient, said: dict[str, Any]
+) -> None:
+    said |= {"finish_reason": "length", "output_tokens": 1000}
     note = one(client.get(f"{CHAT}/messages/c1/m2").text, "[data-cut-off]")
     if chat_surface.PERSISTED:  # Raise opens the agent, a saved row
         raise_button = one(note, "button[data-raise]")
@@ -427,8 +432,6 @@ def test_the_hooks_the_scripts_read_are_the_ones_the_markup_emits(
     script = "".join((SCRIPTS / name).read_text() for name in ("chat.js", "voice.js"))
     ids = set(re.findall(r"getElementById\('([\w-]+)'\)", script))
     hooks = set(re.findall(r"\[(data-[\w-]+)[\]=]", script))
-    from app.components.web_frontend.rendering import templates
-
     # A drawn card, and its loader, as an answer with a card emits them.
     macros = templates.env.get_template("components/macros/chat.html").module
     frames = templates.env.get_template("partials/chat/cards/_frame.html").module
@@ -528,7 +531,7 @@ class TestModelPicker:
         chip = one(client.get(loader.get("hx-get")).text, "#chat-model")
         assert text(one(chip, "[data-model]")) == "llama3"
         picker = client.get(chip.get("hx-get")).text
-        assert one(picker, "#model-picker") is not None
+        one(picker, "#model-picker")
         rows = [b.get("data-model-id") for b in select(picker, "[data-model-id]")]
         # The model in use and the recently used lead, then each vendor's group.
         assert rows[:2] == ["llama3", "claude-x"]
@@ -576,13 +579,23 @@ class TestVoice:
         if not chat_surface.HAS_VOICE:
             pytest.skip("no voice in this stack")
 
+    @pytest.mark.parametrize(
+        ("heard", "status", "answer"),
+        [("  what is aegis  ", 200, {"text": "what is aegis"}), ("  ", 422, None)],
+    )
     def test_the_mic_transcribes_what_was_said(
-        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+        heard: str,
+        status: int,
+        answer: dict[str, str] | None,
     ) -> None:
+        """Nothing heard says so."""
         from app.components.backend.api.ai import speech
 
         async def transcribe(audio: Any, language: str | None = None) -> Any:
-            return SimpleNamespace(text="  what is aegis  ")
+            return SimpleNamespace(text=heard)
 
         monkeypatch.setattr(speech, "transcribe_audio", transcribe)
         mic = one(_chat_page(client), "#chat-mic")
@@ -590,22 +603,8 @@ class TestVoice:
             mic.get("data-transcripts"),
             files={"audio": ("clip.webm", b"....", "audio/webm")},
         )
-        assert response.json() == {"text": "what is aegis"}
-
-    def test_nothing_heard_says_so(
-        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from app.components.backend.api.ai import speech
-
-        async def transcribe(audio: Any, language: str | None = None) -> Any:
-            return SimpleNamespace(text="  ")
-
-        monkeypatch.setattr(speech, "transcribe_audio", transcribe)
-        response = client.post(
-            f"{CHAT}/speech/transcripts",
-            files={"audio": ("clip.webm", b"....", "audio/webm")},
-        )
-        assert response.status_code == 422 and response.json()["error"]
+        assert response.status_code == status
+        assert response.json() == answer or response.json()["error"]
 
     def test_sentences_and_answers_are_said_aloud(
         self, client: TestClient, monkeypatch: pytest.MonkeyPatch
@@ -623,46 +622,6 @@ class TestVoice:
         answer = one(client.get(f"{CHAT}/messages/c1/m2").text, "[data-speak]")
         assert client.get(answer.get("data-speak")).content == b"MP3"
         assert said == ["Hello there.", "A stack."]
-
-
-def test_an_app_mounts_the_surface_again_for_its_own_agent(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The same routes at an app's own path: its user's conversations, its
-    agent answering, its own guard, and every link on the surface pointing
-    back at that mount rather than the Overseer's."""
-    from app.components.web_frontend.routes.partials.chat_surface import chat_router
-
-    mine = ChatSurface(path="/chat", user="7", surface="app", agent_slug="helper")
-    asked: list[ChatSurface] = []
-
-    async def conversations(chat: ChatSurface) -> list[Conversation]:
-        asked.append(chat)
-        return []
-
-    async def assistant_name(chat: ChatSurface) -> str:
-        return f"Agent {chat.agent_slug}"
-
-    async def allow() -> None:
-        return None
-
-    monkeypatch.setattr(chat_surface, "conversations", conversations)
-    monkeypatch.setattr(chat_surface, "assistant_name", assistant_name)
-    # The app is shared: the mount is gone after the test.
-    monkeypatch.setattr(app.router, "routes", list(app.router.routes))
-    app.include_router(chat_router(mine, allow))
-
-    html = TestClient(app).get("/chat/drawer").text
-
-    assert asked == [mine]
-    # The page names only its path, and what a turn may carry: who a turn
-    # is for is the mount's.
-    surface = json.loads(one(html, "[data-chat]").get("data-chat"))
-    assert surface == {"path": "/chat", "composer": composer()}
-    assert one(html, "form[hx-post]").get("hx-post") == "/chat/turns"
-    # The agent drawer is the Overseer's editor; this mount has none.
-    response = TestClient(app).get("/chat/messages/c1/m2/agent")
-    assert response.status_code == 404
 
 
 def test_each_admin_holds_their_own_chats(

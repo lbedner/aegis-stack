@@ -18,7 +18,7 @@ from ..constants import (
     PaymentProviders,
     StorageBackends,
 )
-from .component_files import AI_LIVE_CALLS, AI_PERSISTENCE, group_on
+from .component_files import AI_LIVE_CALLS, AI_PERSISTENCE, AI_PYDANTIC, group_on
 from .file_manifest import FileManifest
 from .migration_generator import (
     AGENT_ASKS_MIGRATION,
@@ -103,6 +103,25 @@ EVALS_PAGES = [
     "app/components/web_frontend/templates/pages/overseer/ai/_evals_run.html",
     "app/components/web_frontend/templates/pages/overseer/ai/_evals_runs.html",
     "tests/web/test_overseer_ai_evals.py",
+]
+
+# The tests of the voice pages, and of a live call's: listed under
+# ``include_htmx`` too, as each needs the frontend and what it tests both.
+VOICE_PAGE_TESTS = [
+    "tests/web/test_chat_voices.py",
+    "tests/web/test_chat_calls.py",
+    "tests/web/voice_dialog.py",
+    "tests/web/test_overseer_voice_models.py",
+    "tests/web/test_overseer_voice_profiles.py",
+    "tests/web/test_overseer_voice_editor.py",
+    "tests/web/test_overseer_voice_clips.py",
+    "tests/web/voice_page.py",
+    "tests/web/test_voice_dialog_reads_never_wait.py",
+]
+CALL_PAGE_TESTS = [
+    "tests/web/test_chat_live.py",
+    "tests/web/test_chat_live_relay.py",
+    "tests/web/test_chat_call_pages.py",
 ]
 
 
@@ -640,8 +659,8 @@ SERVICES: dict[str, ServiceSpec] = {
         files=FileManifest(
             # The AI footprint, analytics / llm catalog / rag dashboard tabs
             # included, so add/remove and the AI-off init path all cover
-            # them. The framework (langchain) and rag-off cleanups stay
-            # inline; options and the backend are the extras below.
+            # them. Options, the framework and the backend are the extras
+            # below.
             primary=[
                 "app/components/backend/api/ai",
                 "app/services/ai",
@@ -715,6 +734,7 @@ SERVICES: dict[str, ServiceSpec] = {
                     "app/components/web_frontend/overseer_ai_costs_views.py",
                     "app/components/web_frontend/chat_models.py",
                     "app/components/web_frontend/static/js/voice.js",
+                    "app/components/web_frontend/static/marks/kokoro.png",
                     # A live call's rules, loaded with voice.js, and their tests.
                     "app/components/web_frontend/static/js/call-state.js",
                     "tests/js/call_state.test.js",
@@ -736,7 +756,6 @@ SERVICES: dict[str, ServiceSpec] = {
                     "tests/web/test_overseer_ai.py",
                     "tests/web/test_overseer_ai_agents.py",
                     "tests/web/test_overseer_ai_rag.py",
-                    "tests/web/test_overseer_ai_voice.py",
                     "tests/web/test_overseer_ai_chat.py",
                     "tests/web/test_chat_cards.py",
                     "tests/web/cards.py",
@@ -751,6 +770,8 @@ SERVICES: dict[str, ServiceSpec] = {
                     "app/components/web_frontend/routes/partials/chat_live_relay.py",
                     "app/components/web_frontend/static/js/mic-worklet.js",
                     *EVALS_PAGES,
+                    *VOICE_PAGE_TESTS,
+                    *CALL_PAGE_TESTS,
                 ],
                 "ai_voice": [
                     "app/core/voice_settings.py",
@@ -768,9 +789,8 @@ SERVICES: dict[str, ServiceSpec] = {
                     # mlx-audio's host, which Qwen3-TTS clones are said through.
                     "scripts/mlx_audio_host.py",
                     "tests/test_mlx_audio_host.py",
-                    "tests/web/test_chat_voices.py",
-                    "tests/web/test_voice_dialog_reads_never_wait.py",
-                    "tests/web/test_chat_live.py",
+                    *VOICE_PAGE_TESTS,
+                    *CALL_PAGE_TESTS,
                     "tests/_voice_catalog.py",
                     "tests/_voice_errors.py",
                     "tests/_voice_settings.py",
@@ -823,7 +843,22 @@ SERVICES: dict[str, ServiceSpec] = {
                     "tests/services/ai/voice/test_live_engines.py",
                     "tests/services/ai/voice/test_live_voice.py",
                     "tests/services/ai/voice/test_realtime_calls.py",
-                    "tests/web/test_chat_live.py",
+                    *CALL_PAGE_TESTS,
+                ],
+                # The LangChain branch of ``providers.py`` builds its own model
+                # and agent. ``spend.recording`` stays: pricing and the ledger
+                # write are both chat paths'.
+                AI_PYDANTIC: [
+                    "app/services/ai/domains/chat/chat_kit",
+                    "tests/services/ai/chat_kit",
+                    "app/services/ai/domains/llm/model_factory.py",
+                    "app/services/ai/domains/llm/agents.py",
+                    "app/services/ai/domains/llm/writer.py",
+                    "tests/services/ai/test_lazy_openai_imports.py",
+                    # A conversation's running summary rides the history
+                    # builder and is written by ``writer``.
+                    "app/services/ai/domains/chat/summary.py",
+                    "tests/services/ai/test_conversation_summary.py",
                 ],
                 # What only a database backend holds: the tables and every
                 # read, page and command over them. Memory ships none of it,
@@ -961,6 +996,7 @@ SERVICES: dict[str, ServiceSpec] = {
                     "tests/services/ai/test_module_context.py",
                     "tests/services/ai/test_pastes.py",
                     "tests/services/ai/test_path_card.py",
+                    "tests/services/ai/test_stack_card.py",
                     "tests/services/ai/test_price_memo.py",
                     "tests/services/ai/test_sentiment.py",
                     "tests/services/ai/test_spend_queries.py",
@@ -976,9 +1012,8 @@ SERVICES: dict[str, ServiceSpec] = {
                     "tests/services/ai/voice/test_voice_profiles.py",
                     "tests/services/rag/test_knowledge_sync.py",
                     "tests/web/test_chat_cards.py",
-                    "tests/web/test_chat_live.py",
-                    "tests/web/test_chat_voices.py",
-                    "tests/web/test_voice_dialog_reads_never_wait.py",
+                    *CALL_PAGE_TESTS,
+                    *VOICE_PAGE_TESTS,
                     "tests/web/test_overseer_ai_costs.py",
                     "tests/web/cards.py",
                     "tests/web/test_path_card.py",

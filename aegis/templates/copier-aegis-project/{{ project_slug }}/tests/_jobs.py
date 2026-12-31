@@ -8,6 +8,8 @@ bet on how fast the machine is; CI took that bet and lost.
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncIterator
 import time
 from typing import Any
 
@@ -16,6 +18,7 @@ import pytest
 
 from app.services.system import job_store
 from app.services.system.job_store import RedisJobStore
+from app.services.system.jobs import get_job_runner
 from tests._fake_redis import FakeRedis
 
 TIMEOUT_SECONDS = 20.0
@@ -34,6 +37,30 @@ def wait_for_job(
             return body
         time.sleep(POLL_SECONDS)
     return body
+
+
+def held_job(
+    name: str, label: str, result: dict[str, Any]
+) -> tuple[str, asyncio.Event]:
+    """A job that says ``label``, then holds until the event is set and
+    ends with ``result``; its id, and the event."""
+    go = asyncio.Event()
+
+    async def work(handle: Any) -> dict[str, Any]:
+        handle.set_label(label)
+        await go.wait()
+        return result
+
+    return get_job_runner().start(name, work, label="Queued..."), go
+
+
+async def followed(stream: AsyncIterator[str], go: asyncio.Event) -> list[str]:
+    """Every frame ``stream`` sent about a held job, let go at the first."""
+    frames = []
+    async for frame in stream:
+        frames.append(frame)
+        go.set()
+    return frames
 
 
 def shared_store(monkeypatch: pytest.MonkeyPatch) -> RedisJobStore:

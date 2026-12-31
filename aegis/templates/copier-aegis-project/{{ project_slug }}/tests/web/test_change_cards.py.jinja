@@ -5,7 +5,7 @@ A card renders the stored queue row, so what the user approves is what
 runs; approving or rejecting swaps the card for its new state.
 """
 
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 import json
 {%- if include_ai %}
 from types import SimpleNamespace
@@ -15,10 +15,22 @@ from typing import Any
 from fastapi.testclient import TestClient
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
+{%- if include_ai %}
 
+from app.components.web_frontend import chat_surface
+from app.components.web_frontend.chat_surface import ChatSurface
+{%- else %}
+{% endif %}
+from app.components.web_frontend.routes.partials import changes
+from app.components.web_frontend.routes.partials.changes import CardView, card_views
+from app.components.web_frontend.routes.partials.changes_queue import (
+    BatchCard,
+    CardGroup,
+    waiting_cards,
+)
 from app.core.time import today
 from app.services import change_queue
-from app.services.change_queue import ChangeDisplayRow
+from app.services.change_queue import ChangeDisplayRow, PendingChange
 from tests._change_queue import (
     KINDS,
     LetterPayload,
@@ -30,6 +42,7 @@ from tests.web.dom import none, one, select, text
 
 NOTE = "test.card_note"
 LETTER = "test.card_letter"
+Filed = Callable[..., Awaitable[list[PendingChange]]]
 
 
 @pytest.fixture(autouse=True)
@@ -38,20 +51,56 @@ def _note() -> Iterator[None]:
         yield
 
 
-def _propose(client: TestClient, note: str) -> int:
+def _propose(
+    client: TestClient,
+    note: str,
+    change_type: str = NOTE,
+    agent: str | None = None,
+    **more: str,
+) -> int:
+    """A change filed over the API; its id."""
     return client.post(
-        "/api/v1/changes", json={"change_type": NOTE, "payload": {"text": note}}
+        "/api/v1/changes",
+        json={
+            "change_type": change_type,
+            "payload": {"text": note, **more},
+            "proposed_by_agent": agent,
+        },
     ).json()["id"]
 
 
-async def _propose_batch(
-    db: AsyncSession, owner_user_id: int | None, *notes: str
-) -> list[change_queue.PendingChange]:
-    rows = await change_queue.propose_many(
-        db, NOTE, [{"text": n} for n in notes], owner_user_id=owner_user_id
-    )
-    await db.commit()
-    return rows
+@pytest.fixture
+def batch(async_db_session: AsyncSession, acting_owner_user_id: int | None) -> Filed:
+    """Files the notes it is given as one batch of the reader's."""
+
+    async def file(*notes: str, change_type: str = NOTE) -> list[PendingChange]:
+        rows = await change_queue.propose_many(
+            async_db_session,
+            change_type,
+            [{"text": n} for n in notes],
+            owner_user_id=acting_owner_user_id,
+        )
+        await async_db_session.commit()
+        return rows
+
+    return file
+
+
+@pytest.fixture
+def card_of(hx_user: TestClient) -> Callable[..., str]:
+    """The card of a change whose type describes it as the rows it is given."""
+
+    def card(*rows: ChangeDisplayRow) -> str:
+        async def described(
+            db: AsyncSession, payloads: list[Any], owner: int | None
+        ) -> list[list[ChangeDisplayRow]]:
+            return [list(rows) for _ in payloads]
+
+        with note_type(LETTER, describe=described):
+            change_id = _propose(hx_user, "x", LETTER)
+            return hx_user.get(f"/partials/changes/{change_id}").text
+
+    return card
 
 
 # Each test makes the one request it is about: a test that shows a card and
@@ -71,14 +120,7 @@ def test_a_card_shows_the_change_and_its_actions(hx_user: TestClient) -> None:
 def test_a_card_names_who_proposed_it(hx_user: TestClient) -> None:
     """A card filed by an outside assistant says which one, so it never
     reads as the app's own assistant's."""
-    change_id = hx_user.post(
-        "/api/v1/changes",
-        json={
-            "change_type": NOTE,
-            "payload": {"text": "hi"},
-            "proposed_by_agent": "mcp:claude-code",
-        },
-    ).json()["id"]
+    change_id = _propose(hx_user, "hi", agent="mcp:claude-code")
 
     card = hx_user.get(f"/partials/changes/{change_id}")
 
@@ -121,33 +163,84 @@ def test_rejecting_runs_nothing(hx_user: TestClient) -> None:
 {%- if include_auth %}
 
 
-async def test_another_users_card_cannot_be_approved(
-    hx_user: TestClient, async_db_session: AsyncSession, user_factory: Any
-) -> None:
-    other = await user_factory()
-    row = await change_queue.propose(
-        async_db_session, NOTE, {"text": "theirs"}, owner_user_id=other.id
-    )
-    await async_db_session.commit()
+@pytest.fixture
+async def theirs(
+    async_db_session: AsyncSession, user_factory: Any, files: Any
+) -> AsyncIterator[list[PendingChange]]:
+    """Letters waiting for another user, one filed alone and then a batch of
+    two, which their owner could edit, look at and decide."""
+    key = await files.put(b"\xff\xd8\xff page", content_type="image/jpeg")
 
-    response = hx_user.post(f"/partials/changes/{row.id}/approve")
+    async def where(db: AsyncSession, payload: Any, owner: int | None) -> list[str]:
+        return [key]
+
+    other = (await user_factory()).id
+    text = {"text": "theirs"}
+    with note_type(LETTER, payload_model=LetterPayload, editable=True, scan=where):
+        alone = await change_queue.propose(
+            async_db_session, LETTER, text, owner_user_id=other
+        )
+        rows = await change_queue.propose_many(
+            async_db_session, LETTER, [text, text], owner_user_id=other
+        )
+        await async_db_session.commit()
+        rows = [alone, *rows]
+        yield rows
+        for row in rows:
+            await async_db_session.refresh(row)
+        assert {(row.status, row.payload["text"]) for row in rows} == {
+            ("pending", "theirs")
+        }
+        assert executed == []
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", "{id}/approve"),
+        ("POST", "{id}/reject"),
+        ("GET", "{id}/edit"),
+        ("POST", "{id}/edit"),
+        ("GET", "{id}/scan"),
+        ("POST", "batch/{batch}/approve"),
+        ("POST", "batch/{batch}/reject"),
+    ],
+)
+def test_nothing_is_done_to_another_users_card(
+    hx_user: TestClient, theirs: list[PendingChange], method: str, path: str
+) -> None:
+    where = path.format(id=theirs[0].id, batch=theirs[1].batch_id)
+
+    response = hx_user.request(
+        method, f"/partials/changes/{where}", data={"text": "mine now"}
+    )
 
     assert response.status_code == 404
-    assert executed == []
+    assert "theirs" not in response.text
 
 
-async def test_another_users_card_reads_as_gone(
-    hx_user: TestClient, async_db_session: AsyncSession, user_factory: Any
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "{id}"),
+        ("GET", "batch/{batch}"),
+        ("GET", f"kind/{LETTER}"),
+        ("POST", f"kind/{LETTER}/approve"),
+        ("POST", f"kind/{LETTER}/reject"),
+    ],
+)
+def test_another_users_card_reads_as_gone(
+    hx_user: TestClient, theirs: list[PendingChange], method: str, path: str
 ) -> None:
     """Shown as a card no longer there, the answer a missing one gets: it
     never confirms the other user's card exists."""
-    other = await user_factory()
-    row = await change_queue.propose(
-        async_db_session, NOTE, {"text": "theirs"}, owner_user_id=other.id
-    )
-    await async_db_session.commit()
+    where = path.format(id=theirs[0].id, batch=theirs[1].batch_id)
 
-    response = hx_user.get(f"/partials/changes/{row.id}")
+    response = hx_user.request(
+        method,
+        f"/partials/changes/{where}",
+        data={"change_ids": [str(row.id) for row in theirs]},
+    )
 
     assert response.status_code == 200
     one(response.text, "[data-card-missing]")
@@ -189,19 +282,11 @@ def test_a_decided_card_folds_to_its_line_and_says_why(hx_user: TestClient) -> N
 
 
 async def test_a_batch_folds_rows_that_differ_only_in_their_first_line(
-    hx_user: TestClient,
-    async_db_session: AsyncSession,
-    acting_owner_user_id: int | None,
+    hx_user: TestClient, batch: Filed
 ) -> None:
     """Identical changes read once, with a skip for all of them that ticks
     each row's own (the form reads only those); the rows stay behind it."""
-    rows = await _propose_batch(
-        async_db_session,
-        acting_owner_user_id,
-        "first | same",
-        "second | same",
-        "third | other",
-    )
+    rows = await batch("first | same", "second | same", "third | other")
 
     card = hx_user.get(f"/partials/changes/batch/{rows[0].batch_id}").text
 
@@ -214,11 +299,9 @@ async def test_a_batch_folds_rows_that_differ_only_in_their_first_line(
 
 
 async def test_a_batch_card_offers_a_skip_per_waiting_row(
-    hx_user: TestClient,
-    async_db_session: AsyncSession,
-    acting_owner_user_id: int | None,
+    hx_user: TestClient, batch: Filed
 ) -> None:
-    rows = await _propose_batch(async_db_session, acting_owner_user_id, "keep", "veto")
+    rows = await batch("keep", "veto")
 
     card = hx_user.get(f"/partials/changes/batch/{rows[0].batch_id}")
 
@@ -227,15 +310,12 @@ async def test_a_batch_card_offers_a_skip_per_waiting_row(
 
 
 async def test_a_batch_approves_all_but_the_vetoed_rows(
-    hx_user: TestClient,
-    async_db_session: AsyncSession,
-    acting_owner_user_id: int | None,
+    hx_user: TestClient, batch: Filed
 ) -> None:
-    rows = await _propose_batch(async_db_session, acting_owner_user_id, "keep", "veto")
-    batch = rows[0].batch_id
+    rows = await batch("keep", "veto")
 
     resolved = hx_user.post(
-        f"/partials/changes/batch/{batch}/approve",
+        f"/partials/changes/batch/{rows[0].batch_id}/approve",
         data={"exclude_ids": [str(rows[1].id)]},
     )
 
@@ -256,10 +336,7 @@ def test_an_editable_card_opens_its_form_prefilled(hx_user: TestClient) -> None:
         edits=("text", "kind"),
         choices={"kind": KINDS},
     ):
-        change_id = hx_user.post(
-            "/api/v1/changes",
-            json={"change_type": LETTER, "payload": {"text": "hi", "to": "box"}},
-        ).json()["id"]
+        change_id = _propose(hx_user, "hi", LETTER, to="box")
         card = hx_user.get(f"/partials/changes/{change_id}").text
         form = hx_user.get(f"/partials/changes/{change_id}/edit").text
 
@@ -284,9 +361,7 @@ def test_saving_the_form_redraws_every_copy_of_the_card(hx_user: TestClient) -> 
     thread's and the waiting list's) fetches itself again; a revision the
     contract refuses comes back to the form with why, as typed."""
     with note_type(LETTER, payload_model=LetterPayload, editable=True):
-        change_id = hx_user.post(
-            "/api/v1/changes", json={"change_type": LETTER, "payload": {"text": "hi"}}
-        ).json()["id"]
+        change_id = _propose(hx_user, "hi", LETTER)
         url = f"/partials/changes/{change_id}"
         card = hx_user.get(url).text
         refused = hx_user.post(f"{url}/edit", data={"text": "hi", "to": "x" * 21})
@@ -312,12 +387,7 @@ def test_saving_a_row_of_a_kind_redraws_the_card_it_folds_into(
     and that card listens for it (it never redrew, listening for a url no
     edit sent)."""
     with note_type(LETTER, payload_model=LetterPayload, editable=True):
-        first, _second = (
-            hx_user.post(
-                "/api/v1/changes", json={"change_type": LETTER, "payload": {"text": t}}
-            ).json()["id"]
-            for t in ("one", "two")
-        )
+        first, _second = (_propose(hx_user, note, LETTER) for note in ("one", "two"))
         review = hx_user.get("/partials/changes").text
         saved = hx_user.post(
             f"/partials/changes/{first}/edit", data={"text": "uno", "to": ""}
@@ -333,9 +403,7 @@ def test_a_kind_down_to_one_row_redraws_as_its_own_card(hx_user: TestClient) -> 
     """The others decided elsewhere, the one left redraws as the list would
     draw it: its own card, not a batch of one."""
     with note_type(LETTER, payload_model=LetterPayload, editable=True):
-        hx_user.post(
-            "/api/v1/changes", json={"change_type": LETTER, "payload": {"text": "one"}}
-        )
+        _propose(hx_user, "one", LETTER)
         redrawn = hx_user.get(f"/partials/changes/kind/{LETTER}").text
 
     one(redrawn, "[data-change]")
@@ -343,10 +411,7 @@ def test_a_kind_down_to_one_row_redraws_as_its_own_card(hx_user: TestClient) -> 
 
 
 async def test_a_card_shows_the_pictures_its_type_names(
-    hx_user: TestClient,
-    async_db_session: AsyncSession,
-    acting_owner_user_id: int | None,
-    files: Any,
+    hx_user: TestClient, files: Any
 ) -> None:
     """``scan``: a card that carries pictures (a scanned page, a photo) draws
     each one its rows mark, served from where its type says it is stored."""
@@ -358,18 +423,16 @@ async def test_a_card_shows_the_pictures_its_type_names(
     async def pictured(
         db: AsyncSession, payloads: list[Any], owner: int | None
     ) -> list[list[ChangeDisplayRow]]:
-        pages = [ChangeDisplayRow(label="Page", value=str(n), scan=True) for n in (1, 2)]
+        pages = [
+            ChangeDisplayRow(label="Page", value=str(n), scan=True) for n in (1, 2)
+        ]
         return [[*rows, *pages] for rows in await _describe(db, payloads, owner)]
 
     async def where(db: AsyncSession, payload: Any, owner: int | None) -> list[str]:
         return keys
 
     with note_type(LETTER, describe=pictured, scan=where):
-        row = await change_queue.propose(
-            async_db_session, LETTER, {"text": "two pages"}, owner_user_id=acting_owner_user_id
-        )
-        await async_db_session.commit()
-        url = f"/partials/changes/{row.id}"
+        url = f"/partials/changes/{_propose(hx_user, 'two pages', LETTER)}"
         card = hx_user.get(url).text
         second = hx_user.get(f"{url}/scan", params={"page": 1})
         past = hx_user.get(f"{url}/scan", params={"page": 2})
@@ -382,42 +445,16 @@ async def test_a_card_shows_the_pictures_its_type_names(
     assert past.status_code == 404
 
 
-async def _card_of(
-    client: TestClient,
-    db: AsyncSession,
-    owner: int | None,
-    rows: list[ChangeDisplayRow],
-) -> str:
-    """The card of a change whose type describes it as ``rows``."""
-
-    async def described(
-        db: AsyncSession, payloads: list[Any], owner: int | None
-    ) -> list[list[ChangeDisplayRow]]:
-        return [rows for _ in payloads]
-
-    with note_type(LETTER, describe=described):
-        row = await change_queue.propose(db, LETTER, {"text": "x"}, owner_user_id=owner)
-        await db.commit()
-        return client.get(f"/partials/changes/{row.id}").text
-
-
-async def test_a_card_reads_its_first_line_as_its_subject(
-    hx_user: TestClient,
-    async_db_session: AsyncSession,
-    acting_owner_user_id: int | None,
+def test_a_card_reads_its_first_line_as_its_subject(
+    card_of: Callable[..., str],
 ) -> None:
     """The first line is what the card is about; the lines after it are
     what will change, the changing part marked (an arrow's target, what
     leads a "head · rest" line), each with its note under it."""
-    card = await _card_of(
-        hx_user,
-        async_db_session,
-        acting_owner_user_id,
-        [
-            ChangeDisplayRow(label="Payment", value="$3.99 · Market"),
-            ChangeDisplayRow(label="Category", value="None → Groceries"),
-            ChangeDisplayRow(label="Amount", value="$5.00 · twice", note="why"),
-        ],
+    card = card_of(
+        ChangeDisplayRow(label="Payment", value="$3.99 · Market"),
+        ChangeDisplayRow(label="Category", value="None → Groceries"),
+        ChangeDisplayRow(label="Amount", value="$5.00 · twice", note="why"),
     )
 
     assert text(one(card, "[data-subject]")) == "$3.99 · Market"
@@ -429,60 +466,39 @@ async def test_a_card_reads_its_first_line_as_its_subject(
     assert text(one(card, "[data-fact-note]")) == "why"
 
 
-async def test_a_card_wears_the_face_its_provider_gives_it(
-    hx_user: TestClient,
-    async_db_session: AsyncSession,
-    acting_owner_user_id: int | None,
-    monkeypatch: pytest.MonkeyPatch,
+def test_a_card_wears_the_face_its_provider_gives_it(
+    card_of: Callable[..., str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A service that knows what a card is about gives it a face beside its
     subject (``face_provider``), every card of a list in one call."""
-    from app.components.web_frontend.routes.partials import changes
-
     asked: list[int] = []
 
     async def faces(
-        db: AsyncSession, rows: list[change_queue.PendingChange]
+        db: AsyncSession, rows: list[PendingChange]
     ) -> dict[int, dict[str, Any]]:
         asked.append(len(rows))
         return {row.id: {"name": "Market"} for row in rows if row.id}
 
     monkeypatch.setattr(changes, "FACES", [])
     changes.face_provider(faces)
-    card = await _card_of(
-        hx_user,
-        async_db_session,
-        acting_owner_user_id,
-        [ChangeDisplayRow(label="Payment", value="lunch")],
-    )
+    card = card_of(ChangeDisplayRow(label="Payment", value="lunch"))
 
     assert one(card, "[data-subject]").getprevious().get("data-avatar") == "M"
     assert asked == [1]
 
 
 @pytest.mark.parametrize("reader", [None, "/read/{}"])
-async def test_a_card_draws_the_page_its_claim_was_read_off(
-    hx_user: TestClient,
-    async_db_session: AsyncSession,
-    acting_owner_user_id: int | None,
-    monkeypatch: pytest.MonkeyPatch,
-    reader: str | None,
+def test_a_card_draws_the_page_its_claim_was_read_off(
+    card_of: Callable[..., str], monkeypatch: pytest.MonkeyPatch, reader: str | None
 ) -> None:
     """A citation the reader can check where they decide: the page itself,
     opening the app's document reader where it has one, else the page."""
-    from app.components.web_frontend.routes.partials import changes
-
     monkeypatch.setattr(changes, "document_reader", reader.format if reader else None)
     # Whether a page has a picture is its own test; this one draws it.
     monkeypatch.setattr(changes, "pictured", None)
-    card = await _card_of(
-        hx_user,
-        async_db_session,
-        acting_owner_user_id,
-        [
-            ChangeDisplayRow(label="Letter", value="a bill"),
-            ChangeDisplayRow(label="Due", value="Jul 1", document_id=7, page=2),
-        ],
+    card = card_of(
+        ChangeDisplayRow(label="Letter", value="a bill"),
+        ChangeDisplayRow(label="Due", value="Jul 1", document_id=7, page=2),
     )
 
     page = one(card, "[data-change] img[data-page]")
@@ -495,19 +511,13 @@ async def test_a_card_draws_the_page_its_claim_was_read_off(
 
 
 @pytest.mark.parametrize("drawn", [True, False])
-async def test_a_page_with_no_picture_is_not_drawn(
-    hx_user: TestClient,
-    async_db_session: AsyncSession,
-    acting_owner_user_id: int | None,
-    monkeypatch: pytest.MonkeyPatch,
-    drawn: bool,
+def test_a_page_with_no_picture_is_not_drawn(
+    card_of: Callable[..., str], monkeypatch: pytest.MonkeyPatch, drawn: bool
 ) -> None:
     """A mail is filed as its text, with no page to picture: its card cites
     the lines it was read from and draws no broken image, but still opens
     the mail. The app says which documents have pictures, for a whole list
     in one call (``pictured``)."""
-    from app.components.web_frontend.routes.partials import changes
-
     asked: list[list[int]] = []
 
     async def pictured(db: AsyncSession, document_ids: list[int]) -> set[int]:
@@ -516,14 +526,9 @@ async def test_a_page_with_no_picture_is_not_drawn(
 
     monkeypatch.setattr(changes, "pictured", pictured)
     monkeypatch.setattr(changes, "document_reader", lambda d: f"/documents/{d}/read")
-    card = await _card_of(
-        hx_user,
-        async_db_session,
-        acting_owner_user_id,
-        [
-            ChangeDisplayRow(label="Letter", value="a bill"),
-            ChangeDisplayRow(label="Due", value="Jul 1", document_id=7, page=2),
-        ],
+    card = card_of(
+        ChangeDisplayRow(label="Letter", value="a bill"),
+        ChangeDisplayRow(label="Due", value="Jul 1", document_id=7, page=2),
     )
 
     opens = one(card, '[data-change] button[aria-label="Open the document at page 2"]')
@@ -534,9 +539,7 @@ async def test_a_page_with_no_picture_is_not_drawn(
 
 
 async def test_a_folded_group_says_what_its_rows_come_to(
-    hx_user: TestClient,
-    async_db_session: AsyncSession,
-    acting_owner_user_id: int | None,
+    hx_user: TestClient, batch: Filed
 ) -> None:
     """Seventy-one of the same change read once, with the total of their
     amounts and the dates they span."""
@@ -560,13 +563,7 @@ async def test_a_folded_group_says_what_its_rows_come_to(
         ]
 
     with note_type(LETTER, describe=described):
-        rows = await change_queue.propose_many(
-            async_db_session,
-            LETTER,
-            [{"text": "a"}, {"text": "b"}],
-            owner_user_id=acting_owner_user_id,
-        )
-        await async_db_session.commit()
+        rows = await batch("a", "b", change_type=LETTER)
         card = hx_user.get(f"/partials/changes/batch/{rows[0].batch_id}").text
 
     group = one(card, "[data-change-group]")
@@ -575,24 +572,14 @@ async def test_a_folded_group_says_what_its_rows_come_to(
 
 
 async def test_card_views_and_waiting_cards_return_typed_models(
-    async_db_session: AsyncSession,
-    acting_owner_user_id: int | None,
+    async_db_session: AsyncSession, acting_owner_user_id: int | None, batch: Filed
 ) -> None:
     """Change cards pass typed view models instead of plain dicts."""
-    from app.components.web_frontend.routes.partials.changes import CardView, card_views
-    from app.components.web_frontend.routes.partials.changes_queue import (
-        BatchCard,
-        CardGroup,
-        waiting_cards,
-    )
-
     solo_row = await change_queue.propose(
         async_db_session, NOTE, {"text": "solo"}, owner_user_id=acting_owner_user_id
     )
     await async_db_session.commit()
-    batch_rows = await _propose_batch(
-        async_db_session, acting_owner_user_id, "first | same", "second | same"
-    )
+    batch_rows = await batch("first | same", "second | same")
 
     (view,) = await card_views(async_db_session, [solo_row])
     assert isinstance(view, CardView)
@@ -604,14 +591,14 @@ async def test_card_views_and_waiting_cards_return_typed_models(
     assert all(isinstance(card, CardView | BatchCard) for card in cards)
     solo = next(c for c in cards if isinstance(c, CardView))
     assert solo.id == solo_row.id
-    batch = next(c for c in cards if isinstance(c, BatchCard))
-    assert batch.batch_id == batch_rows[0].batch_id
-    assert batch.pending is True
-    assert batch.outcome is None
-    assert all(isinstance(r, CardView) for r in batch.rows)
-    assert all(isinstance(g, CardGroup) for g in batch.groups)
-    assert len(batch.groups) == 1
-    assert len(batch.groups[0].rows) == 2
+    filed = next(c for c in cards if isinstance(c, BatchCard))
+    assert filed.batch_id == batch_rows[0].batch_id
+    assert filed.pending is True
+    assert filed.outcome is None
+    assert all(isinstance(r, CardView) for r in filed.rows)
+    assert all(isinstance(g, CardGroup) for g in filed.groups)
+    assert len(filed.groups) == 1
+    assert len(filed.groups[0].rows) == 2
 
 
 def test_a_card_without_pictures_has_none_to_serve(hx_user: TestClient) -> None:
@@ -627,33 +614,27 @@ def test_approving_a_card_runs_its_follow_up(hx_user: TestClient) -> None:
         followed.append(result["noted"])
 
     with note_type(LETTER, after_commit=follow):
-        change_id = hx_user.post(
-            "/api/v1/changes", json={"change_type": LETTER, "payload": {"text": "hi"}}
-        ).json()["id"]
+        change_id = _propose(hx_user, "hi", LETTER)
         hx_user.post(f"/partials/changes/{change_id}/approve")
 
     assert followed == ["hi"]
 
 
 async def test_the_review_list_holds_only_what_waits(
-    hx_user: TestClient,
-    async_db_session: AsyncSession,
-    acting_owner_user_id: int | None,
+    hx_user: TestClient, batch: Filed
 ) -> None:
     waiting = _propose(hx_user, "waiting")
     done = _propose(hx_user, "done")
     hx_user.post(f"/partials/changes/{done}/approve")
-    rows = await _propose_batch(
-        async_db_session, acting_owner_user_id, "first", "second"
-    )
+    rows = await batch("first", "second")
 
     review = hx_user.get("/partials/changes")
 
     assert f"/partials/changes/{waiting}/approve" in review.text
     assert f"/partials/changes/{done}/" not in review.text
-    (batch,) = select(review.text, "[data-change-batch]")
-    assert batch.get("id") == f"batch-{rows[0].batch_id}"
-    assert text(batch).index("first") < text(batch).index("second")
+    (card,) = select(review.text, "[data-change-batch]")
+    assert card.get("id") == f"batch-{rows[0].batch_id}"
+    assert text(card).index("first") < text(card).index("second")
 
 {%- if include_ai %}
 
@@ -700,70 +681,57 @@ async def test_approving_a_kind_takes_only_the_rows_shown(
 
 # The chat surface ships with the AI service; the cards it draws are the
 # queue's, which finance has without it.
-def test_a_chat_reply_carries_the_cards_its_tools_proposed() -> None:
-    from app.components.web_frontend import chat_surface
-    from app.components.web_frontend.chat_surface import ChatSurface
-
-    trace = [
-        {
-            "tool": "propose",
-            "component": {"kind": "pending_change", "pending_change_id": 7},
-        },
-        {
-            "tool": "propose_many",
-            "component": {"kind": "pending_change_batch", "batch_id": "b1"},
-        },
-        {
-            "tool": "pending",
-            "component": [{"kind": "pending_change", "pending_change_id": 7}],
-        },
-        {"tool": "search", "result": "3 hits"},
-    ]
+@pytest.mark.parametrize(
+    ("trace", "cards"),
+    [
+        (
+            [
+                {
+                    "tool": "propose",
+                    "component": {"kind": "pending_change", "pending_change_id": 7},
+                },
+                {
+                    "tool": "propose_many",
+                    "component": {"kind": "pending_change_batch", "batch_id": "b1"},
+                },
+                {
+                    "tool": "pending",
+                    "component": [{"kind": "pending_change", "pending_change_id": 7}],
+                },
+                {"tool": "search", "result": "3 hits"},
+            ],
+            ["7", "batch/b1"],
+        ),
+        # Kept before results carried their card's identity (``component``):
+        # the clipped result leads with it, so it survives the clip that cut
+        # the rest to invalid JSON.
+        (
+            [
+                {
+                    "tool": "propose",
+                    "result": '{"pending_change_id": 12, "display": [{"label": "No',
+                },
+                {"tool": "propose_many", "result": '{"batch_id": "b9", "items": [{"id'},
+                {"tool": "save_memory", "result": '{"pending_change_id": 13}'},
+            ],
+            ["12", "batch/b9", "13"],
+        ),
+    ],
+    ids=["named", "clipped"],
+)
+def test_a_chat_reply_carries_the_cards_its_tools_proposed(
+    trace: list[dict[str, Any]], cards: list[str]
+) -> None:
     message = SimpleNamespace(
         id="m1",
         role=SimpleNamespace(value="assistant"),
         content="Filed it.",
         metadata={"tool_trace": trace},
     )
-
     mount = ChatSurface(path="/chat", user="0", surface="app")
+
     shaped = chat_surface.settled(mount, message, "c1")
 
-    assert shaped["changes"] == [
-        "/partials/changes/7",
-        "/partials/changes/batch/b1",
-    ]
-
-
-def test_a_card_is_found_in_a_result_clipped_before_markers() -> None:
-    """A trace kept before results carried their card's identity (the
-    ``component`` marker) holds only the clipped result: the identity leads
-    it, so it survives the clip that cut the rest to invalid JSON."""
-    from app.components.web_frontend import chat_surface
-    from app.components.web_frontend.chat_surface import ChatSurface
-
-    trace = [
-        {
-            "tool": "propose",
-            "result": '{"pending_change_id": 12, "display": [{"label": "No',
-        },
-        {"tool": "propose_many", "result": '{"batch_id": "b9", "items": [{"id'},
-        {"tool": "save_memory", "result": '{"pending_change_id": 13}'},
-    ]
-    message = SimpleNamespace(
-        id="m1",
-        role=SimpleNamespace(value="assistant"),
-        content="Filed it.",
-        metadata={"tool_trace": trace},
-    )
-
-    mount = ChatSurface(path="/chat", user="0", surface="app")
-    shaped = chat_surface.settled(mount, message, "c1")
-
-    assert shaped["changes"] == [
-        "/partials/changes/12",
-        "/partials/changes/batch/b9",
-        "/partials/changes/13",
-    ]
+    assert shaped["changes"] == [f"/partials/changes/{card}" for card in cards]
 {%- endif %}
 {% endif %}

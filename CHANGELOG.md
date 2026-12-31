@@ -697,6 +697,15 @@
 - **A meeting that ends while Illiana's live call is being opened again
   ends.** The new call came up with nothing left to close it, so it stayed
   open and the meeting waited on it for good. It is hung up as it comes up.
+- **`aegis add` copies only what the project's options call for.** Adding
+  `ai[sqlite,voice]` to a project without the web frontend copied in the
+  tests of the Overseer voice pages, and adding AI on LangChain copied the
+  Pydantic AI chat engine and its tests: each imports what the project does
+  not have, so its test run stopped before it began. Adding the web frontend
+  also brought pages of options that were off.
+- **The API Load Testing page of a small project's docs is there.** A project
+  with no scheduler, worker, database or cache had it in its menu and not on
+  disk.
 
 ## [0.23.1] - 2026-12-23
 

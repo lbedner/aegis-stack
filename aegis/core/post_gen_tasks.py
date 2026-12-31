@@ -15,7 +15,6 @@ from typing import Any
 import typer
 
 from aegis.constants import (
-    AIFrameworks,
     AnswerKeys,
     WorkerBackends,
 )
@@ -406,7 +405,7 @@ def cleanup_components(project_path: Path, context: dict[str, Any]) -> None:
     # observability / auth / AI / comms / payment / insights is now driven
     # by the Pattern A loop above, sourced from each spec's
     # `files.primary` list, and sub-features by the extras loop above. What
-    # stays inline below: oauth (shared files) and the langchain strip.
+    # stays inline below: oauth (shared files).
 
     # Remove OAuth (social login) files when not selected. Auth-only
     # projects without OAuth still have ``OAuthProvider`` /
@@ -429,28 +428,6 @@ def cleanup_components(project_path: Path, context: dict[str, Any]) -> None:
     # ``ollama_mode`` here: choosing a non-Ollama provider must not strip the
     # ``llm`` command or catalog sync.
 
-    # chat_kit is a pydantic-ai chat engine (imports ``pydantic_ai``); it has
-    # no langchain path, so strip it on langchain. ``spend.recording`` stays:
-    # pricing and the ledger write are framework-neutral and both chat
-    # paths delegate to it.
-    if (
-        is_enabled(AnswerKeys.AI)
-        and context.get(AnswerKeys.AI_FRAMEWORK) != AIFrameworks.PYDANTIC_AI
-    ):
-        remove_dir(project_path, "app/services/ai/domains/chat/chat_kit")
-        remove_dir(project_path, "tests/services/ai/chat_kit")
-        # PydanticAI model + agent construction; the LangChain branch of
-        # providers.py builds its own and never imports these.
-        remove_file(project_path, "app/services/ai/domains/llm/model_factory.py")
-        remove_file(project_path, "app/services/ai/domains/llm/agents.py")
-        remove_file(project_path, "app/services/ai/domains/llm/writer.py")
-        # Probes the pydantic-ai-only modules removed above.
-        remove_file(project_path, "tests/services/ai/test_lazy_openai_imports.py")
-        # A conversation's running summary rides the pydantic-ai history
-        # builder and is written by ``writer``.
-        remove_file(project_path, "app/services/ai/domains/chat/summary.py")
-        remove_file(project_path, "tests/services/ai/test_conversation_summary.py")
-
     # (comms / payment / insights / auth-dashboard primary cleanups handled
     # by the Pattern A loop above.)
 
@@ -466,15 +443,6 @@ def cleanup_components(project_path: Path, context: dict[str, Any]) -> None:
         remove_dir(project_path, "alembic")
         # The model-and-migration skill only applies where alembic exists.
         remove_dir(project_path, ".claude/skills/add-model-and-migration")
-
-    # Clean up empty docs/components directory if no components selected
-    if (
-        not is_enabled(AnswerKeys.SCHEDULER)
-        and not is_enabled(AnswerKeys.WORKER)
-        and not is_enabled(AnswerKeys.DATABASE)
-        and not is_enabled(AnswerKeys.CACHE)
-    ):
-        remove_dir(project_path, "docs/components")
 
 
 def install_dependencies(

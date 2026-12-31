@@ -2,6 +2,8 @@
 they made by hand), each to disconnect, on a page anyone may open rather
 than in Overseer, which is an admin's."""
 
+from typing import Any
+
 from fastapi.testclient import TestClient
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -13,9 +15,15 @@ from tests.web.dom import none, one, select, text
 
 
 @pytest.fixture
-async def connected(async_db_session: AsyncSession, acting_owner_user_id: int | None) -> McpToken:
+async def connected(
+    async_db_session: AsyncSession, acting_owner_user_id: int | None
+) -> McpToken:
     row, _ = await tokens.create(
-        async_db_session, acting_owner_user_id, "Claude Code (my-app)", "read", client_id="c1"
+        async_db_session,
+        acting_owner_user_id,
+        "Claude Code (my-app)",
+        "read",
+        client_id="c1",
     )
     await async_db_session.commit()
     return row
@@ -29,10 +37,8 @@ def test_each_connected_app_is_listed(
 
     (row,) = select(page, "#apps tbody tr")
     assert "Claude Code (my-app)" in text(row)
-
-
-def test_a_fragment_has_no_shell(hx_user: TestClient, connected: McpToken) -> None:
-    none(hx_user.get(APPS).text, "html")
+    # A whole page on a cold load, its content alone for htmx.
+    assert ("<!DOCTYPE html>" in page) is (path_client == "authenticated_client")
 
 
 def test_every_page_links_it(authenticated_client: TestClient) -> None:
@@ -46,7 +52,9 @@ def test_signed_out_it_goes_to_the_login(async_client_with_db: TestClient) -> No
 
 
 def test_nothing_connected_says_so(authenticated_client: TestClient) -> None:
-    none(authenticated_client.get(APPS).text, "#apps tbody tr")
+    apps = one(authenticated_client.get(APPS).text, "#apps")
+    none(apps, "tbody tr")
+    assert "No apps connected" in text(apps)
 
 
 def test_disconnect_asks_first(hx_user: TestClient, connected: McpToken) -> None:
@@ -67,5 +75,14 @@ async def test_disconnected_it_is_refused(
     assert await tokens.live(async_db_session, acting_owner_user_id) == []
 
 
-def test_someone_elses_is_not_found(hx_user: TestClient) -> None:
-    assert hx_user.delete(f"{APPS}/999999").status_code == 404
+async def test_someone_elses_is_not_found(
+    hx_user: TestClient, async_db_session: AsyncSession, user_factory: Any
+) -> None:
+    other = await user_factory()
+    theirs, _ = await tokens.create(async_db_session, other.id, "Theirs", "read")
+    await async_db_session.commit()
+    url = f"{APPS}/{theirs.id}"
+
+    assert hx_user.get(f"{url}/disconnect").status_code == 404
+    assert hx_user.delete(url).status_code == 404
+    assert [t.id for t in await tokens.live(async_db_session, other.id)] == [theirs.id]

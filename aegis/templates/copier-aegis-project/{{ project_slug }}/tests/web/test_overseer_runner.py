@@ -9,7 +9,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 import pytest
-from sqlmodel import col, update
+from sqlmodel import SQLModel, col, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.runner import runs
@@ -33,6 +33,7 @@ from app.services.system.models import ComponentStatus
 from tests._fake_runtime import FakeRuntime, use_runtime
 from tests._runner import PULL, WHERE, a_run, answered, asked, claimed, someone_else
 from tests._session import opens
+from tests.web.conftest import HX
 from tests.web.dom import (
     none,
     one,
@@ -48,6 +49,7 @@ from tests.web.overseer import (
     overseer_with,
     page_html,
     sent_events,
+    sent_html,
 )
 
 PAGE = "/overseer/components/runner"
@@ -60,6 +62,15 @@ RUNS = "#runner-runs > div > table"
 
 
 overseer = overseer_with(RUNNER)
+
+
+async def _put(db: AsyncSession, *rows: SQLModel) -> None:
+    db.add_all(rows)
+    await db.commit()
+
+
+def _drawer(overseer: TestClient, run_id: int | None) -> str:
+    return page_html(overseer, overseer_runner.drawer_url(run_id or 0))
 
 
 def test_a_stack_that_asked_nothing_says_so(overseer: TestClient) -> None:
@@ -181,8 +192,7 @@ async def test_a_run_that_is_back_says_how_it_went(
     result: str,
     tone: str,
 ) -> None:
-    async_db_session.add(a_run(status=DONE, **back))
-    await async_db_session.flush()
+    await _put(async_db_session, a_run(status=DONE, **back))
 
     said = one(page_html(overseer, PAGE), f"{RUNS} tbody [data-tone]")
 
@@ -200,7 +210,7 @@ async def test_a_run_that_stopped_keeps_its_last_step_out_of_the_list(
     await runs.stop(async_db_session, run.subject_kind, [run.subject_id])
 
     [row] = table_text(page_html(overseer, PAGE), RUNS)
-    drawer = page_html(overseer, overseer_runner.drawer_url(run.id or 0))
+    drawer = _drawer(overseer, run.id)
 
     assert row["Result"] == "Failed"
     assert stat(drawer, "Last step") == "Edit app/main.py"
@@ -227,17 +237,15 @@ async def test_the_figures_say_how_the_queue_stands_and_what_the_week_cost(
     """What failed lately stands out, and both it and the cost say over
     how long."""
     now = utcnow()
-    async_db_session.add_all(
-        [
-            a_run(),
-            a_run(status=CLAIMED),
-            a_run(status=CLAIMED),
-            a_run(status=FAILED, finished_at=now),
-            a_run(status=DONE, finished_at=now),
-            RunnerSpend(action="agent", cost=0.25, at=now),
-        ]
+    await _put(
+        async_db_session,
+        a_run(),
+        a_run(status=CLAIMED),
+        a_run(status=CLAIMED),
+        a_run(status=FAILED, finished_at=now),
+        a_run(status=DONE, finished_at=now),
+        RunnerSpend(action="agent", cost=0.25, at=now),
     )
-    await async_db_session.flush()
 
     figures = one(page_html(overseer, PAGE), "#runner-figures")
 
@@ -323,13 +331,11 @@ async def test_runs_asked_in_one_place_of_one_action_fold_into_a_row(
     back = datetime(2026, 11, 18, 12, 0)
     took = {"claimed_at": back - timedelta(seconds=45), "finished_at": back}
     over = {"source": PLACE, "status": DONE, **took}
-    async_db_session.add_all(
-        [
-            a_run(title="First?", result="Yes.", cost=0.25, **over),
-            a_run(title="Second?", result="", cost=0.5, **over),
-        ]
+    await _put(
+        async_db_session,
+        a_run(title="First?", result="Yes.", cost=0.25, **over),
+        a_run(title="Second?", result="", cost=0.5, **over),
     )
-    await async_db_session.flush()
 
     html = page_html(overseer, PAGE)
 
@@ -363,10 +369,10 @@ async def test_a_fold_opens_by_itself_while_a_run_in_it_wants_a_look(
     opened: bool,
 ) -> None:
     done = {"status": DONE, "result": "Yes."}
-    async_db_session.add_all(
-        [a_run(source=PLACE, **done), a_run(source=PLACE, **standing)]
+    await _put(
+        async_db_session,
+        *[a_run(source=PLACE, **done), a_run(source=PLACE, **standing)],
     )
-    await async_db_session.flush()
 
     assert unfolded(page_html(overseer, PAGE), FOLD) is opened
 
@@ -375,8 +381,7 @@ async def test_the_fold_a_run_was_opened_from_stays_open(
     overseer: TestClient, async_db_session: AsyncSession
 ) -> None:
     held = [a_run(source=PLACE, status=DONE, result="Yes.") for _ in range(2)]
-    async_db_session.add_all(held)
-    await async_db_session.flush()
+    await _put(async_db_session, *held)
 
     assert unfolded(page_html(overseer, f"{PAGE}?run={held[0].id}"), FOLD)
 
@@ -386,16 +391,14 @@ async def test_runs_fold_only_with_their_own_action_in_their_own_place(
 ) -> None:
     """Another action's are another row, a lone run stays a row of its
     own with nothing to unfold, and runs that say no place never fold."""
-    async_db_session.add_all(
-        [
-            a_run(source=PLACE, action="ai"),
-            a_run(source=PLACE, action="ai"),
-            a_run(source=PLACE, title="Alone?"),
-            a_run(),
-            a_run(),
-        ]
+    await _put(
+        async_db_session,
+        a_run(source=PLACE, action="ai"),
+        a_run(source=PLACE, action="ai"),
+        a_run(source=PLACE, title="Alone?"),
+        a_run(),
+        a_run(),
     )
-    await async_db_session.flush()
 
     rows = table_rows(page_html(overseer, PAGE), RUNS)
 
@@ -423,8 +426,7 @@ async def test_a_run_is_marked_with_its_agents_icon(
     agent: str | None,
     icon: str,
 ) -> None:
-    async_db_session.add(a_run(agent=agent))
-    await async_db_session.flush()
+    await _put(async_db_session, a_run(agent=agent))
 
     mark = one(page_html(overseer, PAGE), f"{RUNS} tbody img")
 
@@ -454,8 +456,9 @@ async def test_a_fold_is_marked_with_the_agent_its_runs_share(
     agents: tuple[str | None, str | None],
     icon: str,
 ) -> None:
-    async_db_session.add_all([a_run(source=PLACE, agent=agent) for agent in agents])
-    await async_db_session.flush()
+    await _put(
+        async_db_session, *[a_run(source=PLACE, agent=agent) for agent in agents]
+    )
 
     [fold] = table_rows(page_html(overseer, PAGE), RUNS)
 
@@ -466,10 +469,9 @@ async def test_the_drawer_names_the_agent_with_its_runner(
     overseer: TestClient, async_db_session: AsyncSession
 ) -> None:
     run = a_run(runner="laptop", agent="claude", status=DONE, result="Yes.")
-    async_db_session.add(run)
-    await async_db_session.flush()
+    await _put(async_db_session, run)
 
-    html = page_html(overseer, overseer_runner.drawer_url(run.id or 0))
+    html = _drawer(overseer, run.id)
 
     assert stat(html, "Runner") == "laptop · claude"
 
@@ -482,13 +484,16 @@ async def test_the_drawer_says_what_the_agent_did_under_what_came_back(
     db = async_db_session
     run_id = await _finished(db, "Yes.")
     at = datetime(2026, 11, 18, 12, 0, 5)
-    db.add_all(
-        RunnerStep(run_id=run_id, at=at + timedelta(seconds=n), step=step)
-        for n, step in enumerate(("Read app/main.py", "Bash Run the tests"))
+    steps = ("Read app/main.py", "Bash Run the tests")
+    await _put(
+        db,
+        *(
+            RunnerStep(run_id=run_id, at=at + timedelta(seconds=n), step=step)
+            for n, step in enumerate(steps)
+        ),
     )
-    await db.commit()
 
-    html = page_html(overseer, overseer_runner.drawer_url(run_id))
+    html = _drawer(overseer, run_id)
 
     sections = [section.get("id") for section in select(html, "section")]
     assert sections[:2] == ["run-result", "run-steps"]
@@ -503,10 +508,10 @@ async def test_two_owners_runs_in_a_place_of_one_name_stay_apart(
 ) -> None:
     """The page lists every owner's runs, and a place is its owner's."""
     owners = [await someone_else(async_db_session) for _ in range(2)]
-    async_db_session.add_all(
-        [a_run(source=PLACE, owner_user_id=owner) for owner in owners]
+    await _put(
+        async_db_session,
+        *[a_run(source=PLACE, owner_user_id=owner) for owner in owners],
     )
-    await async_db_session.flush()
 
     assert len(table_rows(page_html(overseer, PAGE), RUNS)) == 2
 
@@ -517,8 +522,7 @@ async def test_a_list_cut_short_says_so_and_its_last_fold_counts_what_is_listed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(overseer_runner, "SHOWN", 2)
-    async_db_session.add_all([a_run(source=PLACE) for _ in range(3)])
-    await async_db_session.flush()
+    await _put(async_db_session, *[a_run(source=PLACE) for _ in range(3)])
 
     html = page_html(overseer, PAGE)
 
@@ -543,26 +547,20 @@ async def _finished(db: AsyncSession, result: str, *, ok: bool = True) -> int:
     return run.id or 0
 
 
-async def test_a_row_links_to_its_run_and_no_drawer_is_open_until_then(
-    overseer: TestClient, async_db_session: AsyncSession
-) -> None:
-    run_id = await _finished(async_db_session, "Fixed.")
-
-    listed = page_html(overseer, PAGE)
-
-    link = one(listed, f"{RUNS} tbody a")
-    assert text(link) == "Can the export ship?"
-    assert link.get("href") == f"{PAGE}?run={run_id}"
-    assert one(listed, "[data-drawer-sync]").get("data-drawer-url") == ""
-
-
+@pytest.mark.queryspy(allow_n_plus_one=True)  # the list, then the run opened
 async def test_a_row_opens_its_run_in_the_drawer(
     overseer: TestClient, async_db_session: AsyncSession
 ) -> None:
+    """No drawer is open until then."""
     run_id = await _finished(async_db_session, "Fixed.")
 
-    opened = one(page_html(overseer, f"{PAGE}?run={run_id}"), "[data-drawer-sync]")
+    listed = page_html(overseer, PAGE)
+    link = one(listed, f"{RUNS} tbody a")
+    opened = one(page_html(overseer, link.get("href")), "[data-drawer-sync]")
 
+    assert text(link) == "Can the export ship?"
+    assert link.get("href") == f"{PAGE}?run={run_id}"
+    assert one(listed, "[data-drawer-sync]").get("data-drawer-url") == ""
     assert opened.get("data-drawer-url") == overseer_runner.drawer_url(run_id)
     assert opened.get("data-drawer-param") == overseer_runner.DRAWER_PARAM
 
@@ -577,7 +575,7 @@ async def test_the_drawer_leads_with_what_was_asked_and_what_came_back(
     run_id = await _finished(async_db_session, answer)
     await _timed(async_db_session, run_id)
 
-    html = page_html(overseer, overseer_runner.drawer_url(run_id))
+    html = _drawer(overseer, run_id)
 
     assert text(select(html, "h2")[0]) == "Can the export ship?"
     assert text(one(html, "h2 + p")) == f"Run {run_id} · issue acme/app#12"
@@ -605,7 +603,7 @@ async def test_a_run_still_waiting_opens_with_only_what_is_known(
     one its asker gave no words for is titled by its subject, said once."""
     run = await asked(async_db_session, prompt="Fix the export.")
 
-    html = page_html(overseer, overseer_runner.drawer_url(run.id or 0))
+    html = _drawer(overseer, run.id)
 
     assert text(select(html, "h2")[0]) == "issue acme/app#12"
     assert text(one(html, "h2 + p")) == f"Run {run.id}"
@@ -620,7 +618,7 @@ async def test_a_failed_run_says_why_as_it_was_said(
 ) -> None:
     run_id = await _finished(async_db_session, "error: **not** a repo", ok=False)
 
-    html = page_html(overseer, overseer_runner.drawer_url(run_id))
+    html = _drawer(overseer, run_id)
 
     assert text(one(html, "#run-result [data-answer]")) == "error: **not** a repo"
 
@@ -639,27 +637,26 @@ async def _back_with(db: AsyncSession, unpushed: int) -> int:
     return run.id or 0
 
 
-@pytest.mark.parametrize(
-    ("unpushed", "said"), [(1, "1 commit not on GitHub"), (0, None)]
-)
 async def test_the_drawer_says_what_is_not_pushed_and_offers_to_push_it(
-    overseer: TestClient,
-    async_db_session: AsyncSession,
-    unpushed: int,
-    said: str | None,
+    overseer: TestClient, async_db_session: AsyncSession
 ) -> None:
-    run_id = await _back_with(async_db_session, unpushed)
+    run_id = await _back_with(async_db_session, 1)
 
-    html = page_html(overseer, overseer_runner.drawer_url(run_id))
+    html = _drawer(overseer, run_id)
 
-    if said is None:
-        none(html, "[data-push]")
-        return
-    assert text(one(html, "[data-push] p")) == said
+    assert text(one(html, "[data-push] p")) == "1 commit not on GitHub"
     button = one(html, "[data-push] button")
     assert button.get("hx-post") == overseer_runner.push_url(run_id)
     # Its answer is the drawer it was pressed in, not a modal over it.
     assert button.get("hx-target") == "#drawer-body"
+
+
+async def test_a_run_all_pushed_offers_no_push(
+    overseer: TestClient, async_db_session: AsyncSession
+) -> None:
+    run_id = await _back_with(async_db_session, 0)
+
+    none(_drawer(overseer, run_id), "[data-push]")
 
 
 async def test_pressing_push_asks_it_and_the_drawer_says_it_is_pushing(
@@ -667,9 +664,7 @@ async def test_pressing_push_asks_it_and_the_drawer_says_it_is_pushing(
 ) -> None:
     run_id = await _back_with(async_db_session, 1)
 
-    pressed = overseer.post(
-        overseer_runner.push_url(run_id), headers={"HX-Request": "true"}
-    )
+    pressed = overseer.post(overseer_runner.push_url(run_id), headers=HX)
 
     assert pressed.status_code == 200
     assert "Pushing" in text(one(pressed.text, "[data-push]"))
@@ -702,10 +697,9 @@ async def test_a_push_back_shows_its_pull_request_or_why_not(
     """Its link once done; why it did not push, with the button again."""
     db = async_db_session
     run_id = await _back_with(db, 1)
-    db.add(a_run(action=PUSH, branch=BRANCH, status=status, result=result))
-    await db.commit()
+    await _put(db, a_run(action=PUSH, branch=BRANCH, status=status, result=result))
 
-    html = page_html(overseer, overseer_runner.drawer_url(run_id))
+    html = _drawer(overseer, run_id)
 
     assert result in text(one(html, "[data-push]"))
     assert bool(select(html, "[data-push] button")) is button
@@ -718,38 +712,34 @@ async def test_a_run_pushed_once_stays_pushed_whatever_a_later_push_says(
     that which failed does not take back its pull request's link."""
     db = async_db_session
     run_id = await _back_with(db, 1)
-    link = PULL
-    db.add(a_run(action=PUSH, branch=BRANCH, status=DONE, result=link))
-    await db.commit()
-    db.add(a_run(action=PUSH, branch=BRANCH, status=FAILED, result="rejected"))
-    await db.commit()
+    await _put(db, a_run(action=PUSH, branch=BRANCH, status=DONE, result=PULL))
+    await _put(db, a_run(action=PUSH, branch=BRANCH, status=FAILED, result="rejected"))
 
-    html = page_html(overseer, overseer_runner.drawer_url(run_id))
+    html = _drawer(overseer, run_id)
 
     said = text(one(html, "[data-push]"))
-    assert link in said and "rejected" not in said
+    assert PULL in said and "rejected" not in said
     none(html, "[data-push] button")
 
 
-@pytest.mark.parametrize("going", [True, False])
-async def test_a_going_runs_drawer_follows_it_and_one_back_does_not(
-    overseer: TestClient, async_db_session: AsyncSession, going: bool
+async def test_a_going_runs_drawer_follows_it(
+    overseer: TestClient, async_db_session: AsyncSession
 ) -> None:
-    db = async_db_session
-    run = await claimed(db, await asked(db))
-    if not going:
-        run.status, run.result = DONE, "Yes."
-        await db.commit()
+    run = await claimed(async_db_session, await asked(async_db_session))
 
-    html = page_html(overseer, overseer_runner.drawer_url(run.id or 0))
+    live = one(_drawer(overseer, run.id), "[sse-connect]")
 
-    if not going:
-        none(html, "[sse-connect]")
-        return
-    live = one(html, "[sse-connect]")
     assert live.get("sse-connect") == overseer_runner.events_url(run.id or 0)
     assert live.get("sse-close") == overseer_runner.RUN_DONE
     assert one(live, "[sse-swap]").get("hx-swap") == "innerHTML"
+
+
+async def test_a_run_that_is_back_is_not_followed(
+    overseer: TestClient, async_db_session: AsyncSession
+) -> None:
+    run = await answered(async_db_session, await asked(async_db_session), "Yes.")
+
+    none(_drawer(overseer, run.id), "[sse-connect]")
 
 
 async def test_a_going_runs_drawer_is_sent_as_it_goes(
@@ -759,12 +749,9 @@ async def test_a_going_runs_drawer_is_sent_as_it_goes(
     monkeypatch.setattr(overseer_runner, "get_async_session", opens(db))
     run = await claimed(db, await asked(db))
 
-    (going,) = await sent_events(
-        overseer_runner.drawer_events(run.id or 0, max_frames=1)
-    )
+    sent = await sent_html(overseer_runner.drawer_events(run.id or 0, max_frames=1))
 
-    assert going.startswith(f"event: {overseer_runner.RUN_EVENT}\n")
-    assert "Running" in frame_html(going)
+    assert "Running" in sent[overseer_runner.RUN_EVENT]
 
 
 @pytest.mark.queryspy(allow_n_plus_one=True)  # its stream read before and after
@@ -777,8 +764,7 @@ async def test_a_runs_stream_stays_open_while_its_push_goes(
     monkeypatch.setattr(overseer_runner, "get_async_session", opens(db))
     run_id = await _back_with(db, 1)
     push = a_run(action=PUSH, branch=BRANCH, status=CLAIMED)
-    db.add(push)
-    await db.commit()
+    await _put(db, push)
 
     going = await sent_events(overseer_runner.drawer_events(run_id, max_frames=1))
     assert overseer_runner.RUN_DONE not in "".join(going)
@@ -828,40 +814,41 @@ async def test_a_runs_stream_closes_once_it_is_back(
     assert "Yes." in frame_html(frames[0])
 
 
-@pytest.mark.parametrize("heard", [True, False])
 async def test_the_drawer_shows_the_agents_session_like_a_terminal(
-    overseer: TestClient, async_db_session: AsyncSession, heard: bool
+    overseer: TestClient, async_db_session: AsyncSession
 ) -> None:
-    """Its lines in order, each marked by what it is; a runner that sent
-    none leaves the steps its hooks posted."""
+    """Its lines in order, each marked by what it is, in place of the steps
+    its hooks posted."""
     db = async_db_session
     run = await claimed(db, await asked(db))
-    db.add(RunnerStep(run_id=run.id or 0, step="Bash ls"))
-    if heard:
-        db.add_all(
-            [
-                RunnerStep(
-                    run_id=run.id or 0, kind=CALLED, step='Bash {"command": "ls"}'
-                ),
-                RunnerStep(run_id=run.id or 0, kind=RETURNED, step="README.md"),
-                RunnerStep(run_id=run.id or 0, kind=SAID, step="One file."),
-            ]
-        )
-    await db.commit()
-
-    html = page_html(overseer, overseer_runner.drawer_url(run.id or 0))
-
-    if not heard:
-        none(html, "[data-session]")
-        assert text(one(html, "#run-steps")).endswith("Bash ls")
-        return
-    session = one(html, "[data-session]")
-    assert session.get("data-follow") is not None
-    assert [
-        (line.get("data-kind"), text(line)) for line in select(session, "[data-kind]")
-    ] == [
+    said = [
         (CALLED, 'Bash {"command": "ls"}'),
         (RETURNED, "README.md"),
         (SAID, "One file."),
     ]
+    await _put(
+        db,
+        RunnerStep(run_id=run.id or 0, step="Bash ls"),
+        *(RunnerStep(run_id=run.id or 0, kind=kind, step=step) for kind, step in said),
+    )
+
+    html = _drawer(overseer, run.id)
+
+    session = one(html, "[data-session]")
+    assert session.get("data-follow") is not None
+    lines = select(session, "[data-kind]")
+    assert [(line.get("data-kind"), text(line)) for line in lines] == said
     none(html, "#run-steps")
+
+
+async def test_a_runner_that_sent_no_session_leaves_the_steps(
+    overseer: TestClient, async_db_session: AsyncSession
+) -> None:
+    db = async_db_session
+    run = await claimed(db, await asked(db))
+    await _put(db, RunnerStep(run_id=run.id or 0, step="Bash ls"))
+
+    html = _drawer(overseer, run.id)
+
+    none(html, "[data-session]")
+    assert text(one(html, "#run-steps")).endswith("Bash ls")

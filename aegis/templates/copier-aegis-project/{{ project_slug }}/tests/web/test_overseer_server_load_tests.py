@@ -4,19 +4,50 @@ routes, watch it over SSE, and see the recent ones, the CLI's included."""
 import asyncio
 from typing import Any
 
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
 from app.components.web_frontend import overseer_server_load_tests as load_tests
 from app.services.load_test.api import auth
 from app.services.load_test.api.discovery import describe_routes
-from tests.web import test_overseer_server as server_page
-from tests.web.dom import none, one, select, text, triggers
-from tests.web.overseer import sent_events
+from app.services.system.jobs import JobSnapshot
+from app.services.system.models import ComponentStatus
+from tests.web.dom import one, select, text, triggers
+from tests.web.overseer import (
+    page_html,
+    sent_html,
+    sign_in,
+    status_with,
+)
 
-# The Server page's own sign-in and fetch: this is one of its sections.
-signed_in = server_page.signed_in
-_get = server_page._get
+PAGE = "/overseer/components/backend/load-tests"
+
+
+@pytest.fixture
+def signed_in(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    sign_in(app, monkeypatch, status_with(ComponentStatus(name="backend", message="")))
+    return TestClient(app)
+
+
+@pytest.fixture
+def ran(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The recent runs: none until a test puts them here."""
+    rows: list[dict[str, Any]] = []
+
+    async def recent(limit: int) -> list[dict[str, Any]]:
+        return rows
+
+    monkeypatch.setattr(load_tests, "recent_runs", recent)
+    return rows
+
+
+def _run(path: str, **metrics: Any) -> dict[str, Any]:
+    return {
+        "test_id": "t1",
+        "configuration": {"method": "GET", "path": path},
+        "metrics": metrics,
+    }
 
 
 class FakeRunner:
@@ -69,7 +100,7 @@ class TestStarting:
     ) -> None:
         options = [
             text(o)
-            for o in select(_get(signed_in, "load-tests"), "select[name=route] option")
+            for o in select(page_html(signed_in, PAGE), "select[name=route] option")
         ]
         assert _target(signed_in) in options
         assert not [o for o in options if " /overseer" in o or " /partials" in o]
@@ -124,12 +155,9 @@ class TestStarting:
 
 
 class TestWatching:
-    @pytest.mark.asyncio
     async def test_the_running_list_reads_only_the_jobs_started_here(
-        self, runner: FakeRunner, monkeypatch: pytest.MonkeyPatch
+        self, runner: FakeRunner
     ) -> None:
-        from app.services.system.jobs import JobSnapshot
-
         name = f"{load_tests.JOB_PREFIX}GET /health/"
         job_id = runner.start(name, None)
         load_tests.started_jobs.add(job_id)
@@ -145,8 +173,6 @@ class TestWatching:
     def test_a_running_job_shows_its_progress(
         self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from app.services.system.jobs import JobSnapshot
-
         async def jobs() -> list[JobSnapshot]:
             name = f"{load_tests.JOB_PREFIX}GET /health/"
             return [
@@ -154,95 +180,57 @@ class TestWatching:
             ]
 
         monkeypatch.setattr(load_tests, "load_jobs", jobs)
-        job = one(_get(signed_in, "load-tests"), "#server-load-tests [data-job]")
+        job = one(page_html(signed_in, PAGE), "#server-load-tests [data-job]")
         assert "GET /health/" in text(job) and "40 of 100 requests" in text(job)
 
     def test_the_runs_stream_themselves(self, signed_in: TestClient) -> None:
-        live = one(_get(signed_in, "load-tests"), "#server-load-tests-live")
+        live = one(page_html(signed_in, PAGE), "#server-load-tests-live")
         assert live.get("sse-connect") == load_tests.EVENTS
         assert one(live, "[sse-swap]").get("sse-swap") == load_tests.EVENT
 
+    @pytest.mark.parametrize("only", [True, False])
     def test_a_run_that_only_redirected_says_so(
-        self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
+        self, signed_in: TestClient, ran: list[dict[str, Any]], only: bool
     ) -> None:
-        async def runs(limit: int) -> list[dict[str, Any]]:
-            metrics = {"status_codes": {"307": 100}, "only_redirects": True}
-            return [
-                {
-                    "test_id": "t1",
-                    "configuration": {"path": "/health"},
-                    "metrics": metrics,
-                }
-            ]
+        """One redirect among answers is no news: the run reached its route."""
+        codes = {"307": 100} if only else {"200": 99, "307": 1}
+        ran.append(_run("/health", status_codes=codes, only_redirects=only))
+        marks = select(page_html(signed_in, PAGE), "tr[data-detail] [data-redirected]")
+        assert len(marks) == only
 
-        monkeypatch.setattr(load_tests, "recent_runs", runs)
-        one(_get(signed_in, "load-tests"), "tr[data-detail] [data-redirected]")
-
-    def test_a_run_that_reached_its_route_does_not(
-        self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        async def runs(limit: int) -> list[dict[str, Any]]:
-            metrics = {"status_codes": {"200": 99, "307": 1}, "only_redirects": False}
-            return [
-                {
-                    "test_id": "t1",
-                    "configuration": {"path": "/health/"},
-                    "metrics": metrics,
-                }
-            ]
-
-        monkeypatch.setattr(load_tests, "recent_runs", runs)
-        none(_get(signed_in, "load-tests"), "[data-redirected]")
-
-    @pytest.mark.asyncio
     async def test_the_stream_sends_the_runs_only_when_they_change(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, ran: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        async def runs(limit: int) -> list[dict[str, Any]]:
-            return []
-
         async def jobs() -> list[Any]:
             return []
 
-        monkeypatch.setattr(load_tests, "recent_runs", runs)
+        ran.append(_run("/health"))
         monkeypatch.setattr(load_tests, "load_jobs", jobs)
         monkeypatch.setattr(load_tests, "INTERVAL_SECONDS", 0)
-        events = await sent_events(load_tests.events(max_frames=3))
-        assert len(events) == 1 and events[0].startswith(f"event: {load_tests.EVENT}\n")
+        sent = await sent_html(load_tests.events(max_frames=3))
+        assert "/health" in text(
+            one(sent[load_tests.EVENT], "tbody tr:not([data-detail])")
+        )
 
 
 class TestLoadTests:
     def test_lists_recent_runs(
-        self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
+        self, signed_in: TestClient, ran: list[dict[str, Any]]
     ) -> None:
-        async def runs(limit: int) -> list[dict[str, Any]]:
-            return [
-                {
-                    "test_id": "t1",
-                    "configuration": {"method": "GET", "path": "/health"},
-                    "metrics": {
-                        "overall_throughput": 250.0,
-                        "latency_ms_p95": 4.2,
-                        "latency_ms_max": 12.0,
-                        "status_codes": {"200": 98, "500": 2},
-                        "errors": [
-                            {
-                                "request_index": i,
-                                "error_type": "HTTP500",
-                                "message": "boom",
-                            }
-                            for i in range(7)
-                        ],
-                    },
-                }
-            ]
-
-        monkeypatch.setattr(load_tests, "recent_runs", runs)
-        html = _get(signed_in, "load-tests")
-        assert (
-            text(one(html, "tbody tr:not([data-detail])").cssselect("td")[2])
-            == "/health"
+        error = {"request_index": 0, "error_type": "HTTP500", "message": "boom"}
+        ran.append(
+            _run(
+                "/health",
+                overall_throughput=250.0,
+                latency_ms_p95=4.2,
+                latency_ms_max=12.0,
+                status_codes={"200": 98, "500": 2},
+                errors=[error] * 7,
+            )
         )
+        html = page_html(signed_in, PAGE)
+        row = one(html, "tbody tr:not([data-detail])")
+        assert text(select(row, "td")[2]) == "/health"
         detail = text(one(html, "tr[data-detail]"))
         assert "200: 98, 500: 2" in detail
         assert "12.0" in detail
@@ -257,4 +245,4 @@ class TestLoadTests:
             raise ConnectionError("redis down")
 
         monkeypatch.setattr(load_tests, "recent_runs", broken)
-        one(_get(signed_in, "load-tests"), "[data-empty]")
+        one(page_html(signed_in, PAGE), "[data-empty]")

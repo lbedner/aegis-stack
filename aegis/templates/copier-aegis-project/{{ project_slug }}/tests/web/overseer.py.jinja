@@ -52,6 +52,17 @@ def frame_html(frame: str) -> str:
     )
 
 
+async def sent_html(stream: AsyncIterator[str]) -> dict[str, str]:
+    """What a stream sent, each event once: its html."""
+    frames = await sent_events(stream)
+    sent = {
+        frame.split("\n", 1)[0].removeprefix("event: "): frame_html(frame)
+        for frame in frames
+    }
+    assert len(sent) == len(frames)
+    return sent
+
+
 def on_session(app: FastAPI, session: Any) -> None:
     """Every route on ``session``, the test's own: what a route writes is
     what the test reads."""

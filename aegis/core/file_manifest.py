@@ -22,12 +22,10 @@ What R1 does NOT do (deliberately deferred to R2):
 
 Everything else stays inline in ``cleanup_components`` for R1:
 
-* Pattern B sub-feature cleanup (``ai_rag``, oauth, the langchain strip).
-  ``auth_org``, ``ai_voice``, ``ai_evals`` and both persistence groups have
-  since moved to their spec's ``extras``.
+* Pattern B sub-feature cleanup: oauth's shared files. The other options
+  have since moved to their spec's ``extras``.
 * Pattern C cross-spec aggregations (``alembic`` only when no service
-  needs migrations; ``services_card.py`` only when no services;
-  ``docs/components`` only when no components).
+  needs migrations; ``services_card.py`` only when no services).
 * Pattern D worker backend-variant rename + delete-others.
 
 The ``extras`` field on ``FileManifest`` holds the gated groups; init,

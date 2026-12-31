@@ -1,8 +1,21 @@
 """A request kept to replay, for a test: served with its hops, answered
 and kept as the server keeps one (``replays.keep``)."""
 
+from collections.abc import AsyncIterator
+
+import pytest
+
 from app.core import replays
 from app.core.replays import Hop, Recording
+
+
+@pytest.fixture(autouse=True)
+async def fresh() -> AsyncIterator[None]:
+    """None kept before a test, or after it: a file takes it by name
+    (``fresh = _replays.fresh``)."""
+    await replays.reset()
+    yield
+    await replays.reset()
 
 
 async def kept(

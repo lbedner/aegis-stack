@@ -15,7 +15,7 @@ Paths are under the template's `app/` and `tests/`.
 |---|---|---|
 | Rows and Query are shown in dev, or once an admin turns on `OVERSEER_DATABASE_ROWS_ENABLED`; never on a deployed build without auth | `core/exposure.py` `refusal` | `core/test_exposure.py` |
 | Every read checks it, not only the page | `db_rows.require_shown` (called by `page` and `db_query.run`) | `test_db_rows::test_hidden_where_rows_are_not_shown`, `test_db_query::test_hidden_where_rows_are_not_shown` |
-| Query runs only for an admin (`overseer_actor`), every run audited, refused and stopped included | `routes/partials/overseer_database.py` `run_query` | `test_overseer_database::TestQuery`, `test_overseer_admin_gate::test_a_member_is_refused_everywhere` |
+| Query runs only for an admin (`overseer_actor`), every run audited, refused and stopped included | `routes/partials/overseer_database.py` `run_query` | `test_overseer_database_browser::TestQuery`, `test_overseer_admin_gate::test_a_member_is_refused_everywhere` |
 | Every Rows read is audited (`database.rows`), refused and stopped included, as the viewer from where they asked | `overseer_database_browser.rows`, through `SectionRequest.audit` (bound once in `routes/overseer.py` `audited`) | `TestRows::test_every_read_is_audited` |
 | The dev stack publishes its ports on localhost only, and the docs server too (without auth, Overseer is anyone's who reaches it) | `docker-compose.dev.yml.jinja` (`127.0.0.1:`, the webserver's `ports: !override`), `scripts/dev_tasks.py.jinja` | `tests/core/test_dev_ports_localhost.py` |
 
@@ -57,8 +57,8 @@ Paths are under the template's `app/` and `tests/`.
 | Marks the grammar's errors, an unclosed quote, an unknown table. Columns are the database's to check | `static/js/sql-read.js` `problems` | `web/test_sql_read.py`, on real grammar output (`sql_tokens.json`, rebuilt by `sql_tokens.cjs`) |
 | Offers the columns of the tables the statement reads | `sql-read.js` `columnsRead` | `test_sql_read::test_the_columns_offered_are_the_tables_read` |
 | Tabs are kept in this browser only | `static/js/sql.js` `load`/`keep` | `web/test_sql_js.py` |
-| The page scripts share one global scope: no name declared twice | `static/js/*.js` | `test_app_js::test_the_page_scripts_declare_no_name_twice` |
-| No third-party script runs unverified: a CDN script pins its version and hash (`integrity`), CodeMirror ships with the app | `templates/base.html`, `static/js/charts.js`, `static/vendor/codemirror.js` | `test_app_js::test_no_third_party_script_runs_unverified` |
+| The page scripts share one global scope: no name declared twice | `static/js/*.js` | `test_page_scripts::test_the_page_scripts_declare_no_name_twice` |
+| No third-party script runs unverified: a CDN script pins its version and hash (`integrity`), CodeMirror ships with the app | `templates/base.html`, `static/js/charts.js`, `static/vendor/codemirror.js` | `test_page_scripts::test_no_third_party_script_runs_unverified` |
 
 ## What a table says
 

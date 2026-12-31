@@ -1159,7 +1159,6 @@ document.addEventListener('change', (event) => {
   queueScreen();
 });
 
-// The dismissal rules, for the node tests (tests/web/test_app_js.py).
 // The map (_overview_map.html): hovering a node keeps it, its lines and the
 // nodes they join lit, and dims the rest, so "who uses the Database" reads
 // at a glance; leaving it (the window too) lets it go. Kept on the stream's wrapper
@@ -1217,4 +1216,5 @@ const refocus = () => applyMapFocus(document.getElementById('overview-stack'));
 document.body.addEventListener('htmx:afterSwap', refocus);
 document.body.addEventListener('htmx:load', refocus);
 
+// For the node tests (tests/web/test_app_js*.py).
 if (typeof module !== 'undefined') module.exports = { revealTab, placeDropdown, unpin, closesDropdown, outsideClick, dismiss, markCurrent, spanned, inView, splitMatches, mapFocus, pathFocus, sourceColumn, kept, volumeOf };

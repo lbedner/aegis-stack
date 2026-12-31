@@ -3,12 +3,13 @@ each to use or remove, and the models to get, suggested or searched for. The
 library itself is ``tests/components/test_inference_library.py``'s."""
 
 from collections.abc import Generator
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
-from app.components.inference.library import Failed
+from app.components.inference.library import Failed, Shelf
 from app.components.web_frontend import overseer_inference as page
 from app.components.web_frontend import overseer_inference_text as text_page
 from app.services.system.models import ComponentStatus, ComponentStatusType
@@ -21,7 +22,16 @@ API = "/api/v1/inference/models"
 
 
 @pytest.fixture
-def signed_in(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient]:
+def sent(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """``SHELF`` is on the machine, until a test puts another there; what
+    was asked of it."""
+    return shelved(monkeypatch, SHELF)
+
+
+@pytest.fixture
+def signed_in(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch, sent: list[Any]
+) -> Generator[TestClient]:
     healthy = ComponentStatus(
         name="inference", status=ComponentStatusType.HEALTHY, message=""
     )
@@ -54,11 +64,9 @@ def _buttons(html: str, model: str) -> list[str]:
 
 
 def test_the_models_here_are_used_or_removed_but_not_the_one_serving(
-    signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
+    signed_in: TestClient,
 ) -> None:
     pytest.importorskip("app.services.ai.models.llm")  # what stores a selection
-    shelved(monkeypatch, SHELF)
-
     html = _models(signed_in)
 
     assert _buttons(html, "owner/Here-4bit") == ["Use", "Remove"]
@@ -92,19 +100,14 @@ async def test_a_download_moves_on_as_its_host_side_says(
 ) -> None:
     """Never a reading kept from before: each look is the shelf as it is."""
     shelved(monkeypatch, ARRIVING)
-    assert ARRIVING.fetching in [
-        s.fetching for s in [await text_page.library_shelf()] if s
-    ]
+    before = await text_page.library_shelf()
     shelved(monkeypatch, SHELF)
-    now = await text_page.library_shelf()
-    assert now is not None and now.fetching is None
+    after = await text_page.library_shelf()
+    assert before is not None and before.fetching == ARRIVING.fetching
+    assert after is not None and after.fetching is None
 
 
-def test_the_suggested_models_say_whether_they_fit(
-    signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    shelved(monkeypatch, SHELF)
-
+def test_the_suggested_models_say_whether_they_fit(signed_in: TestClient) -> None:
     html = _models(signed_in)
     rows = _rows(html, "inference-offers")
     fits = {name: row["This machine"] for name, row in rows.items()}
@@ -118,10 +121,8 @@ def test_the_suggested_models_say_whether_they_fit(
 
 
 def test_the_models_to_get_are_filtered_and_sorted_in_the_page(
-    signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
+    signed_in: TestClient,
 ) -> None:
-    shelved(monkeypatch, SHELF)
-
     html = _models(signed_in, fits="fits")
 
     form = one(html, "form[data-facets='#inference-offers tbody']")
@@ -159,10 +160,8 @@ def logos(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, tuple[str, ...]]]:
 
 def test_a_model_shows_its_labs_mark_else_its_initial(
     signed_in: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
     logos: list[dict[str, tuple[str, ...]]],
 ) -> None:
-    shelved(monkeypatch, SHELF)
     html = _models(signed_in)
 
     for card in ("library", "offers"):
@@ -183,30 +182,22 @@ def test_the_models_show_without_logos_that_cannot_be_read(
         raise ConnectionRefusedError
 
     monkeypatch.setattr("app.components.web_frontend.chat_surface.marks", down)
-    shelved(monkeypatch, SHELF)
     html = _models(signed_in)
 
     assert select(html, "#inference-library td:first-child [data-avatar]")
     assert not select(html, "#inference-library td:first-child img")
 
 
-def test_each_search_has_its_own_filters(
-    signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_each_search_has_its_own_filters(signed_in: TestClient) -> None:
     """A checklist outlives a swap by its id: one shared by two searches
     would filter the second by the first's makers."""
-    shelved(monkeypatch, SHELF)
     searches = ("found 1", "found-1", "found 通义", "found")
     pages = [_models(signed_in, q=q) for q in searches]
     ids = {select(page, "#inference-offers details")[0].get("id") for page in pages}
     assert len(ids) == 4
 
 
-def test_a_search_replaces_the_suggestions(
-    signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    shelved(monkeypatch, SHELF)
-
+def test_a_search_replaces_the_suggestions(signed_in: TestClient) -> None:
     found = _rows(_models(signed_in, q="found"), "inference-offers")
     assert set(found) == {"Found-4bit"}
     row = found["Found-4bit"]
@@ -214,32 +205,35 @@ def test_a_search_replaces_the_suggestions(
     assert (row["Released"], row["Updated"]) == ("Dec 19, 2026", "Dec 20, 2026")
 
 
-def test_a_search_that_could_not_be_asked_says_so(
-    signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    shelved(monkeypatch, SHELF)
-    down = one(_models(signed_in, q="down"), "#inference-offers [role=alert]")
-    assert "did not answer" in text(down)
+REFUSED = Failed(model="owner/Odd", action="fetch", why="no family it serves")
 
 
+@pytest.mark.parametrize(
+    ("shelf", "query", "says"),
+    [
+        (SHELF, {"q": "down"}, "did not answer"),
+        (
+            SHELF.model_copy(update={"failed": REFUSED}),
+            {},
+            "Could not download owner/Odd: no family it serves",
+        ),
+        (None, {}, "host side is not running"),  # what to start
+    ],
+    ids=["search", "download", "host side"],
+)
 def test_what_could_not_be_done_says_why(
-    signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
+    signed_in: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    shelf: Shelf | None,
+    query: dict[str, str],
+    says: str,
 ) -> None:
-    failed = Failed(model="owner/Odd", action="fetch", why="no family it serves")
-    shelved(monkeypatch, SHELF.model_copy(update={"failed": failed}))
+    shelved(monkeypatch, shelf)
 
-    assert "Could not download owner/Odd: no family it serves" in _models(signed_in)
+    html = _models(signed_in, **query)
 
-
-def test_with_its_host_side_down_it_says_what_to_start(
-    signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    shelved(monkeypatch, None)
-
-    html = _models(signed_in)
-
-    assert "host side is not running" in html
-    assert not select(html, "#inference-offers")
+    assert says in text(one(html, "#overseer-main"))
+    assert bool(select(html, "#inference-offers")) is (shelf is not None)
 
 
 def test_an_engine_without_a_library_keeps_its_table(
@@ -251,11 +245,7 @@ def test_an_engine_without_a_library_keeps_its_table(
     assert not select(html, "#inference-library") + select(html, "#inference-offers")
 
 
-def test_removing_asks_first(
-    signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    sent = shelved(monkeypatch, SHELF)
-
+def test_removing_asks_first(signed_in: TestClient, sent: list[Any]) -> None:
     opener = one(_models(signed_in), "#inference-library [hx-get*=confirm]")
     title, button = asked(signed_in, opener)
 

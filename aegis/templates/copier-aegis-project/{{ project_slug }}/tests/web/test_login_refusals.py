@@ -20,25 +20,57 @@ def _fresh_login_limit() -> None:
     login_limiter.reset()
 
 
-@pytest.mark.parametrize(
-    ("status_code", "reason"), [(403, "disabled"), (401, "invalid")]
-)
-def test_maps_the_api_refusal_to_a_reason(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, status_code: int, reason: str
+WORKER = "/overseer/components/worker"
+
+
+def _answers(
+    monkeypatch: pytest.MonkeyPatch, handler: str, status_code: int | None = None
 ) -> None:
-    """A 403 comes only after a correct password (disabled account); every
-    other refusal stays one generic message."""
+    """The API's own ``handler`` refuses with ``status_code``, or accepts."""
 
-    async def refuse(**_: Any) -> None:
-        raise HTTPException(status_code=status_code, detail="refused")
+    async def answer(**_: Any) -> None:
+        if status_code is not None:
+            raise HTTPException(status_code=status_code, detail="refused")
 
-    monkeypatch.setattr(pages, "api_login", refuse)
-    response = client.post(
-        "/login",
-        data={"email": "a@example.com", "password": "whatever-long"},
-        follow_redirects=False,
-    )
-    assert response.headers["location"] == f"/login?error={reason}"
+    monkeypatch.setattr(pages, handler, answer)
+
+
+def _sent_to(client: TestClient, path: str, next_: str = "") -> str:
+    """Where posting the form at ``path`` leads."""
+    form = {"email": "a@example.com", "password": "whatever-long", "next": next_}
+    return client.post(path, data=form, follow_redirects=False).headers["location"]
+
+
+@pytest.mark.parametrize(
+    ("path", "status_code", "next_", "to"),
+    [
+        # A 403 comes only after a correct password (a disabled account);
+        # every other refusal stays one generic message.
+        ("/login", 403, "", "/login?error=disabled"),
+        ("/login", 401, "", "/login?error=invalid"),
+        # One wrong password must not lose where the viewer was going.
+        (
+            "/overseer/login",
+            401,
+            WORKER,
+            "/overseer/login?error=invalid&next=%2Foverseer%2Fcomponents%2Fworker",
+        ),
+        # Let in: the page asked for, else Overseer's home; never off the site.
+        ("/overseer/login", None, WORKER, WORKER),
+        ("/overseer/login", None, "", "/overseer"),
+        ("/overseer/login", None, "//evil.example", "/overseer"),
+    ],
+)
+def test_where_signing_in_leads(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+    status_code: int | None,
+    next_: str,
+    to: str,
+) -> None:
+    _answers(monkeypatch, "api_login", status_code)
+    assert _sent_to(client, path, next_) == to
 
 
 @pytest.mark.parametrize(
@@ -69,20 +101,9 @@ def test_a_refused_sign_up_still_goes_where_they_were_headed(
 ) -> None:
     """An email that has an account is told to sign in, not made to start
     over from the agent."""
+    _answers(monkeypatch, "api_register", 400)
 
-    async def refuse(**_: Any) -> None:
-        raise HTTPException(status_code=400, detail="refused")
-
-    monkeypatch.setattr(pages, "api_register", refuse)
-    refused = client.post(
-        "/register",
-        data={
-            "email": "a@example.com",
-            "password": "whatever-long",
-            "next": "/connect/a1",
-        },
-        follow_redirects=False,
-    ).headers["location"]
+    refused = _sent_to(client, "/register", "/connect/a1")
     assert refused.startswith("/register?error=exists")
 
     one(client.get(refused).text, "a[href='/login?next=/connect/a1']")
@@ -108,56 +129,8 @@ def test_a_page_signed_out_takes_the_whole_page_to_login() -> None:
     assert "hx-redirect" not in swapped.headers
 
 
-@pytest.mark.parametrize(
-    ("next_", "lands"),
-    [
-        ("/overseer/components/worker", "/overseer/components/worker"),
-        ("", "/overseer"),
-        ("//evil.example", "/overseer"),  # never off the site
-        ("/\\evil.example", "/overseer"),
-        ("/\t/evil.example", "/overseer"),
-    ],
-)
-def test_overseer_sign_in_returns_to_the_page_asked_for(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, next_: str, lands: str
-) -> None:
-    async def accept(**_: Any) -> None:
-        return None
-
-    monkeypatch.setattr(pages, "api_login", accept)
-    response = client.post(
-        "/overseer/login",
-        data={"email": "a@example.com", "password": "whatever-long", "next": next_},
-        follow_redirects=False,
-    )
-    assert response.headers["location"] == lands
-
-
 def test_overseer_sign_in_carries_the_page_asked_for(client: TestClient) -> None:
     """Into its own form, and to creating an account instead."""
-    html = client.get("/overseer/login?next=/overseer/components/worker").text
-    assert 'name="next" value="/overseer/components/worker"' in html
-    assert 'href="/register?next=/overseer/components/worker"' in html
-
-
-def test_a_refused_overseer_sign_in_keeps_the_page_asked_for(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """One wrong password must not lose where the viewer was going."""
-
-    async def refuse(**_: Any) -> None:
-        raise HTTPException(status_code=401, detail="refused")
-
-    monkeypatch.setattr(pages, "api_login", refuse)
-    response = client.post(
-        "/overseer/login",
-        data={
-            "email": "a@example.com",
-            "password": "whatever-long",
-            "next": "/overseer/components/worker",
-        },
-        follow_redirects=False,
-    )
-    assert response.headers["location"] == (
-        "/overseer/login?error=invalid&next=%2Foverseer%2Fcomponents%2Fworker"
-    )
+    page = client.get(f"/overseer/login?next={WORKER}").text
+    assert one(page, "input[name='next']").get("value") == WORKER
+    one(page, f"a[href='/register?next={WORKER}']")

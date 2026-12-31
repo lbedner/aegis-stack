@@ -24,6 +24,14 @@ async def seed_voice_catalog(session: AsyncSession) -> None:
     await session.commit()
 
 
+async def seed_engines(session: AsyncSession) -> None:
+    """The offline catalog, and the live engines that are its models."""
+    from app.services.ai.domains.voice import live_engines
+
+    await seed_voice_catalog(session)
+    assert await live_engines.seed_missing(session)
+
+
 def keep_voice_settings(monkeypatch: Any) -> None:
     """The running settings the call setup and a voice write
     (``profiles.SETUP``, ``profiles.VOICE``, and the voice spoken), put

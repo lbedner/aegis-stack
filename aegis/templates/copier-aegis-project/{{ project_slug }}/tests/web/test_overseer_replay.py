@@ -4,44 +4,37 @@ level, the Server then each service it ran in opened up, each drawn once
 through; the hops as the player's steps and as a list beside it, in the
 order they ran; and the recent requests to pick one from."""
 
-from collections.abc import AsyncIterator
-import json
-
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 import pytest
 
 from app.components.web_frontend import overseer_map, overseer_zoom
 from app.components.web_frontend.overseer_zoom import title_of
-from app.core import edges, exposure, replays
+from app.core import exposure, replays
 from app.core.replays import Hop
 from app.services.system import service_pieces
-from app.services.system.models import ComponentStatus
+from tests import _replays
 from tests._replays import kept
 from tests.web.dom import none, one, select, text
 from tests.web.overseer import page_html, reported_only
-from tests.web.zoomed import DB, auth_opens, zoomable
+from tests.web.zoomed import (
+    DB,
+    INGRESS,
+    ROUTES,
+    auth_opens,
+    nodes,
+    play_steps,
+    recorded,
+    zoomable,
+)
+
+fresh = _replays.fresh
 
 
-@pytest.fixture(autouse=True)
-async def fresh() -> AsyncIterator[None]:
-    await replays.reset()
-    yield
-    await replays.reset()
-
-
-ROUTES = "app/components/backend/api/auth/router.py"
 FACADE = "app/services/auth/service.py"
 QUERIES = "app/services/auth/queries.py"
 SERVER = '[data-play-scene="backend"]'
-INGRESS = ComponentStatus(name="ingress", message="Routing", metadata={})
 AUTH = '[data-play-scene="service_auth"]'
-
-
-async def _recorded(*hops: Hop, status: int = 200) -> replays.Recording:
-    """A request to Auth's route that made ``hops``, the server running
-    the route spanning it, answered with ``status``."""
-    route = Hop((edges.SERVER, "service:auth"), 0.0, 20.0, False, ((ROUTES, 9),))
-    return await kept("/api/v1/auth/me", route, *hops, status=status)
 
 
 def _from(source: str, to: str, at: float, *paths: str, error: bool = False) -> Hop:
@@ -50,26 +43,70 @@ def _from(source: str, to: str, at: float, *paths: str, error: bool = False) -> 
     return Hop((source, to), at, 2.0, error, trail, ["user"] if to == DB else [])
 
 
-def _nodes(scene: object) -> set[str]:
-    return {node.get("data-node") for node in select(scene, "[data-node]")}
+Replayed = tuple[TestClient, str]
 
 
-async def test_a_request_plays_in_through_the_ingress_then_inside_auth(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.fixture
+async def replayed(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> Replayed:
+    """A request in through the ingress, all of it Auth's: a query from a
+    part of Auth's (its users), then a call to Stripe that failed. The
+    client, and its replay's address."""
     client = zoomable(app, monkeypatch, INGRESS)
     auth_opens(monkeypatch)
-    # A query from a part of Auth's (its users): still Auth's, to the Database.
     trail = tuple((path, 1) for path in (ROUTES, FACADE, QUERIES))
     query = Hop(("service:auth", "service:auth.users", DB), 5.0, 2.0, False, trail)
     query.tables.append("user")
-    found = await _recorded(
+    found = await recorded(
         query,
         _from("service:auth", "external:Stripe", 9.0, ROUTES, FACADE, error=True),
     )
-    html = page_html(client, f"/overseer/replay/{found.id}")
+    return client, f"/overseer/replay/{found.id}"
+
+
+async def test_a_request_within_one_service_is_one_scene_with_its_way_in(
+    replayed: Replayed,
+) -> None:
+    """Auth opened up is the whole of it, the way in (the ingress, the
+    Server) drawn ahead of its pieces: only what the request went through,
+    its lanes included."""
+    html = page_html(*replayed)
     player = one(html, "[data-player]")
-    # Speeds said plainly.
+    # No scenes to go between, so no chapters.
+    none(player, "[data-play-chapter]")
+    none(player, SERVER)
+    auth = one(player, AUTH)
+    assert nodes(auth) == {
+        "ingress",
+        "backend",
+        "piece:router",
+        "piece:facade",
+        "piece:queries",
+        "database",
+        "outside:Stripe",
+    }
+    lanes = [text(lane) for lane in select(auth, "[data-lane]")]
+    assert lanes == ["Edge", "Server", "Entry", "Facade", "Data", "Outside"]
+    for source, to in (
+        ("ingress", "backend"),
+        ("backend", "piece:router"),
+        ("piece:router", "piece:facade"),
+        ("piece:queries", "database"),
+        # Answered, it goes back out the way it came.
+        ("piece:router", "backend"),
+        ("backend", "ingress"),
+    ):
+        one(auth, f'path[data-from="{source}"][data-to="{to}"]')
+
+
+async def test_a_replay_is_drawn_once_and_leads_nowhere(replayed: Replayed) -> None:
+    """No map stream (the sidebar keeps its own), nothing on its maps a
+    link, the speeds said plainly, each step in words."""
+    html = page_html(*replayed)
+    player = one(html, "[data-player]")
+    none(html, "#overview-stack")
+    none(player, "[sse-connect]")
+    maps = select(player, "[data-scene-map]")
+    assert maps and all(scene.get("inert") is not None for scene in maps)
     speeds = [text(option) for option in select(player, "[data-play-speed] option")]
     assert speeds == [
         "Real time",
@@ -79,48 +116,22 @@ async def test_a_request_plays_in_through_the_ingress_then_inside_auth(
         "100x slower",
         "1000x slower",
     ]
-    # Drawn once: no map stream (the sidebar keeps its own).
-    none(html, "#overview-stack")
-    none(player, "[sse-connect]")
-    # One screen: all it did was Auth's, so Auth opened up is the whole
-    # of it, the way in (the ingress, the Server) drawn ahead of its pieces;
-    # no scenes to go between, so no chapters.
-    none(player, "[data-play-chapter]")
-    none(player, SERVER)
-    auth = one(player, AUTH)
-    assert float(auth.get("data-play-at")) == 0.0
-    # Its clock is the request's: the way in leads it, staged.
+    one(player, "[data-play-caption]")
+
+
+async def test_it_plays_the_way_in_then_the_request_then_the_way_out(
+    replayed: Replayed,
+) -> None:
+    """In a beat at a time: the ingress, then the Server; then the request
+    at its real timing, from its route; then back out, a beat a part, on
+    its own track (``test_the_way_in_runs_on_two_tracks``)."""
+    html = page_html(*replayed)
+    auth, steps = one(html, AUTH), play_steps(html)
+    # Its clock is the request's, the way in leading it.
     way_in = float(auth.get("data-play-lead"))
     assert 0 < way_in < 20.0
-    assert float(auth.get("data-play-ms")) == 20.0
-    # Drawn at its own height, not stretched to the window.
-    assert "map-fill" not in one(auth, "[data-map]").get("class")
-    # Only what the request went through.
-    assert _nodes(auth) == {
-        "ingress",
-        "backend",
-        "piece:router",
-        "piece:facade",
-        "piece:queries",
-        "database",
-        "outside:Stripe",
-    }
-    one(auth, 'path[data-from="ingress"][data-to="backend"]')
-    one(auth, 'path[data-from="backend"][data-to="piece:router"]')
-    # Only the lanes it went through: the Database beside the code
-    # that queried it.
-    lanes = [text(lane) for lane in select(auth, "[data-lane]")]
-    assert lanes == ["Edge", "Server", "Entry", "Facade", "Data", "Outside"]
-    one(auth, 'path[data-from="piece:router"][data-to="piece:facade"]')
-    one(auth, 'path[data-from="piece:queries"][data-to="database"]')
-    # Shown, not a way off the replay: nothing on its maps is a link.
-    assert all(
-        scene.get("inert") is not None for scene in select(player, "[data-scene-map]")
-    )
-    steps = json.loads(text(one(player, "script[data-play-steps]")))
-    lit = {target: step["state"] for step in steps for target in step["targets"]}
-    # In a beat at a time: the ingress, then the Server; then the request
-    # at its real timing, from its route.
+    assert (float(auth.get("data-play-at")), float(auth.get("data-play-ms"))) == (0, 20)
+
     first = [(step["targets"][0], step["at"]) for step in steps[:3]]
     assert first == [
         (f'{AUTH} [data-node="ingress"]', 0.0),
@@ -128,50 +139,39 @@ async def test_a_request_plays_in_through_the_ingress_then_inside_auth(
         (f'{AUTH} [data-node="piece:router"]', way_in),
     ]
     assert steps[1]["says"] == "Server"
-    # Answered, it goes back out the way it came, a beat a part, on its
-    # own track (``test_the_way_in_runs_on_two_tracks``).
-    one(auth, 'path[data-from="piece:router"][data-to="backend"]')
-    one(auth, 'path[data-from="backend"][data-to="ingress"]')
-    back = [(step["targets"], step["state"], step["at"]) for step in steps[-2:]]
-    assert back == [
-        (
-            [
-                f'{AUTH} [data-node="backend"]',
-                f'{AUTH} [data-link][data-from="piece:router"][data-to="backend"]',
-            ],
-            "active",
-            way_in + 20.0,
-        ),
-        (
-            [
-                f'{AUTH} [data-node="ingress"]',
-                f'{AUTH} [data-link][data-from="backend"][data-to="ingress"]',
-            ],
-            "active",
-            way_in * 1.5 + 20.0,
-        ),
-    ]
+    assert any("Database" in s["says"] and "user" in s["says"] for s in steps)
+    lit = {target: step["state"] for step in steps for target in step["targets"]}
     assert lit[f'{AUTH} [data-node="outside:Stripe"]'] == "failed"
     assert f'{AUTH} [data-link][data-from="piece:queries"][data-to="database"]' in lit
-    # What each step is, in words, under the controls.
-    one(player, "[data-play-caption]")
-    assert any("Database" in s["says"] and "user" in s["says"] for s in steps)
-    # The map has the page; the hops in a list are a view of their own.
+
+    def out(source: str, to: str) -> list[str]:
+        line = f'[data-link][data-from="{source}"][data-to="{to}"]'
+        return [f'{AUTH} [data-node="{to}"]', f"{AUTH} {line}"]
+
+    back = [(step["targets"], step["state"], step["at"]) for step in steps[-2:]]
+    assert back == [
+        (out("piece:router", "backend"), "active", way_in + 20.0),
+        (out("backend", "ingress"), "active", way_in * 1.5 + 20.0),
+    ]
+
+
+async def test_the_hops_in_a_list_are_a_view_of_their_own(
+    replayed: Replayed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, address = replayed
+    html = page_html(client, address)
     none(html, "[data-hops]")
     listed = one(html, "a[data-replay-view]").get("href")
-    assert listed == f"/overseer/replay/{found.id}?view=hops"
+    assert listed == f"{address}?view=hops"
+
     hops = page_html(client, listed)
     none(hops, "[data-player]")
+    assert one(hops, "a[data-replay-view]").get("href") == address
     rows = [text(row) for row in select(hops, "[data-hops] [data-hop]")]
-    assert ["Auth" in rows[0], "Database" in rows[1], "Stripe" in rows[2]] == [
-        True,
-        True,
-        True,
-    ]
+    named = zip(rows, ("Auth", "Database", "Stripe"), strict=True)
+    assert all(part in row for row, part in named), rows
     assert "user" in rows[1]  # the table it queried
     assert rows[1].count(title_of("service_auth")) == 1  # its users are Auth's
-    back = one(hops, "a[data-replay-view]").get("href")
-    assert back == f"/overseer/replay/{found.id}"
     # Each at its line of code, linked while Overseer > Code is on.
     assert one(hops, '[data-hop="1"] a').get("href").startswith("/overseer/code")
     monkeypatch.setattr(exposure, "shown", lambda name: False)
@@ -190,11 +190,11 @@ async def test_the_answer_goes_back_out_in_its_tone(
     failure (5xx) is red."""
     client = zoomable(app, monkeypatch, INGRESS)
     auth_opens(monkeypatch)
-    html = page_html(client, f"/overseer/replay/{(await _recorded(status=status)).id}")
+    html = page_html(client, f"/overseer/replay/{(await recorded(status=status)).id}")
     answer = one(html, "[data-answer]")
     assert (text(answer), answer.get("data-tone")) == (str(status), tone)
     assert text(answer.getparent()).endswith(" 1 hop")
-    steps = json.loads(text(one(html, "script[data-play-steps]")))
+    steps = play_steps(html)
     assert [step["state"] for step in steps[-2:]] == [state, state]
 
 
@@ -205,15 +205,15 @@ async def test_a_hop_the_map_has_no_line_for_is_drawn_as_seen(
     so it gets a line of its own, marked as seen only."""
     client = zoomable(app, monkeypatch)
     reported_only(monkeypatch)  # not what another test registered
-    found = await _recorded(
+    found = await recorded(
         _from("service:auth", DB, 2.0), _from(DB, "external:Stripe", 4.0)
     )
     html = page_html(client, f"/overseer/replay/{found.id}")
     # Past Auth (the Database calling out): the Server opened up shows it,
     # first; no ingress, so straight in.
     scene = one(html, SERVER)
-    assert {"backend", "service_auth"} <= _nodes(scene)
-    assert "ingress" not in _nodes(scene)
+    assert {"backend", "service_auth"} <= nodes(scene)
+    assert "ingress" not in nodes(scene)
     line = one(scene, 'path[data-link][data-from="database"][data-to="outside:Stripe"]')
     assert line.get("data-observed") is not None
     declared = one(
@@ -252,7 +252,7 @@ async def test_the_recent_requests_one_row_a_route_newest_first(
     newest first, each a replay."""
     client = zoomable(app, monkeypatch)
     none(page_html(client, "/overseer/replay"), "[data-route]")
-    first, second = await _recorded(), await _recorded(status=401)
+    first, second = await recorded(), await recorded(status=401)
     await kept("/health/detailed")
     html = page_html(client, "/overseer/replay")
     routes = select(html, "[data-route]")
@@ -276,9 +276,9 @@ async def test_a_request_answered_in_the_server_goes_no_way_out(
     client = zoomable(app, monkeypatch)
     monkeypatch.setattr(overseer_zoom, "pieces_of", lambda subject, model: ([], {}))
     monkeypatch.setattr(service_pieces, "held", lambda subject: [])
-    html = page_html(client, f"/overseer/replay/{(await _recorded()).id}")
+    html = page_html(client, f"/overseer/replay/{(await recorded()).id}")
     one(html, SERVER)
-    steps = json.loads(text(one(html, "script[data-play-steps]")))
+    steps = play_steps(html)
     assert not [step for step in steps if step["says"].startswith("Back out")]
 
 
@@ -324,5 +324,5 @@ async def test_a_request_whose_server_hop_was_not_kept_still_plays_the_way_in(
     auth_opens(monkeypatch)
     found = await kept("/api/v1/auth/me", _from("service:auth", DB, 2.0, QUERIES))
     html = page_html(client, f"/overseer/replay/{found.id}")
-    steps = json.loads(text(one(html, "script[data-play-steps]")))
+    steps = play_steps(html)
     assert steps[0]["says"] == title_of("ingress")

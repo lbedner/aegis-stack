@@ -1,6 +1,8 @@
 """The voice designer (``design``): a profile's voice picked by who it
-sounds like and how it says things, heard unsaved, saved onto the profile."""
+sounds like and how it says things, heard unsaved, saved onto the profile.
+And the voices where no call is held (``TestNoCalls``)."""
 
+from importlib.util import find_spec
 from types import SimpleNamespace
 
 import pytest
@@ -10,7 +12,15 @@ from app.core import speech_server
 from app.core.cache import CacheService
 from app.core.config import settings
 from app.core.formatting import format_bytes
-from app.services.ai.domains.voice import call_setup, delivery, design, fitting
+from app.services.ai.domains.voice import (
+    call_setup,
+    delivery,
+    design,
+    fitting,
+    live_engines,
+    overview,
+    profiles,
+)
 from app.services.ai.domains.voice.catalog import (
     FIXED,
     get_tts_model,
@@ -19,8 +29,16 @@ from app.services.ai.domains.voice.catalog import (
 from app.services.ai.domains.voice.delivery import compose, of, styled
 from app.services.ai.domains.voice.tts import server
 from app.services.ai.models.voice import VoiceProfile
-from tests._voice_catalog import keep_voice_settings, only_profile, told
+from tests._voice_catalog import (
+    keep_voice_settings,
+    only_profile,
+    seed_engines,
+    told,
+)
 from tests._voice_settings import A_CLIP, speaking
+
+# A live call is Pydantic AI's, with a database.
+HAS_CALLS = find_spec("app.services.ai.domains.voice.realtime_calls") is not None
 
 
 @pytest.fixture
@@ -516,3 +534,37 @@ async def test_a_voice_only_one_model_says_is_spoken_on_it_unasked(
     assert view.spoken_on == f"Spoken on {only.name} · {only.facts}"
     assert view.ignores.endswith("and no model that says this voice follows it")
     assert view.writes  # how she words things holds on any model
+
+
+@pytest.mark.skipif(HAS_CALLS, reason="this install holds calls")
+class TestNoCalls:
+    """A project that ships no calls (LangChain) but has engine rows, as an
+    older one does: none is offered, nor held against a voice."""
+
+    @pytest.fixture(autouse=True)
+    async def engines(
+        self,
+        hers: VoiceProfile,
+        async_db_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", "set")
+        await seed_engines(async_db_session)
+
+    async def test_an_engine_cannot_be_picked(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        pick = {"live_engine": live_engines.DEFAULT}
+        with pytest.raises(ValueError, match="Nothing in the voice catalog"):
+            await overview.use_voice(async_db_session, pick, None)
+        setup = await profiles.call_setup(async_db_session)
+        assert setup is not None and setup.live_engine == live_engines.DEFAULT
+
+    async def test_every_voice_is_usable(self, async_db_session: AsyncSession) -> None:
+        [heard] = await design.profile_summaries(async_db_session)
+        assert heard.usable
+
+    async def test_no_engine_is_shown(self, async_db_session: AsyncSession) -> None:
+        view = await overview.voice_overview(async_db_session)
+        assert not [r for r in view.rows if "live_engine" in (r.use or {})]
+        assert "live" not in view.kinds

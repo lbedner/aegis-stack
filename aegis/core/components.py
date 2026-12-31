@@ -435,6 +435,9 @@ COMPONENTS: dict[str, ComponentSpec] = {
                 # The Overseer page's test: needs the web frontend too.
                 AnswerKeys.HTMX: [
                     "tests/web/test_overseer_database.py",
+                    "tests/web/test_overseer_database_browser.py",
+                    "tests/web/test_overseer_database_activity.py",
+                    "tests/web/database_page.py",
                     "app/components/web_frontend/routes/partials/overseer_database.py",
                 ],
                 # Listed under both, so it goes when either does.
@@ -604,6 +607,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
                 "app/components/web_frontend",
                 "tests/components/test_web_frontend.py",
                 "tests/web",
+                "tests/js",
                 # The Tailwind/DaisyUI pipeline. Non-.jinja assets can't be
                 # body-gated, so post-gen cleanup is what keeps them out of
                 # projects without the htmx frontend.

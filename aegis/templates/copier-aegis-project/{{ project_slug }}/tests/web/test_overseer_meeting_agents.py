@@ -13,26 +13,31 @@ from app.components.web_frontend import overseer_meetings
 from app.services.meetings.domains.accounts.service import keep_agent
 from app.services.meetings.service import MeetingsService
 from tests._meetings import MEET, PIXEL_PNG, hold_the_bot, in_call, signed_in_state
-from tests._secret_settings import use_store
+from tests._secret_settings import FakeStore, use_store
+from tests.web.conftest import HX
 from tests.web.dom import location, none, one, select, text
 from tests.web.overseer import MEETINGS, overseer_with, page_html
 
 PAGE = overseer_meetings.PAGE
 AGENTS = f"{PAGE}/agents"
 PARTIALS = overseer_meetings.PARTIALS
-HX = {"HX-Request": "true"}
 SIGNED_IN = signed_in_state()
 
 
 overseer = overseer_with(services=[MEETINGS])
 
 
+@pytest.fixture(autouse=True)
+def store(monkeypatch: pytest.MonkeyPatch) -> FakeStore:
+    """Where an account's sign-in is kept."""
+    return use_store(monkeypatch)
+
+
 async def test_each_agent_says_who_it_is_its_sign_in_and_where_it_is(
     overseer: TestClient,
     async_db_session: AsyncSession,
-    monkeypatch: pytest.MonkeyPatch,
+    store: FakeStore,
 ) -> None:
-    store = use_store(monkeypatch)
     work = await keep_agent(async_db_session, "work", "Work Notes", "w@work.example")
     store.values[work.login_secret] = json.dumps(SIGNED_IN)
     meeting = await MeetingsService(async_db_session, None).request(
@@ -57,7 +62,6 @@ async def test_the_bot_is_sent_as_the_agent_picked(
     async_db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    use_store(monkeypatch)
     sent = hold_the_bot(monkeypatch)
     work = await keep_agent(async_db_session, "work", "Work Notes", None)
     page = page_html(overseer, PAGE)
@@ -74,18 +78,11 @@ async def test_the_bot_is_sent_as_the_agent_picked(
     assert "work" in text(rows[0])
 
 
-async def test_with_one_agent_there_is_nothing_to_pick(
-    overseer: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    use_store(monkeypatch)
-
+async def test_with_one_agent_there_is_nothing_to_pick(overseer: TestClient) -> None:
     none(page_html(overseer, PAGE), "form[data-send] select")
 
 
-async def test_an_agents_card_is_set_from_its_row(
-    overseer: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    use_store(monkeypatch)
+async def test_an_agents_card_is_set_from_its_row(overseer: TestClient) -> None:
     row = one(page_html(overseer, AGENTS), "#overseer-meeting-agents tbody tr")
     one(row, "form[data-agent-image] input[type=file]")
     assert one(row, "form[data-switch=camera] input").get("checked") is not None
@@ -118,10 +115,8 @@ SVG = b'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>'
 
 
 async def test_an_svg_is_a_picture_and_cannot_run_a_script(
-    overseer: TestClient, monkeypatch: pytest.MonkeyPatch
+    overseer: TestClient,
 ) -> None:
-    use_store(monkeypatch)
-
     overseer.post(
         f"{PARTIALS}/agents/notetaker/image",
         files={"file": ("me.svg", SVG, "image/svg+xml")},
@@ -135,10 +130,8 @@ async def test_an_svg_is_a_picture_and_cannot_run_a_script(
 
 
 async def test_a_picture_the_card_cannot_take_says_why_and_keeps_the_tab(
-    overseer: TestClient, monkeypatch: pytest.MonkeyPatch
+    overseer: TestClient,
 ) -> None:
-    use_store(monkeypatch)
-
     refused = overseer.post(
         f"{PARTIALS}/agents/notetaker/image",
         files={"file": ("notes.pdf", b"%PDF", "application/pdf")},

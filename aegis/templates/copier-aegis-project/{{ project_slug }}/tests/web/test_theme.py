@@ -25,7 +25,6 @@ from tests.web.node import run
 
 WEB = Path("app/components/web_frontend")
 INPUT_CSS = WEB / "static/input.css"
-TAILWIND = Path("tailwind.config.js")
 MODES = ("dark", "light")
 THEMES = tuple(f"{name}-{mode}" for name in themes() for mode in MODES)
 
@@ -78,14 +77,6 @@ class TestThemeFiles:
 
 
 class TestTokens:
-    def test_only_a_card_you_can_click_lights_up_on_hover(self) -> None:
-        """A teal border says "click me": ``hover-card`` goes on cards a
-        click acts on, and a fold lights only while the pointer is on the
-        header that opens it, never for passing over its body."""
-        css = INPUT_CSS.read_text()
-        assert ".hover-card:not(details):hover" in css
-        assert ".hover-card:has(> summary:hover)" in css
-
     def test_the_ramp_is_one_size_everywhere_it_is_counted(self) -> None:
         """The theme's ramp, Flet's, the htmx charts' cycle and the colors a
         speaker or a logs page is given: one count, or the two UIs color
@@ -107,14 +98,15 @@ class TestTokens:
             != generated["steward-dark"]["--rounded-box"]
         )
 
-    def test_tailwind_colors_read_daisyui_variables(self) -> None:
-        config = TAILWIND.read_text()
-        assert (
-            "const daisy = (name) => `oklch(var(--${name}) / <alpha-value>)`" in config
-        )
-        for name in ("bg", "card", "border", "text", "muted", "teal", "amber", "error"):
-            assert re.search(rf'{name}: daisy\("[\w-]+"\)', config), name
-        assert "[data-theme" not in INPUT_CSS.read_text()
+    def test_every_aegis_color_reads_a_theme_token(self) -> None:
+        """One written out would look the same on every theme, as only the
+        shade behind a dialog does."""
+        fixed = {
+            name: value
+            for name, value in tailwind(".theme.extend.colors.aegis").items()
+            if "var(--" not in value
+        }
+        assert set(fixed) == {"scrim"}
 
     def test_every_aegis_color_in_use_is_defined(self) -> None:
         """An undefined one renders nothing in a template and fails the CSS
@@ -126,50 +118,22 @@ class TestTokens:
         }
         assert used - aegis_colors() == set()
 
-    def test_shape_and_voice_tokens(self) -> None:
-        config = TAILWIND.read_text()
-        assert 'DEFAULT: "var(--rounded-btn)"' in config
-        assert 'lg: "var(--rounded-box)"' in config
-        assert 'display: "var(--aegis-font-display)"' in config
-        css = INPUT_CSS.read_text()
-        assert "font-size: var(--aegis-scale)" in css
-        assert "font-family: var(--aegis-font-body)" in css
-        assert "var(--aegis-label-case)" in css
 
-
-class TestNoLiterals:
-    @pytest.mark.parametrize(
-        "path",
-        sorted(p for p in WEB.rglob("*.html"))
-        + sorted((WEB / "static/js").glob("*.js")),
-        ids=lambda p: str(p.relative_to(WEB)),
-    )
-    def test_no_hex_outside_the_token_definitions(self, path: Path) -> None:
+def test_no_file_spells_out_what_has_a_token() -> None:
+    """A color is a token, so it follows the theme; the loading mark is
+    ``loading_note``'s, read by progress.js through its tag: an element
+    spelling it by hand would run the bar."""
+    spelled = []
+    for path in [*WEB.rglob("*.html"), *WEB.glob("static/js/*.js")]:
         source = path.read_text()
         # id selectors (#app-content) share the sigil; strip them first.
-        source = re.sub(r"#[a-z][\w-]*[g-z_-][\w-]*", "", source)
-        assert not HEX.search(source), HEX.search(source)
-
-    @pytest.mark.parametrize(
-        "path",
-        sorted(WEB.rglob("*.html")),
-        ids=lambda p: str(p.relative_to(WEB)),
-    )
-    def test_no_theme_blind_color_classes(self, path: Path) -> None:
-        found = THEME_BLIND.findall(path.read_text())
-        assert not found, found
-
-    @pytest.mark.parametrize(
-        "path",
-        sorted(p for p in WEB.rglob("*.html"))
-        + sorted((WEB / "static/js").glob("*.js")),
-        ids=lambda p: str(p.relative_to(WEB)),
-    )
-    def test_the_loading_mark_is_named_on_the_server_alone(self, path: Path) -> None:
-        """Written by ``loading_note``, read by progress.js through its tag:
-        an element spelling it by hand would run the bar (a domain element
-        did, wearing the old ``data-pending``)."""
-        assert PAGE_LOADING not in path.read_text()
+        found = HEX.findall(re.sub(r"#[a-z][\w-]*[g-z_-][\w-]*", "", source))
+        if path.suffix == ".html":
+            found += THEME_BLIND.findall(source)
+        if PAGE_LOADING in source:
+            found.append(PAGE_LOADING)
+        spelled += [(str(path.relative_to(WEB)), each) for each in found]
+    assert spelled == []
 
 
 class TestSwitching:

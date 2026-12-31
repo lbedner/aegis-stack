@@ -10,12 +10,12 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.components.web_frontend import overseer_meetings
 from app.services.meetings.service import PageIn, PagesService, asks_about
 from tests._meetings import a_meeting
+from tests.web.conftest import HX
 from tests.web.dom import location, one, select, table_text, text, triggers
 from tests.web.overseer import MEETINGS, overseer_with, page_html
 
 PAGES = overseer_meetings.PAGES
 PARTIALS = f"{overseer_meetings.PARTIALS}/pages"
-HX = {"HX-Request": "true"}
 
 
 overseer = overseer_with(services=[MEETINGS])

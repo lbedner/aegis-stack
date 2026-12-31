@@ -15,7 +15,7 @@ from sqlmodel import col, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.config import settings
-from app.services.ai.domains.voice import delivery, profiles
+from app.services.ai.domains.voice import delivery, profiles, pronunciations, spoken
 from app.services.ai.domains.voice.delivery import (
     DIALS,
     STYLES,
@@ -463,3 +463,29 @@ async def test_what_a_choice_says_is_its_rows_text_as_edited(
 
     assert "Voice Affect: Like a still lake." in told
     assert "Pacing: Take your time." in told
+
+
+@pytest.mark.queryspy(threshold=3)  # saved, then loaded: 2 by design
+async def test_the_app_starts_with_the_saved_list(
+    async_db_session: AsyncSession,
+) -> None:
+    await pronunciations.save(async_db_session, "Steward", "stew-ard")
+    spoken.use([])
+
+    await profiles.load_active(async_db_session, settings, SimpleNamespace())
+
+    assert spoken.pronounced("Steward") == "stew-ard"
+
+
+@pytest.mark.queryspy(threshold=3)  # saved, then loaded: 2 by design
+async def test_a_voice_outside_the_webserver_says_the_saved_list(
+    async_db_session: AsyncSession,
+) -> None:
+    """The meeting bot and the CLI read the voice themselves
+    (``active_settings``); the saved list comes with it."""
+    await pronunciations.save(async_db_session, "Steward", "stew-ard")
+    spoken.use([])
+
+    await profiles.active_settings(async_db_session, settings)
+
+    assert spoken.pronounced("Steward") == "stew-ard"

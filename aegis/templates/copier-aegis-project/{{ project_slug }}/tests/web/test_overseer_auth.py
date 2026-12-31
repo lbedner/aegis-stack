@@ -29,6 +29,8 @@ METADATA: dict[str, Any] = {
     "configuration_issues": ["Consider RS256"],
 }
 
+# The rule itself: ``_client`` stands in for the read it makes.
+LOAD_HISTORY = overseer_auth.load_history
 NOW = datetime.now(UTC)
 # SQLite takes its write lock at BEGIN, so a second session opened while the
 # request's own session is live waits it out and fails "database is locked".
@@ -580,3 +582,25 @@ class TestPermissions:
         assert (
             signed_in.get("/partials/overseer/auth/confirm/delete/1").status_code == 403
         )
+        # Someone else's sign-ins are no more theirs to end.
+        for action in ("revoke/fam-1", "revoke-user/2"):
+            url = f"/partials/overseer/auth/confirm/{action}"
+            assert signed_in.get(url).status_code == 404
+
+    @pytest.mark.parametrize("reads", [True, False])
+    def test_a_viewer_who_may_not_read_users_sees_their_own_sessions(
+        self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch, reads: bool
+    ) -> None:
+        async def everyone(_db: Any) -> list[SessionHistory]:
+            return SESSIONS
+
+        async def history(_db: Any, user_id: int) -> list[SessionHistory]:
+            return [s for s in SESSIONS if s.user_id == user_id]
+
+        monkeypatch.setattr(overseer_auth, "load_history", LOAD_HISTORY)
+        monkeypatch.setattr(overseer_auth.session_history, "everyone", everyone)
+        monkeypatch.setattr(overseer_auth.session_history, "history", history)
+        monkeypatch.setattr(overseer_auth, "may_read_users", lambda _user: reads)
+        html = _get(signed_in, "sessions")
+        assert ("Firefox on Linux" in html) is reads  # Dana's
+        assert "Safari on macOS" in html  # the viewer's

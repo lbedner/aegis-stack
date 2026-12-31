@@ -145,6 +145,11 @@
 
 ### Fixed
 
+- **A generated README says where the worker, scheduler and blog are.** The
+  worker's tasks are under `app/components/worker/tasks`, the scheduler runs
+  as its own service, and posts are read at `/api/v1/blog/posts`. It named a
+  folder and a page that do not exist, and gave the worker the scheduler's
+  `tasks` commands (#2615).
 - **The health routes say which build answered.** `/health/detailed` and
   `/health/dashboard` always gave `version` "0.1.0" and the project name from
   the day it was generated. They now give the app's own name and its

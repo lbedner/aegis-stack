@@ -139,6 +139,12 @@
 
 ### Fixed
 
+- **A finance import says how many rows it read, added, edited and skipped.**
+  The import used to finish with nothing in the log. It now logs
+  `finance.import.started`, `finance.import.planned` and
+  `finance.import.finished` with those counts. A preview logs none of them,
+  and the log leaves out payees, memos, amounts, account names and file
+  names (#2697).
 - **A paused scheduled job stays on Overseer and the dashboard.** A stored
   job with no next run was counted as paused and then left out of the job
   list, so it could not be opened or run. It now shows as Paused, with no

@@ -17,12 +17,14 @@ from collections import defaultdict
 from datetime import date as date_cls
 from datetime import datetime
 import hashlib
+import time
 from typing import Any
 
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core.log import logger
 from app.core.time import utcnow
 from app.services.finance.utils import current_date
 from app.services.finance.adapters.importers import queries
@@ -95,6 +97,7 @@ async def ingest_transactions(
     """
     batch_owner = stored_owner(owner_user_id)
     file_sha256 = hashlib.sha256(file_bytes).hexdigest()
+    started = time.monotonic()
 
     # Identical re-upload short-circuit: return the prior batch, all-duplicate.
     prior = await _prior_batch(db, batch_owner=batch_owner, file_sha256=file_sha256)
@@ -124,6 +127,14 @@ async def ingest_transactions(
             raise
         return _identical_result(prior)
 
+    # Counts and the source name only. A payee, memo, amount, account name
+    # or file name stays out of the log.
+    logger.info(
+        "finance.import.started",
+        source=source_type,
+        rows=len(parsed),
+    )
+
     from app.services.finance.service import FinanceService
 
     service = FinanceService(db)
@@ -133,6 +144,12 @@ async def ingest_transactions(
         parsed=parsed,
         default_account_id=default_account_id,
         auto_create_accounts=auto_create_accounts,
+    )
+    logger.info(
+        "finance.import.planned",
+        add=sum(1 for row in plan.rows if row.status == "inserted"),
+        edit=sum(1 for row in plan.rows if row.status == "updated"),
+        already=sum(1 for row in plan.rows if row.status == "duplicate"),
     )
 
     # Mint the accounts the plan named, then restamp the placeholder
@@ -453,6 +470,13 @@ async def ingest_transactions(
         await promote_curated_streams(db, owner_user_id=owner_user_id)
         await generate_insights(db, owner_user_id=owner_user_id)
 
+    logger.info(
+        "finance.import.finished",
+        added=inserted,
+        edited=updated,
+        skipped=skipped,
+        seconds=round(time.monotonic() - started, 3),
+    )
     return ImportResult(
         batch_id=batch.id,
         rows_total=len(parsed),

@@ -256,6 +256,62 @@ class TestImportPipeline:
         assert amounts["F001"] == -14230
         assert amounts["F002"] == 320000
 
+    async def test_import_logs_counts_and_leaves_payees_out(
+        self,
+        async_db_session: AsyncSession,
+        account: FinanceAccount,
+    ) -> None:
+        """One import logs how many rows it read, planned and wrote.
+        A preview writes nothing and logs none of those events. No payee
+        from the file is in the log."""
+        import structlog
+
+        data = _qfx()
+        payees = (
+            "WHOLE FOODS MKT",
+            "ACME CORP PAYROLL",
+            "BLUE BOTTLE 12",
+            "CAFE*MUNCHEN",
+        )
+        with structlog.testing.capture_logs() as preview_logs:
+            await _preview(async_db_session, account, data, "sample_chase.qfx")
+        assert not [
+            entry
+            for entry in preview_logs
+            if str(entry.get("event", "")).startswith("finance.import.")
+        ]
+
+        with structlog.testing.capture_logs() as logs:
+            result = await _import(async_db_session, account, data, "sample_chase.qfx")
+
+        by_event = {
+            entry["event"]: entry
+            for entry in logs
+            if str(entry.get("event", "")).startswith("finance.import.")
+        }
+        assert set(by_event) == {
+            "finance.import.started",
+            "finance.import.planned",
+            "finance.import.finished",
+        }
+        started = by_event["finance.import.started"]
+        planned = by_event["finance.import.planned"]
+        finished = by_event["finance.import.finished"]
+        assert started["source"] == "qfx"
+        assert started["rows"] == result.rows_total == 6
+        assert planned["add"] == result.rows_inserted == 6
+        assert planned["edit"] == result.rows_updated == 0
+        assert planned["already"] == result.rows_duplicate == 0
+        assert finished["added"] == result.rows_inserted
+        assert finished["edited"] == result.rows_updated
+        assert finished["skipped"] == result.rows_skipped
+        assert finished["seconds"] >= 0
+        logged = repr(logs)
+        for payee in payees:
+            assert payee not in logged
+        assert "sample_chase.qfx" not in logged
+        assert account.name not in logged
+
     @pytest.mark.parametrize(
         ("name", "first", "then", "inserted", "duplicate"),
         [

@@ -122,6 +122,8 @@ class _SchemaFacts(NamedTuple):
     tables: set[str]
     columns: dict[str, set[str]]
     foreign_keys: dict[str, set[str]]
+    indexes: dict[str, set[str]] = {}
+    column_types: dict[str, dict[str, str]] = {}
 
 
 def _reflect_schema(connection: Any) -> _SchemaFacts:
@@ -144,17 +146,26 @@ def _reflect_schema(connection: Any) -> _SchemaFacts:
     tables = _existing_tables_by_schema(inspector)
     columns: dict[str, set[str]] = {}
     foreign_keys: dict[str, set[str]] = {}
+    indexes: dict[str, set[str]] = {}
+    column_types: dict[str, dict[str, str]] = {}
     for table in tables:
         schema, _, bare = table.rpartition(".")
         try:
-            reflected = {
-                column["name"]
-                for column in inspector.get_columns(bare, schema=schema or None)
+            reflected_columns = inspector.get_columns(bare, schema=schema or None)
+            reflected = {column["name"] for column in reflected_columns}
+            types = {
+                column["name"]: _column_type_name(column["type"])
+                for column in reflected_columns
             }
             keys = {
                 constrained
                 for fk in inspector.get_foreign_keys(bare, schema=schema or None)
                 for constrained in fk.get("constrained_columns", ())
+            }
+            index_names = {
+                index["name"]
+                for index in inspector.get_indexes(bare, schema=schema or None)
+                if index.get("name")
             }
         except SQLAlchemyError as exc:
             # Listed but not reflectable. Its signature stays unproven and
@@ -165,7 +176,15 @@ def _reflect_schema(connection: Any) -> _SchemaFacts:
         for name in (table, bare):
             columns[name] = reflected
             foreign_keys[name] = keys
-    return _SchemaFacts(tables=tables, columns=columns, foreign_keys=foreign_keys)
+            indexes[name] = index_names
+            column_types[name] = types
+    return _SchemaFacts(
+        tables=tables,
+        columns=columns,
+        foreign_keys=foreign_keys,
+        indexes=indexes,
+        column_types=column_types,
+    )
 
 
 def _by_either_spelling(facts: dict[str, set[str]], table: str) -> set[str]:
@@ -173,8 +192,22 @@ def _by_either_spelling(facts: dict[str, set[str]], table: str) -> set[str]:
     return facts.get(table) or facts.get(table.split(".")[-1], set())
 
 
+def _column_type_name(raw: object) -> str:
+    """A reflected type's name, without case or a length or precision."""
+    text = str(raw).strip()
+    if "(" in text:
+        text = text.split("(", 1)[0].strip()
+    return text.casefold()
+
+
+def _types_for(facts: _SchemaFacts, table: str) -> dict[str, str]:
+    return facts.column_types.get(table) or facts.column_types.get(
+        table.split(".")[-1], {}
+    )
+
+
 def _signature_satisfied(
-    sig: tuple[str, ...], facts: _SchemaFacts, connection: Any
+    sig: tuple[Any, ...], facts: _SchemaFacts, connection: Any
 ) -> bool:
     """Whether the schema already carries what this revision would add."""
     kind = sig[0]
@@ -189,6 +222,20 @@ def _signature_satisfied(
         return sig[2] in _by_either_spelling(facts.foreign_keys, sig[1])
     if kind == "row":
         return _row_exists(connection, sig[1], sig[2])
+    if kind == "index":
+        return sig[2] in _by_either_spelling(facts.indexes, sig[1])
+    if kind == "column_type":
+        held = _types_for(facts, sig[1]).get(sig[2])
+        return held is not None and held == _column_type_name(sig[3])
+    if kind == "no_table":
+        # An empty database proves nothing: the table may never have existed.
+        if not facts.tables:
+            return False
+        return not _signature_satisfied(("table", sig[1]), facts, connection)
+    if kind == "any":
+        return any(
+            _signature_satisfied(part, facts, connection) for part in sig[1:]
+        )
     logger.warning(f"Unknown stamp signature form {kind!r}; treating as unproven")
     return False
 

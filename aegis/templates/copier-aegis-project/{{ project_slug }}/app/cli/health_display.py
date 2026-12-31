@@ -106,6 +106,10 @@ def _display_scheduler_metadata(metadata: dict[str, Any], tree_indent: str) -> N
         console.print(f"{tree_indent}[dim]{t('health.upcoming_tasks')}[/dim]")
         for task in upcoming_tasks:
             task_name = task.get("name", task.get("id", t("shared.unknown")))
+            if task.get("status") == "paused":
+                paused = f"{task_name} - {t('tasks.paused')}"
+                console.print(f"{tree_indent}  [dim]• {paused}[/dim]")
+                continue
             next_run = task.get("next_run", t("shared.unknown"))
 
             # Format next run time more human-readable

@@ -88,16 +88,16 @@ def test_rebuild_stack_from_saved_answers_matches_original(
 
     rebuilt_project = rebuilt_root / combo.project_slug
     assert rebuilt_project.is_dir()
-    assert _comparable_answers(rebuilt_project) == _comparable_answers(
-        original_project
-    )
+    assert _comparable_answers(rebuilt_project) == _comparable_answers(original_project)
 
 
 def test_rebuild_with_new_name_replaces_only_name_and_slug(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``--from`` keeps saved answers and only updates project_name and project_slug."""
-    monkeypatch.setattr(copier_manager, "run_post_generation_tasks", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        copier_manager, "run_post_generation_tasks", lambda *a, **kw: None
+    )
 
     src_answers = tmp_path / "saved.yml"
     src_answers.write_text(
@@ -162,7 +162,9 @@ def test_plugins_in_source_answers_are_reported_as_add_commands(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Plugins recorded under ``_plugins`` are not passed to Copier and are printed."""
-    monkeypatch.setattr(copier_manager, "run_post_generation_tasks", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        copier_manager, "run_post_generation_tasks", lambda *a, **kw: None
+    )
 
     src_answers = tmp_path / ".copier-answers.yml"
     src_answers.write_text(
@@ -336,3 +338,46 @@ def test_from_refuses_existing_directory_without_force_and_honors_confirmation(
     )
     assert cancelled.returncode == 0
     assert not (out_dir / "other-demo").exists()
+
+
+def test_force_only_replaces_destination_and_preserves_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        copier_manager, "generate_with_copier_from_answers", lambda *a, **kw: None
+    )
+    source = tmp_path / "my_app"
+    source.mkdir()
+    answers = source / AnswerKeys.ANSWERS_FILENAME
+    answers.write_text("project_name: original\n", encoding="utf-8")
+    dest = tmp_path / "my-app"
+    dest.mkdir()
+    result = run_aegis_command(
+        "init",
+        "my_app",
+        "--from",
+        str(source),
+        "--force",
+        "--yes",
+        "--output-dir",
+        str(tmp_path),
+    )
+    assert result.success
+    assert answers.is_file()
+    assert not dest.exists()
+
+    dest.mkdir()
+    inside = dest / AnswerKeys.ANSWERS_FILENAME
+    inside.write_text("project_name: original\n", encoding="utf-8")
+    refused = run_aegis_command(
+        "init",
+        "my-app",
+        "--from",
+        str(dest),
+        "--force",
+        "--yes",
+        "--output-dir",
+        str(tmp_path),
+    )
+    assert not refused.success
+    assert inside.is_file()

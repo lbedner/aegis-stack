@@ -851,6 +851,9 @@ MESSAGES: dict[str, str] = {
     "init.from_answers_conflict": (
         "Cannot combine --from with --components, --services, or --blueprint"
     ),
+    "init.from_answers_inside_target": (
+        "Choose a different destination. Overwriting this folder would delete the source answers."
+    ),
     "init.from_answers_missing": "Answers file not found: {path}",
     "init.from_answers_invalid": "Could not read answers file '{path}': {error}",
     "init.from_answers_source": "Answers File:",

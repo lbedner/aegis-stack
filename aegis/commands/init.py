@@ -386,28 +386,23 @@ def init_command(
                 )
             )
 
-        existing_paths = [
-            p
-            for p in dict.fromkeys([base_output_dir / project_name, project_path])
-            if p.exists()
-        ]
-        if existing_paths:
+        if project_path.exists():
             if not force:
-                brand.error(t("init.dir_exists", path=existing_paths[0]), err=True)
+                brand.error(t("init.dir_exists", path=project_path), err=True)
                 typer.echo(f"   {t('init.dir_exists_hint')}", err=True)
                 raise typer.Exit(1)
-            for existing in existing_paths:
-                brand.warn(t("init.overwriting", path=existing))
+            if answers_file_path.resolve().is_relative_to(project_path.resolve()):
+                brand.error(t("init.from_answers_inside_target"), err=True)
+                raise typer.Exit(1)
+            brand.warn(t("init.overwriting", path=project_path))
 
         typer.echo()
         if not yes and not typer.confirm(t("init.confirm_create"), default=True):
             brand.error(t("init.cancelled"))
             raise typer.Exit(0)
 
-        if force:
-            for existing in existing_paths:
-                if existing.exists():
-                    _remove_existing_project(existing)
+        if force and project_path.exists():
+            _remove_existing_project(project_path)
 
         typer.echo()
         brand.accent(t("init.creating", name=project_name), bold=True)

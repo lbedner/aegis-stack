@@ -26,16 +26,20 @@ from app.core import hearing_server, series, speech_server
 from app.services.system.models import ComponentStatus, ComponentStatusType
 from tests import _fake_splash
 from tests._fake_ollama import (
+    HEARING_READY,
+    PARAKEET,
     SERVING,
     SPEECH_DOWN,
     SPEECH_READY,
     SPEECH_URL,
     FakeClient,
+    hearing,
     metered,
     no_chat,
     serve,
     speaking,
 )
+from tests._speech_server import HALFWAY, HALFWAY_SAID
 from tests.web.dom import chart_json, figures, one, select, stat, table_text, text
 from tests.web.overseer import frame_html, sent_events, sign_in, status_with
 
@@ -119,6 +123,23 @@ def test_the_overview_is_a_row_per_engine(
     assert rows[speech_server.NAME]["Memory"] == "812.0 MB"
     links = select(page, "#inference-engines tbody a")
     assert SPEECH in {a.get("href") for a in links}
+
+
+def test_the_overview_shows_the_first_hearing_download(
+    signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = {
+        "available": False,
+        "models": [],
+        "loaded": None,
+        "fetching": {PARAKEET: HALFWAY},
+    }
+    hearing(monkeypatch, HEARING_READY.model_copy(update=first))
+
+    row = _engines(_get(signed_in))[hearing_server.NAME]
+
+    assert row["State"] == "Downloading"
+    assert row["Loaded"] == f"speaches is downloading its model ({HALFWAY_SAID})"
 
 
 def test_a_row_that_reports_no_memory_says_so_never_zero(

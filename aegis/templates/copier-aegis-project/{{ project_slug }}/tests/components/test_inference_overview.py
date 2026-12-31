@@ -22,6 +22,7 @@ from app.core import (
 from app.core.config import settings
 from tests._fake_ollama import (
     EMBEDDINGS_READY,
+    HEARING_READY,
     MLX_AUDIO_DOWN,
     MLX_AUDIO_READY,
     PARAKEET,
@@ -36,6 +37,7 @@ from tests._fake_ollama import (
     serve,
     speaking,
 )
+from tests._speech_server import HALFWAY, HALFWAY_SAID
 
 
 class Used:
@@ -150,8 +152,23 @@ async def test_the_hearing_server_is_a_row_with_what_it_holds_in_memory(
 
     assert (row.name, row.job) == (hearing_server.NAME, overview.HEARING)
     assert [m.name for m in row.loaded] == [PARAKEET]
+    assert row.busy is None
     # speaches does not report its memory: said, never 0.
     assert row.memory_bytes is None
+    assert row.memory_note == overview.UNREPORTED
+
+
+def test_hearing_row_reports_its_first_download_before_the_server_answers() -> None:
+    first = {
+        "available": False,
+        "models": [],
+        "loaded": None,
+        "fetching": {PARAKEET: HALFWAY},
+    }
+    row = overview.hearing_row(HEARING_READY.model_copy(update=first))
+
+    assert not row.available
+    assert row.busy == f"is downloading its model ({HALFWAY_SAID})"
     assert row.memory_note == overview.UNREPORTED
 
 

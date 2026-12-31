@@ -358,6 +358,27 @@ def test_mlx_audio_without_its_host_says_where_it_comes_from(
     assert "ai[voice]" in result.output
 
 
+def test_status_shows_the_first_hearing_download(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    serve(monkeypatch)
+    first = {
+        "available": False,
+        "models": [],
+        "loaded": None,
+        "fetching": {PARAKEET: HALFWAY},
+    }
+    hearing(monkeypatch, HEARING_READY.model_copy(update=first))
+
+    result = invoke(["inference", "status"])
+
+    assert result.exit_code == 0, result.output
+    assert "State: Downloading" in result.output
+    assert (
+        f"Loaded: speaches is downloading its model ({HALFWAY_SAID})" in result.output
+    )
+
+
 def test_status_lists_every_engine(monkeypatch: pytest.MonkeyPatch) -> None:
     """``inference status`` shows each engine as Overseer's overview does,
     and says where one reports no memory rather than print 0."""

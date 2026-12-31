@@ -70,7 +70,9 @@ def _row(row: overview.EngineRow) -> dict[str, Any]:
     return {
         "engine": {"label": row.name, "url": url},
         "job": row.job,
-        "state": status_cell(overview.STATES[row.available], tone),
+        "state": status_cell(overview.DOWNLOADING, "warn")
+        if row.busy
+        else status_cell(overview.STATES[row.available], tone),
         "loaded": overview.holds_said(row),
         "memory": overview.memory_said(row),
         "used_by": overview.used_by_said(row),

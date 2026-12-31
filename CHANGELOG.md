@@ -158,6 +158,9 @@
 
 ### Fixed
 
+- The inference overview and `inference status` show download progress while
+  the hearing server fetches its first model at startup.
+
 - Meeting briefs and series themes now use the day the bot joined, as Runner
   does. If the bot never joined, they keep the day it was asked to join.
 

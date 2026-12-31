@@ -48,6 +48,7 @@ CONTAINER = "Its container's memory."
 NOTHING_REPORTED = "No engine reports its memory."
 REPORTED = "Reported together"
 STATES = {True: "Reachable", False: "Unreachable"}
+DOWNLOADING = "Downloading"
 USERS = "app.services.ai.service"
 DB = "app.core.db"
 
@@ -101,6 +102,7 @@ class EngineRow(BaseModel):
     name: str
     job: str
     available: bool
+    busy: str | None = absent()
     url: str | None = absent()
     loaded: list[LoadedModel] = Field(default_factory=list)
     memory_bytes: int | None = absent()
@@ -153,7 +155,9 @@ def loaded_said(model: LoadedModel) -> str:
 
 
 def holds_said(row: EngineRow) -> str:
-    """Every model a row holds, else that it holds none."""
+    """What the engine is fetching, or the models it holds."""
+    if row.busy:
+        return f"{row.name} {row.busy}"
     return ", ".join(loaded_said(m) for m in row.loaded) or "Nothing"
 
 
@@ -202,15 +206,18 @@ def speech_row(reading: speech_server.SpeechServerReading) -> EngineRow:
     )
 
 
-def _unreporting(engine: Engine, reading: Any, held: list[str]) -> EngineRow:
+def _unreporting(
+    engine: Engine, reading: Any, held: list[str], *, busy: str | None = None
+) -> EngineRow:
     """A server that reports no memory, as its sampler last read it, with
     the models it holds."""
     return EngineRow(
         **engine._asdict(),
         available=reading.available,
         url=reading.base_url,
+        busy=busy,
         loaded=[LoadedModel(name=m) for m in held],
-        memory_note=_note(reading.available, UNREPORTED),
+        memory_note=_note(reading.available or bool(busy), UNREPORTED),
     )
 
 
@@ -221,7 +228,9 @@ def mlx_audio_row(reading: speech_server.SpeechServerReading) -> EngineRow:
 
 def hearing_row(reading: hearing_server.HearingServerReading) -> EngineRow:
     """The hearing server: the models it has loaded."""
-    return _unreporting(HEARING_ENGINE, reading, reading.loaded or [])
+    return _unreporting(
+        HEARING_ENGINE, reading, reading.loaded or [], busy=reading.busy
+    )
 
 
 def embeddings_row(reading: embeddings_server.EmbeddingsServerReading) -> EngineRow:

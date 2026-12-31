@@ -286,7 +286,7 @@ btn btn-outline {{ {"sm": "btn-sm", "xs": "btn-xs"}[size] }} {{ tones.get(tone, 
 {# ``block`` (the default) fills a ``field()``; inline, it sits in a bar
    beside its buttons, as ``select`` and ``date_input`` do. #}
 {% macro text_input(name, value=None, placeholder="", required=False, autofocus=False, pattern=None, attrs="", block=True) %}
-<input type="text" name="{{ name }}" value="{{ value or '' }}" placeholder="{{ placeholder }}"
+<input type="text" name="{{ name }}" value="{{ value if value is not none else '' }}" placeholder="{{ placeholder }}"
        {% if required %}required{% endif %} {% if autofocus %}autofocus{% endif %} {% if pattern %}pattern="{{ pattern }}"{% endif %} {{ attrs|safe }}
        class="{{ control("input") }} {{ 'w-full mt-1' if block else 'min-w-[16rem]' }}">
 {% endmacro %}

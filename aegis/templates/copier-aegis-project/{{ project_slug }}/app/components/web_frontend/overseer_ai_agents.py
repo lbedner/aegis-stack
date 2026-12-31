@@ -108,6 +108,15 @@ async def agent_context(db: Any, slug: str) -> dict[str, Any] | None:
     }
 
 
+def _number_or_default(
+    model: type[Any], field: str, raw: str | None, label: str, kind: type = int
+) -> Any:
+    """A form number, or the model field's own default when the box is blank:
+    the columns refuse None. Raises ``ValueError`` on a number that is not one."""
+    value = form_number(raw, label, kind)
+    return model.model_fields[field].default if value is None else value
+
+
 def parse_agent_form(
     form: dict[str, str], tools: list[str], modules: list[str]
 ) -> dict[str, Any]:
@@ -115,14 +124,19 @@ def parse_agent_form(
     numbers are numbers, an unticked box is off, and the grants are the
     ``tools`` and ``modules`` ticked. Raises ``ValueError`` on a number
     that is not one."""
+    from app.services.ai.service import Agent
 
     return {
         "name": (form.get("name") or "").strip(),
         "description": (form.get("description") or "").strip() or None,
         "category": (form.get("category") or "").strip() or None,
         "model_id": (form.get("model_id") or "").strip() or None,
-        "temperature": form_number(form.get("temperature"), "Temperature", float),
-        "max_tokens": form_number(form.get("max_tokens"), "Max tokens"),
+        "temperature": _number_or_default(
+            Agent, "temperature", form.get("temperature"), "Temperature", float
+        ),
+        "max_tokens": _number_or_default(
+            Agent, "max_tokens", form.get("max_tokens"), "Max tokens"
+        ),
         "system_prompt": form.get("system_prompt") or None,
         "is_active": form.get("is_active") == "on",
         "code_mode": form.get("code_mode") == "on",
@@ -219,13 +233,21 @@ def parse_module_form(form: dict[str, str], static: bool) -> dict[str, Any]:
     """The module editor as registry changes. Only a static module's text is
     editable here; a fetcher's output is code. Raises ``ValueError`` on a
     number that is not one."""
+    from app.services.ai.service import ContextModule
 
     changes: dict[str, Any] = {
         "name": (form.get("name") or "").strip(),
         "description": (form.get("description") or "").strip() or None,
         "category": (form.get("category") or "").strip() or None,
-        "priority": form_number(form.get("priority"), "Priority"),
-        "token_estimate": form_number(form.get("token_estimate"), "Token estimate"),
+        "priority": _number_or_default(
+            ContextModule, "priority", form.get("priority"), "Priority"
+        ),
+        "token_estimate": _number_or_default(
+            ContextModule,
+            "token_estimate",
+            form.get("token_estimate"),
+            "Token estimate",
+        ),
         "is_active": form.get("is_active") == "on",
     }
     if static:

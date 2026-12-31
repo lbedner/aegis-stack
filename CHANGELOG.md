@@ -145,6 +145,12 @@
 
 ### Fixed
 
+- **The "used its whole output budget" error names only settings the provider
+  actually has.** When a model spent its output budget thinking before writing
+  an answer, `TokenLimitExhaustedError` told every provider to lower "thinking
+  effort". It now names `AI_EFFORT` for Anthropic, `LLAMACPP_THINKING_TOKENS`
+  for llama.cpp, and `SPLASH_THINKING_TOKENS` for Splash, and tells every other
+  provider (or when none is known) only to raise Max Tokens (#2609).
 - **The health routes say which build answered.** `/health/detailed` and
   `/health/dashboard` always gave `version` "0.1.0" and the project name from
   the day it was generated. They now give the app's own name and its

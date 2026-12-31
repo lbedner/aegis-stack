@@ -192,6 +192,7 @@ class StreamingMixin(ChatMixin):
         if not self.config.enabled:
             raise AIServiceError("AI service is disabled")
 
+        current: Any = None
         try:
             setup = await self._assemble_turn(
                 message,
@@ -447,7 +448,11 @@ class StreamingMixin(ChatMixin):
 {% if ai_framework == "pydantic-ai" %}        except (ModelRetry, UnexpectedModelBehavior) as e:
             error_msg = f"AI provider streaming error: {e}"
             logger.error(error_msg)
-            raise provider_error_for(e, error_msg) from e
+            raise provider_error_for(
+                e,
+                error_msg,
+                provider=current.provider if current is not None else None,
+            ) from e
 {% endif %}
         except ProviderNotInstalledError:
             # Re-raise without wrapping - CLI will handle display

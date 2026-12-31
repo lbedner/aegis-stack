@@ -125,7 +125,7 @@ def _prompt(read: Read, cited: dict[int, Quote]) -> str:
     its notes with the lines it cites."""
     said: list[str] = []
     for meeting, notes in read:
-        said += [f"Meeting {meeting.id}, {meeting.created_at:%d %b %Y}"]
+        said += [f"Meeting {meeting.id}, {meeting.held_at:%d %b %Y}"]
         said += [f"Summary: {notes.summary}"]
         for kind, label in KINDS.items():
             for item in getattr(notes, kind):

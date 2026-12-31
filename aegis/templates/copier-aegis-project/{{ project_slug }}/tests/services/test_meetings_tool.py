@@ -4,6 +4,8 @@ latest meetings; one series in full; one meeting in full, its notes and
 every line said; or a search of what was said. An admin reads everyone's,
 anyone else their own."""
 
+from datetime import datetime
+
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -42,6 +44,28 @@ async def test_nothing_asked_lists_the_series_and_the_latest_meetings(
         [theirs, mine] if admin else [mine]
     )
     assert read["recent"][-1]["status"] == "Left"
+
+
+async def test_recent_meeting_days_follow_the_join_without_reordering(
+    async_db_session: AsyncSession,
+) -> None:
+    held_id, _ = await ended(async_db_session, 1, ("Ada", "Hello."))
+    missed_id, _ = await ended(async_db_session, 1, ("Grace", "Hi."), url=OTHER)
+    held = await async_db_session.get_one(Meeting, held_id)
+    missed = await async_db_session.get_one(Meeting, missed_id)
+    held.created_at = datetime(2026, 12, 10)
+    held.joined_at = datetime(2026, 12, 16)
+    missed.created_at = datetime(2026, 12, 12)
+    missed.status = MeetingStatus.MISSED
+    await async_db_session.commit()
+
+    with acting_as(1, "assistant"):
+        recent = result_data(await tools.meetings())["recent"]
+
+    assert [(m["meeting_id"], m["day"]) for m in recent] == [
+        (missed_id, "2026-12-12"),
+        (held_id, "2026-12-16"),
+    ]
 
 
 async def test_a_meeting_it_missed_says_why(async_db_session: AsyncSession) -> None:

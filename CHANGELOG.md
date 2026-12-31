@@ -147,6 +147,9 @@
   again on every database stack. The `everything`
   stack also carries object storage and voice now: some queries repeat only
   where those meet other services, and no stack built the two together.
+- **A generated README credits Aegis Stack with a badge.** One "Powered by Aegis
+  Stack" badge, linked to https://aegis-stack.io, replaces the "Generated with"
+  line at the end. Delete the line if you do not want it (#2599).
 
 ### Fixed
 

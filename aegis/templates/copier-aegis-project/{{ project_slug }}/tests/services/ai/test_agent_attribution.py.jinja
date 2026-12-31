@@ -230,7 +230,7 @@ async def test_a_users_own_model_is_budgeted_priced_and_reported(turn: Turn) -> 
     sized = AsyncMock(return_value=8000)
     chosen = UserModel(model_id="claude-a", provider=AIProvider.ANTHROPIC)
     turn.patch.setattr(catalog, "context_window_for", sized)
-    turn.patch.setattr(chat_module, "get_user_model", AsyncMock(return_value=chosen))
+    turn.patch.setattr(chat_module, "turns_user_model", AsyncMock(return_value=chosen))
     turn.runs_as(_custom_config(model_id="pin"))
 
     final = (await turn.streams(owner_user_id=7, own_model=True))[-1]

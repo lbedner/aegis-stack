@@ -345,9 +345,9 @@ class TestAUsersOwnModel:
         return run
 
     async def test_a_turn_runs_on_its_users_choice_and_nobody_elses(
-        self, answers_on: Any
+        self, async_db_session: AsyncSession, answers_on: Any
     ) -> None:
-        assert (await set_user_model(7, "claude-a")).success
+        assert (await set_user_model(async_db_session, 7, "claude-a")).success
 
         assert await answers_on(owner_user_id=7, own_model=True) == (
             "claude-a",
@@ -360,26 +360,27 @@ class TestAUsersOwnModel:
         assert (await answers_on(owner_user_id=None, own_model=True))[0] == installs
 
     async def test_the_choice_outranks_the_agents_own_model(
-        self, answers_on: Any
+        self, async_db_session: AsyncSession, answers_on: Any
     ) -> None:
         asked = {"pinned": "pin", "owner_user_id": 7, "own_model": True}
         assert await answers_on(**asked) == ("pin", "groq")
 
-        await set_user_model(7, "gpt-a")
+        await set_user_model(async_db_session, 7, "gpt-a")
 
         assert await answers_on(**asked) == ("gpt-a", "openai")
 
     @pytest.mark.parametrize("on_offer", [[], ["gpt-a"]])
     async def test_a_choice_that_left_the_list_is_ignored(
         self,
+        async_db_session: AsyncSession,
         answers_on: Any,
         monkeypatch: pytest.MonkeyPatch,
         on_offer: list[str],
     ) -> None:
-        await set_user_model(7, "claude-a")
+        await set_user_model(async_db_session, 7, "claude-a")
         monkeypatch.setattr(app_settings, "AI_USER_MODELS", on_offer)
 
-        assert await get_user_model(7) is None
+        assert await get_user_model(async_db_session, 7) is None
         assert await answers_on(pinned="pin", owner_user_id=7, own_model=True) == (
             "pin",
             "groq",
@@ -398,9 +399,9 @@ class TestAUsersOwnModel:
     ) -> None:
         offered = ["gpt-a", "gone-from-catalog"]
         monkeypatch.setattr(app_settings, "AI_USER_MODELS", offered)
-        await set_user_model(7, "gpt-a")
+        await set_user_model(async_db_session, 7, "gpt-a")
 
-        refused = await set_user_model(7, model)
+        refused = await set_user_model(async_db_session, 7, model)
 
         assert not refused.success and said in refused.message
         assert await _picks(async_db_session) == {("gpt-a", "openai", 7)}
@@ -411,11 +412,11 @@ class TestAUsersOwnModel:
         await _pick(async_db_session, "gpt-4.1")
         await active_model.load_into_settings(async_db_session, app_settings)
 
-        await set_user_model(7, "claude-a")
+        await set_user_model(async_db_session, 7, "claude-a")
         assert app_settings.AI_MODEL == "gpt-4.1"
-        assert (await set_user_model(7, None)).success
+        assert (await set_user_model(async_db_session, 7, None)).success
 
-        assert await get_user_model(7) is None
+        assert await get_user_model(async_db_session, 7) is None
         assert await _picks(async_db_session) == {("gpt-4.1", "openai", None)}
         assert (app_settings.AI_MODEL, app_settings.AI_PROVIDER) == (
             "gpt-4.1",

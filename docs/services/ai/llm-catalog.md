@@ -206,14 +206,15 @@ AI_USER_MODELS=["gpt-4o","claude-sonnet-4-20250514"]
 ```
 
 Empty (the default), nobody picks. `set_user_model` saves a user's choice and
-`get_user_model` reads it, both from `app.services.ai.service`:
+`get_user_model` reads it, both from `app.services.ai.service`. Each takes your
+route's session (`db`), and you commit:
 
 ```python
-result = await set_user_model(user.id, "gpt-4o")
+result = await set_user_model(db, user.id, "gpt-4o")
 if not result.success:
     print(result.message)  # not on the list, or its provider has no key
 
-await set_user_model(user.id, None)  # back to the agent's or the install's
+await set_user_model(db, user.id, None)  # back to the agent's or the install's
 ```
 
 - It applies to a signed-in user's turns on a chat page of the app's own (a

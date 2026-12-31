@@ -19,7 +19,7 @@ from app.services.ai.domains.chat.attachments import (
 from app.services.ai.domains.chat.readings import Reading, merge_staged_readings
 from app.services.ai.domains.chat.titles import conversation_title
 {%- if ai_backend != "memory" %}
-from app.services.ai.domains.llm.llm_service import get_user_model
+from app.services.ai.domains.llm.llm_service import turns_user_model
 from app.services.ai.domains.llm.timing import TurnClock, output_ms, tokens_per_second
 from app.services.ai.domains.spend.calls import handed_off_call
 from app.services.ai.domains.spend.recording import chat_action
@@ -187,7 +187,7 @@ class ChatMixin(TurnMixin):
         # A person's own choice outranks the agent's model. Laid on the agent,
         # so the history budget, the price and the reply all follow it.
         if own_model and owner_user_id is not None:
-            if (chosen := await get_user_model(owner_user_id)) is not None:
+            if (chosen := await turns_user_model(owner_user_id)) is not None:
                 agent_config = replace(
                     agent_config, model_id=chosen.model_id, provider=chosen.provider
                 )

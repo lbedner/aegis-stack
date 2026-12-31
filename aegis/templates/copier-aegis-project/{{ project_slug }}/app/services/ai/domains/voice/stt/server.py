@@ -50,6 +50,38 @@ MODELS = [
 ]
 # Those it holds past the known one, by id, as they come in.
 LISTED: dict[str, ModelInfo] = {}
+_REASON_LIMIT = 200
+
+
+def _server_reason(cause: object) -> str:
+    """One-line reason from a hearing server's error response, capped at
+    200 characters, falling back to its HTTP status code."""
+    body = getattr(cause, "body", None)
+    raw: str | None = None
+    if isinstance(body, dict):
+        detail = body.get("detail")
+        error = body.get("error")
+        message = body.get("message")
+        if isinstance(detail, str) and detail.strip():
+            raw = detail
+        elif isinstance(error, dict) and isinstance(error.get("message"), str):
+            raw = error["message"]
+        elif isinstance(error, str) and error.strip():
+            raw = error
+        elif isinstance(message, str) and message.strip():
+            raw = message
+    elif isinstance(body, str) and body.strip():
+        raw = body
+    if raw is None:
+        response = getattr(cause, "response", None)
+        text = getattr(response, "text", "") if response is not None else ""
+        if isinstance(text, str) and text.strip():
+            raw = text
+    if raw is not None:
+        collapsed = " ".join(raw.split())
+        if collapsed:
+            return collapsed[:_REASON_LIMIT]
+    return f"HTTP {getattr(cause, 'status_code', 'error')}"
 
 
 class ServerSTTProvider(OpenAIWhisperProvider):
@@ -71,6 +103,13 @@ class ServerSTTProvider(OpenAIWhisperProvider):
                 doing = hearing_server.downloading(arriving)
                 raise speech_server.SpeechServerError(
                     f"{hearing_server.NAME} {doing}: nothing is heard until it has"
+                ) from failed
+            from openai import APIStatusError
+
+            if isinstance(failed.__cause__, APIStatusError):
+                reason = _server_reason(failed.__cause__)
+                raise speech_server.SpeechServerError(
+                    f"{hearing_server.NAME}: {reason}"
                 ) from failed
             raise
         await series.record({hearing_server.LATENCY: time.perf_counter() - started})

@@ -194,6 +194,12 @@
   failure and timeout lines, so a silent `httpx.ReadTimeout("")` always
   names the exception type.
 - Overseer shows Valkey's name and version on the Clients tile and Version row (#2621).
+- **A hearing server error says why instead of only "speaches stopped".**
+  `ServerSTTProvider.transcribe` now raises `SpeechServerError` naming the
+  hearing server and a one-line reason from the response body (capped at 200
+  characters, falling back to the HTTP status code) whenever the server answers
+  with an error status, while keeping model-download notices ahead of the body
+  and leaving unreachable servers as `RuntimeError` (#2665).
 - **A call on separate hearing, thinking and speaking models answers at the
   agent's temperature.** Only the reply cap was sent, so the same agent answered
   at its own temperature typed and at the model's default on a call (#2620).

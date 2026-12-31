@@ -85,9 +85,20 @@ class TestCache:
         assert (cache.name, cache.healthy) == ("cache", True)
         assert cache.message == "Redis cache connection and operations successful"
         assert cache.metadata["implementation"] == "redis"
+        assert cache.metadata["server"] == "Redis"
         assert cache.metadata["version"] == "7.0.0"
         assert cache.metadata["connected_clients"] == 2
         assert redis.strings == {}  # its probe is cleaned up
+
+    async def test_valkey_reports_its_own_version(self) -> None:
+        redis = Redis(valkey_version="8.0.1", redis_version="7.2.4")
+        with _served_by(redis):
+            cache = await check_cache_health()
+
+        assert cache.message == "Redis cache connection and operations successful"
+        assert cache.metadata["implementation"] == "redis"
+        assert cache.metadata["server"] == "Valkey"
+        assert cache.metadata["version"] == "8.0.1"
 
     async def test_each_check_probes_with_a_key_of_its_own(self) -> None:
         """Every replica, the scheduler, the workers and the dashboard check

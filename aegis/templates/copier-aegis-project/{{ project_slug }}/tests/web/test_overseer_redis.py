@@ -140,9 +140,15 @@ STREAM_DETAIL = FamilyDetail.model_validate(
 
 
 @pytest.fixture
-def signed_in(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient]:
-    cache = ComponentStatus(name="cache", message="Redis is healthy", metadata=METADATA)
-    sign_in(app, monkeypatch, status_with(cache))
+def cache_status() -> ComponentStatus:
+    return ComponentStatus(name="cache", message="Redis is healthy", metadata=METADATA)
+
+
+@pytest.fixture
+def signed_in(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch, cache_status: ComponentStatus
+) -> Generator[TestClient]:
+    sign_in(app, monkeypatch, status_with(cache_status))
 
     async def keyspace() -> Keyspace:
         return KEYSPACE
@@ -161,6 +167,17 @@ def _get(client: TestClient, section: str = "") -> str:
 
 
 class TestSections:
+    def test_valkey_is_named_on_the_clients_tile_and_version_row(
+        self, signed_in: TestClient, cache_status: ComponentStatus
+    ) -> None:
+        cache_status.metadata.update(server="Valkey", version="8.0.1")
+
+        figures = text(one(_get(signed_in), "#redis-figures"))
+        facts = text(one(_get(signed_in, "connections"), "#redis-connection"))
+        for section in (figures, facts):
+            assert "Valkey 8.0.1" in section
+            assert "Redis 8.0.1" not in section
+
     def test_overview_then_activity(self, signed_in: TestClient) -> None:
         subnav = one(_get(signed_in), "#overseer-subnav")
         assert text(one(subnav, "h2")) == get_component_title("cache")
@@ -179,7 +196,7 @@ class TestOverview:
     ) -> None:
         html = _get(signed_in)
         strip = text(one(html, "#redis-figures"))
-        for figure in ("1.2M", "12", "95.5%", "3", "1d 1h 1m"):
+        for figure in ("1.2M", "12", "95.5%", "3", "1d 1h 1m", "Redis 7.2.4"):
             assert figure in strip
 
         # Pushed over SSE while the page is open; the browser never polls.
@@ -304,6 +321,7 @@ class TestConnections:
         facts = text(one(html, "#redis-connection"))
         assert "secret" not in facts
         assert "localhost:6379" in facts
+        assert "Redis 7.2.4" in facts
         assert "41" in facts
         row = one(html, "tbody tr")
         assert "172.18.0.4:5000" in text(row) and "zincrby" in text(row)

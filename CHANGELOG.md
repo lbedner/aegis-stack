@@ -139,6 +139,7 @@
 
 ### Fixed
 
+- Overseer shows Valkey's name and version on the Clients tile and Version row (#2621).
 - **Guest sign-in's human check waits for its token and renders again after an
   htmx swap** (#2441). `humanCheck` now loads Turnstile with
   `?render=explicit` from a shared promise and renders each widget from its

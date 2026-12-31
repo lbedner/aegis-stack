@@ -99,6 +99,12 @@ async def check_cache_health() -> ComponentStatus:
         clients_info = await redis_info_client.info('clients')
         keyspace_info = await redis_info_client.info('keyspace')
 
+        # Valkey also reports redis_version for compatibility with older clients.
+        if "valkey_version" in info:
+            server, version = "Valkey", info["valkey_version"]
+        else:
+            server, version = "Redis", info.get("redis_version", "unknown")
+
         # Get recent slow query log entries from Redis SLOWLOG
         slowlog_entries: list[dict[str, Any]] = []
         try:
@@ -180,7 +186,8 @@ async def check_cache_health() -> ComponentStatus:
             response_time_ms=None,  # Will be set by caller
             metadata={
                 "implementation": "redis",
-                "version": info.get("redis_version", "unknown"),
+                "server": server,
+                "version": version,
                 "url": redis_url,
                 "db": settings.REDIS_DB,
                 

@@ -139,6 +139,11 @@
 
 ### Fixed
 
+- **A revision that adds an index or changes a column type can be recognized
+  as already applied.** Startup could prove a table, a column, a missing
+  column, a foreign key, or a row. An index, a column type, or a dropped
+  table stayed unproven, so the revision replayed over a schema that already
+  had it (#2714).
 - **The Meetings page no longer puts its list below a whole month.** Under the
   send form, the calendar and the meetings the bot was sent to are now a tab
   each: Calendar, shown first, and Activity (#2674).

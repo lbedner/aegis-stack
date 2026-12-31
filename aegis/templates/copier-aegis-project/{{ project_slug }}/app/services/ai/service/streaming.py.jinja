@@ -151,6 +151,7 @@ class StreamingMixin(ChatMixin):
         hand_over: bool = True,
         heard: bool = False,
         shown: bool = False,
+        own_model: bool = False,
         lifted: LiftedTurn | None = None,
 {% if ai_rag %}
         use_rag: bool = False,
@@ -174,6 +175,8 @@ class StreamingMixin(ChatMixin):
                 to it (``held_agent``); a live call's look does not
             heard: Said aloud (``AgentConfig.heard``)
             shown: Its cards are seen as it is said (``card_stage``)
+            own_model: Answer on the model ``owner_user_id`` chose, where
+                they have a choice in force (``get_user_model``)
             lifted: The turn its way in lifted before it (``lift_turn``),
                 in a session of its own: none is held across the answer
 {% if ai_rag %}
@@ -207,6 +210,9 @@ class StreamingMixin(ChatMixin):
                 instructions=instructions,
                 hand_over=hand_over,
                 heard=heard,
+{%- if ai_backend != "memory" %}
+                own_model=own_model,
+{%- endif %}
                 lifted=lifted,
 {% if ai_rag %}
                 use_rag=use_rag,
@@ -217,8 +223,8 @@ class StreamingMixin(ChatMixin):
             conversation = setup.conversation
 {%- if ai_backend != "memory" %}
             agent_config = setup.agent_config  # usage is attributed to the agent
-            # What answers: the agent's pinned model on its provider, else
-            # the active one. The turn is priced at it and reports it.
+            # What answers: the agent's pinned model (or its owner's choice,
+            # ``_assemble_turn``) on its provider, else the active one. The turn is priced at it and reports it.
             current = self.config.for_agent(agent_config)
 {%- else %}
             current = self.config

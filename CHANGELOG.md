@@ -9,6 +9,11 @@
 
 ### Added
 
+- **An app's own users can choose the model that answers them.** List the ids
+  they may pick in `AI_USER_MODELS`, and save a choice with `set_user_model`.
+  A signed-in user's turns on the app's own chat page then run on it, and are
+  priced at it. The install's model, guests and Overseer's chat are unchanged.
+  See [the LLM catalog](https://docs.aegis-stack.io/services/ai/llm-catalog/).
 - **GitHub says when something changes, in place of being asked.** Add a webhook
   to a repo and the tracker reads it within seconds of an issue, milestone or
   pull request changing there, and an open Tracker page shows it. One route,
@@ -142,15 +147,17 @@
   again on every database stack. The `everything`
   stack also carries object storage and voice now: some queries repeat only
   where those meet other services, and no stack built the two together.
+- **A generated README credits Aegis Stack with a badge.** One "Powered by Aegis
+  Stack" badge, linked to https://aegis-stack.io, replaces the "Generated with"
+  line at the end. Delete the line if you do not want it (#2599).
 
 ### Fixed
 
-- **The "used its whole output budget" error names only settings the provider
-  actually has.** When a model spent its output budget thinking before writing
-  an answer, `TokenLimitExhaustedError` told every provider to lower "thinking
-  effort". It now names `AI_EFFORT` for Anthropic, `LLAMACPP_THINKING_TOKENS`
-  for llama.cpp, and `SPLASH_THINKING_TOKENS` for Splash, and tells every other
-  provider (or when none is known) only to raise Max Tokens (#2609).
+- **A generated README says where the worker, scheduler and blog are.** The
+  worker's tasks are under `app/components/worker/tasks`, the scheduler runs
+  as its own service, and posts are read at `/api/v1/blog/posts`. It named a
+  folder and a page that do not exist, and gave the worker the scheduler's
+  `tasks` commands (#2615).
 - **The health routes say which build answered.** `/health/detailed` and
   `/health/dashboard` always gave `version` "0.1.0" and the project name from
   the day it was generated. They now give the app's own name and its
@@ -163,6 +170,11 @@
 - **The Meetings page no longer puts its list below a whole month.** Under the
   send form, the calendar and the meetings the bot was sent to are now a tab
   each: Calendar, shown first, and Activity (#2674).
+- **`aegis add` checks `scheduler[...]` and `worker[...]` against the same
+  backend choices as `aegis init`.** Invalid backends like `scheduler[bogus]`
+  and `worker[bogus]` are now refused with `aegis init`'s message before
+  anything is printed as added or written, and `--backend` is checked against
+  the same choices (#2707).
 - **`aegis add` refuses an option a component does not take.** `redis[foo]` and
   `database[bogus]` added the component as if the brackets were not there. They
   are now refused with the reason `aegis init` gives.
@@ -622,6 +634,12 @@
   reviews under it; a comment already in that state is put right on the next
   push. A long earlier review, or a change that touches a great many parts,
   could take the comment past GitHub's limit, so nothing was posted.
+- **The "used its whole output budget" error names only settings the provider
+  actually has.** When a model spent its output budget thinking before writing
+  an answer, `TokenLimitExhaustedError` told every provider to lower "thinking
+  effort". It now names `AI_EFFORT` for Anthropic, `LLAMACPP_THINKING_TOKENS`
+  for llama.cpp, and `SPLASH_THINKING_TOKENS` for Splash, and tells every other
+  provider (or when none is known) only to raise Max Tokens (#2609).
 - **A missing AI key is asked for by the name the app reads.** With OpenRouter
   picked and no key, the message said to set `OPENROUTER_API_KEY`. The app
   reads `OPEN_ROUTER_API_KEY`, and did not start with the other in `.env`. The

@@ -6,11 +6,11 @@ a hop and no timing of its own, in the shape a kept request has
 import pytest
 
 from app.core.edges import SERVER
-from app.core.ontology.model import EdgeKind, Mode
+from app.core.ontology.model import EdgeKind, Mode, SystemModel
 from app.services.system import staged_paths
 from app.services.system.dry_path import Step
 from app.services.system.dry_walk import HopKind
-from tests._ontology import dry_walk, edge_of, model_of, node_of
+from tests._ontology import an_outside_system, dry_walk, edge_of, model_of, node_of
 
 AUTH, USERS, DB = "service:auth", "service:auth.users", "component:database"
 HOST, STRIPE, USER = "container:webserver", "external:Stripe", "object:user"
@@ -114,3 +114,26 @@ def test_a_dry_path_enters_through_the_server_and_reads_its_tables() -> None:
     ]
     assert staged.hops[2].tables == ("user",)
     assert (staged.method, staged.path) == ("GET", "/api/v1/auth/me")
+
+
+def _around(model: SystemModel, node_id: str) -> tuple[list[str], list[str]]:
+    found = staged_paths.around(model, node_id)
+    assert found is not None and found[0].id == node_id
+    return [n.id for n in found[1]], [n.id for n in found[2]]
+
+
+def test_an_outside_nodes_wiring_is_what_points_at_it_and_what_it_points_at() -> None:
+    """Not the system holding it: every one of them is held by it."""
+    model = an_outside_system()
+
+    assert _around(model, "function:send-sms") == (["app:coach"], [])
+    assert _around(model, "app:coach") == ([], ["function:send-sms"])
+    assert _around(model, "function:nightly") == ([], [])
+    # One pointing both ways is drawn once, among what it points at.
+    assert _around(model, "table:public.b") == (["table:public.c"], ["table:public.a"])
+    # A link to itself is no line to another.
+    assert _around(model, "table:public.c") == ([], ["table:public.b"])
+    # The app's own parts are the map's to draw (``wired``), not this.
+    assert staged_paths.around(model, "external:hq") is None
+    with pytest.raises(ValueError, match="function:send-sm"):
+        staged_paths.around(model, "function:send-sm")

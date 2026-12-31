@@ -41,6 +41,11 @@ class FakeIndex:
         # Set when another model embedded what it holds (``check``).
         self.stale: Exception | None = None
 
+    def docs(self, count: int = 1) -> list[str]:
+        """``/srv/docs`` holding ``count`` files: their paths."""
+        self.folders["/srv/docs"] = [f"/srv/docs/{n}.md" for n in range(count)]
+        return self.folders["/srv/docs"]
+
     def files(
         self,
         path: str | Path,

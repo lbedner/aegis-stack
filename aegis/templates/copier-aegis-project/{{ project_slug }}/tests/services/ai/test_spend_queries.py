@@ -45,29 +45,30 @@ async def _ledger(db: AsyncSession) -> None:
     await db.commit()
 
 
-async def test_spend_per_day(async_db_session: AsyncSession) -> None:
+async def test_what_the_ledger_says_was_spent(async_db_session: AsyncSession) -> None:
+    """Per day, per action, on how many users and by each: the call before
+    the window is in none of them, and is the first on record."""
     await _ledger(async_db_session)
-    days = await queries.daily_spend(async_db_session, START, END)
-    assert days == {date(2026, 9, 3): 1.5, date(2026, 9, 5): 2.0}
+    asked = (async_db_session, START, END)
+    typed = ActionSpend(calls=1, cost=1.0)
+    chatted = ActionSpend(calls=1, cost=0.5)
+    read = ActionSpend(calls=1, cost=2.0)
 
-
-async def test_spend_per_action(async_db_session: AsyncSession) -> None:
-    await _ledger(async_db_session)
-    actions = await queries.spend_by_action(async_db_session, START, END)
-    assert actions == {
-        "stream_chat:assistant": ActionSpend(calls=1, cost=1.0),
-        "chat:assistant": ActionSpend(calls=1, cost=0.5),
-        "document_extraction": ActionSpend(calls=1, cost=2.0),
+    assert await queries.daily_spend(*asked) == {
+        date(2026, 9, 3): 1.5,
+        date(2026, 9, 5): 2.0,
     }
-
-
-async def test_the_users_it_spent_on(async_db_session: AsyncSession) -> None:
-    await _ledger(async_db_session)
-    assert await queries.spenders(async_db_session, START, END) == 2
-
-
-async def test_the_first_call_on_record(async_db_session: AsyncSession) -> None:
-    await _ledger(async_db_session)
+    assert await queries.spend_by_action(*asked) == {
+        "stream_chat:assistant": typed,
+        "chat:assistant": chatted,
+        "document_extraction": read,
+    }
+    assert await queries.spend_by_user_action(*asked) == {
+        "u1": {"stream_chat:assistant": typed},
+        "u2": {"chat:assistant": chatted},
+        None: {"document_extraction": read},
+    }
+    assert await queries.spenders(*asked) == 2
     assert await queries.first_call(async_db_session) == datetime(2026, 8, 30, 12)
 
 
@@ -115,16 +116,6 @@ async def test_voice_spend_is_read_from_the_one_ledger(
     }
 
 
-async def test_spend_per_user_and_action(async_db_session: AsyncSession) -> None:
-    await _ledger(async_db_session)
-    spend = await queries.spend_by_user_action(async_db_session, START, END)
-    assert spend == {
-        "u1": {"stream_chat:assistant": ActionSpend(calls=1, cost=1.0)},
-        "u2": {"chat:assistant": ActionSpend(calls=1, cost=0.5)},
-        None: {"document_extraction": ActionSpend(calls=1, cost=2.0)},
-    }
-
-
 async def test_a_window_ends_before_its_end(async_db_session: AsyncSession) -> None:
     """Every ledger read takes ``[start, end)``: a call at midnight on the
     1st is the new month's, counted once, in the daily spend and the model
@@ -163,16 +154,18 @@ async def test_the_ai_services_spend_by_window(
 ) -> None:
     """What its node's ``now`` carries: today, the last 7 days and all
     time, each saying what it covers."""
-    async_db_session.add(_call(utcnow(), "chat:assistant", 0.25))
+    for days, cost in ((0, 0.1), (3, 0.2), (30, 0.4)):
+        when = utcnow() - timedelta(days=days)
+        async_db_session.add(_call(when, "chat:assistant", cost))
     await async_db_session.commit()
     monkeypatch.setattr(windows, "get_async_session", opens(async_db_session))
 
     found = await windows.spend_windows()
 
     assert [(w.label, w.total_requests, w.total_cost) for w in found] == [
-        ("today", 1, 0.25),
-        ("last 7 days", 1, 0.25),
-        ("all time", 1, 0.25),
+        ("today", 1, 0.1),
+        ("last 7 days", 2, 0.3),
+        ("all time", 3, 0.7),
     ]
     assert found[-1].since is None
 

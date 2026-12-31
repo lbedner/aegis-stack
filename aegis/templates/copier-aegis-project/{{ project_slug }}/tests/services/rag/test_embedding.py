@@ -40,7 +40,6 @@ def worker(
     return handed
 
 
-@pytest.mark.asyncio
 async def test_a_worker_hands_its_batch_back_through_redis(
     index: FakeIndex, redis: FakeRedis
 ) -> None:
@@ -55,7 +54,6 @@ async def test_a_worker_hands_its_batch_back_through_redis(
     assert index.threads == cpus.allowed()  # type: ignore[attr-defined]
 
 
-@pytest.mark.asyncio
 async def test_an_empty_file_is_passed_over_not_called_unreadable(
     index: FakeIndex, tmp_path: Path
 ) -> None:
@@ -69,22 +67,21 @@ async def test_an_empty_file_is_passed_over_not_called_unreadable(
     assert (batch.read, batch.missed) == (["/srv/a.md"], ["/srv/moved.md"])
 
 
-@pytest.mark.asyncio
 async def test_the_workers_embed_and_this_process_stores(
     index: FakeIndex, redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Batches go out ``IN_FLIGHT`` at a time; an upload stays here; the
-    run's key is gone once it is done."""
+    """The workers' batches first; an upload stays here; the run's key is
+    gone once it is done."""
     monkeypatch.setattr(embedding, "BATCH", 2)
     handed = worker(monkeypatch)
-    index.folders["/srv/docs"] = [f"/srv/docs/{n}.md" for n in range(5)]
+    docs = index.docs(5)
 
     the = await sources.plan(
         "default", paths=["/srv/docs"], uploads=[("refunds.md", b"x")]
     )
     done = await sources.index(the)
 
-    assert handed == [[f"/srv/docs/{n}.md" for n in p] for p in ((0, 1), (2, 3), (4,))]
+    assert handed == [docs[:2], docs[2:4], docs[4:]]
     # The workers' batches first, so they are busy while this one embeds.
     assert [held for held, _ in index.indexed][-1] == [
         str(Path(index.config.persist_directory).parent / "sources/default/refunds.md")
@@ -93,7 +90,29 @@ async def test_the_workers_embed_and_this_process_stores(
     assert not any(redis.lists.values())
 
 
-@pytest.mark.asyncio
+async def test_few_batches_are_out_at_a_time(
+    index: FakeIndex, redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``IN_FLIGHT`` of them, the next sent as one comes back: all at once
+    would wait in Redis together."""
+    monkeypatch.setattr(embedding, "BATCH", 1)
+    monkeypatch.setattr(embedding, "IN_FLIGHT", 2)
+    handed = worker(monkeypatch)
+    enqueue, waiting = embedding._enqueue, []
+
+    async def counted(key: str, n: int, files: list[str]) -> None:
+        await enqueue(key, n, files)
+        waiting.append(len(redis.lists[key]))
+
+    monkeypatch.setattr(embedding, "_enqueue", counted)
+    index.docs(5)
+
+    done = await sources.index(await sources.plan("default", paths=["/srv/docs"]))
+
+    assert (len(handed), done.files) == (5, 5)
+    assert max(waiting) == 2
+
+
 async def test_a_reindex_keeps_its_uploads_here(
     index: FakeIndex, redis: FakeRedis, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -112,7 +131,6 @@ async def test_a_reindex_keeps_its_uploads_here(
     assert done.unread == ["unreadable.bin"]
 
 
-@pytest.mark.asyncio
 async def test_a_batch_handed_back_twice_is_stored_once(
     index: FakeIndex, redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -120,17 +138,14 @@ async def test_a_batch_handed_back_twice_is_stored_once(
     second is dropped, never counted for a batch still to come."""
     monkeypatch.setattr(embedding, "BATCH", 2)
     worker(monkeypatch, twice=0)
-    index.folders["/srv/docs"] = [f"/srv/docs/{n}.md" for n in range(5)]
+    docs = index.docs(5)
 
     done = await sources.index(await sources.plan("default", paths=["/srv/docs"]))
 
-    assert [held for held, _ in index.indexed] == [
-        [f"/srv/docs/{n}.md" for n in p] for p in ((0, 1), (2, 3), (4,))
-    ]
+    assert [held for held, _ in index.indexed] == [docs[:2], docs[2:4], docs[4:]]
     assert (done.files, done.chunks) == (5, 10)
 
 
-@pytest.mark.asyncio
 async def test_a_batch_no_worker_answers_fails_the_run(
     index: FakeIndex, redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -139,14 +154,13 @@ async def test_a_batch_no_worker_answers_fails_the_run(
 
     monkeypatch.setattr(embedding, "workers", lambda: True)
     monkeypatch.setattr(embedding, "_enqueue", lost)
-    index.folders["/srv/docs"] = ["/srv/docs/a.md"]
+    index.docs()
 
     with pytest.raises(TimeoutError, match="1 of 1 batches"):
         await sources.index(await sources.plan("default", paths=["/srv/docs"]))
     assert index.indexed == []
 
 
-@pytest.mark.asyncio
 async def test_a_batch_a_worker_could_not_embed_fails_the_run(
     index: FakeIndex, redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -156,7 +170,7 @@ async def test_a_batch_a_worker_could_not_embed_fails_the_run(
         raise MemoryError("model too big")
 
     monkeypatch.setattr(index, "embed", broken)
-    index.folders["/srv/docs"] = ["/srv/docs/a.md"]
+    index.docs()
 
     with pytest.raises(RuntimeError, match="model too big"):
         await sources.index(await sources.plan("default", paths=["/srv/docs"]))

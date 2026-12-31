@@ -1,4 +1,7 @@
-"""Tests for AIServiceConfig.validate_configuration keyless providers."""
+"""``AIServiceConfig``: what is wrong with it as set, and what an agent
+lays over it."""
+
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,44 +26,53 @@ class TestKeylessProvidersValidate:
 
         assert await config.validate_configuration(_NoKeysSettings()) == []
 
-    async def test_keyed_provider_requires_api_key(self) -> None:
-        config = AIServiceConfig(provider=AIProvider.OPENAI)
+    @pytest.mark.parametrize(
+        ("provider", "name", "key"),
+        [
+            (AIProvider.OPENAI, "openai", "OPENAI_API_KEY"),
+            # Not its name in capitals: settings refuse a name they do not
+            # know, so the wrong one in ``.env`` stops the app from starting.
+            (AIProvider.OPENROUTER, "openrouter", "OPEN_ROUTER_API_KEY"),
+        ],
+    )
+    async def test_a_missing_key_is_said_by_the_name_settings_read(
+        self, provider: AIProvider, name: str, key: str
+    ) -> None:
+        config = AIServiceConfig(provider=provider)
 
-        errors = await config.validate_configuration(_NoKeysSettings())
+        assert await config.validate_configuration(_NoKeysSettings()) == [
+            f"Missing API key for {name} provider. Set {key} environment variable."
+        ]
 
-        assert errors, "keyed provider without a key must fail validation"
 
-
-def test_an_agent_overlays_its_sampling_and_any_model_it_pins() -> None:
+@pytest.mark.parametrize(
+    ("model_id", "provider", "runs_on"),
+    [
+        (None, None, ("active", AIProvider.OLLAMA)),
+        ("qwen3:4b", None, ("qwen3:4b", AIProvider.OLLAMA)),
+        ("gpt-6-luna", AIProvider.OPENAI, ("gpt-6-luna", AIProvider.OPENAI)),
+    ],
+)
+def test_an_agent_overlays_its_sampling_and_any_model_it_pins(
+    model_id: str | None, provider: AIProvider | None, runs_on: tuple[str, AIProvider]
+) -> None:
     """One overlay for every runner: sampling always, the model only when
     the agent pins one (``None`` follows the active model), on the provider
     that serves it (``None``: the active one)."""
-    from types import SimpleNamespace
-
     config = AIServiceConfig(
         provider=AIProvider.OLLAMA, model="active", temperature=0.7
     )
+    agent = SimpleNamespace(
+        temperature=0.1, max_tokens=300, model_id=model_id, provider=provider
+    )
+
+    laid = config.for_agent(agent)
+
+    assert (laid.model, laid.provider) == runs_on
+    assert (laid.temperature, laid.max_tokens) == (0.1, 300)
+
+
+def test_with_no_agent_the_config_is_as_set() -> None:
+    config = AIServiceConfig(model="active")
+
     assert config.for_agent(None) == config
-    follows = config.for_agent(
-        SimpleNamespace(temperature=0.1, max_tokens=300, model_id=None, provider=None)
-    )
-    assert (follows.model, follows.temperature, follows.max_tokens) == (
-        "active",
-        0.1,
-        300,
-    )
-    pinned = config.for_agent(
-        SimpleNamespace(
-            temperature=0.1, max_tokens=300, model_id="qwen3:4b", provider=None
-        )
-    )
-    assert (pinned.model, pinned.provider) == ("qwen3:4b", AIProvider.OLLAMA)
-    elsewhere = config.for_agent(
-        SimpleNamespace(
-            temperature=0.1,
-            max_tokens=300,
-            model_id="gpt-6-luna",
-            provider=AIProvider.OPENAI,
-        )
-    )
-    assert (elsewhere.model, elsewhere.provider) == ("gpt-6-luna", AIProvider.OPENAI)

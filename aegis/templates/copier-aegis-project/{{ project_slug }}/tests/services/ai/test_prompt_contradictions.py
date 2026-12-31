@@ -33,6 +33,7 @@ from app.services.ai.domains.voice.live_engines import (  # noqa: E402
 from app.services.ai.models.answer_length import (  # noqa: E402
     DEFAULT_ANSWER_LENGTH,
     DEFAULT_CALL_LENGTH,
+    RULE,
     SEEDED,
 )
 
@@ -126,14 +127,28 @@ def test_a_prompt_does_not_tell_her_opposite_things(surface: str) -> None:
     )
 
 
-def test_a_calls_length_leaves_the_card_to_the_call() -> None:
-    """What is said beside a card has one wording (``cards.SAY``): the
-    length a call ends on said it a third way."""
-    assert "card" not in SEEDED[DEFAULT_CALL_LENGTH]
-
-
-def test_the_reminder_to_draw_sets_no_rule_of_its_own() -> None:
-    """Which figures go on a card is the call's rule (``live_engines``);
-    the reminder with a script's result said it a third way ("More than
-    one figure")."""
-    assert "figure" not in UNDRAWN
+@pytest.mark.parametrize(
+    ("text", "leaves"),
+    [
+        # What is said beside a card has one wording (``cards.SAY``), and
+        # which figures go on one is the call's rule (``live_engines``).
+        (SEEDED[DEFAULT_CALL_LENGTH], ("card",)),
+        (UNDRAWN, ("figure",)),
+        # A call's length is picked on the agent's row (``answer_length``);
+        # its cards and tools are ``LIVE_CALL_INSTRUCTIONS``'.
+        (SPOKEN_SECTION, ("card", "beside a tool", "sentence", "offer")),
+        # Words before a tool call are never heard on a call, so the length
+        # that closes every prompt leaves them to her persona.
+        (SEEDED[RULE], ("tool call",)),
+        # The length's rule says never to close on an offer: told both, a
+        # local model closed every answer on one (2026-12-17).
+        (DEFAULT_SYSTEM_PROMPT, ("offering to",)),
+    ],
+    ids=["call length", "reminder to draw", "spoken", "length rule", "persona"],
+)
+def test_a_rule_one_part_sets_is_left_out_of_the_others(
+    text: str, leaves: tuple[str, ...]
+) -> None:
+    """A rule written twice was changed in one place and still said the old
+    way by the other."""
+    assert [said for said in leaves if said in text] == []

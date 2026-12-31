@@ -11,13 +11,22 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sqlmodel import col, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.services.ai.domains.voice import profiles
+from app.core.config import settings
+from app.services.ai.domains.voice import delivery, profiles
+from app.services.ai.domains.voice.delivery import (
+    DIALS,
+    STYLES,
+    Delivery,
+    compose,
+    styled,
+)
 from app.services.ai.domains.voice.models import DEFAULT_TTS_MODELS, TTSProvider
 from app.services.ai.domains.voice.tts.server import QWEN_BASE, QWEN_CUSTOM
-from app.services.ai.models.voice import CallSetup, VoiceProfile
-from tests._voice_settings import A_CLIP
+from app.services.ai.models.voice import CallSetup, VoicePace, VoiceProfile, VoiceStyle
+from tests._voice_settings import A_CLIP, speaking
 
 
 def _settings(**overrides: Any) -> SimpleNamespace:
@@ -37,6 +46,14 @@ def _settings(**overrides: Any) -> SimpleNamespace:
     }
     values.update(overrides)
     return SimpleNamespace(**values)
+
+
+@pytest.fixture
+async def seeded(async_db_session: AsyncSession) -> VoiceProfile:
+    """The first voice, as .env has it: marin on OpenAI, in use."""
+    made = await profiles.seed_from_settings(async_db_session, _settings())
+    assert made is not None
+    return made
 
 
 class TestSeeding:
@@ -96,10 +113,8 @@ class TestActivating:
     # test), so each of its reads runs exactly twice; three would be an N+1.
     @pytest.mark.queryspy(threshold=3)
     async def test_exactly_one_profile_is_active(
-        self, async_db_session: AsyncSession
+        self, async_db_session: AsyncSession, seeded: VoiceProfile
     ) -> None:
-        first = await profiles.seed_from_settings(async_db_session, _settings())
-        assert first is not None
         second = await profiles.create(
             async_db_session,
             name="Nova, plain",
@@ -117,10 +132,8 @@ class TestActivating:
         ] == ["Nova, plain"]
 
     async def test_a_new_voice_sounds_like_the_active_one_designer_choices_too(
-        self, async_db_session: AsyncSession
+        self, async_db_session: AsyncSession, seeded: VoiceProfile
     ) -> None:
-        seeded = await profiles.seed_from_settings(async_db_session, _settings())
-        assert seeded is not None and seeded.id is not None
         await profiles.update(async_db_session, seeded.id, style="calm", pace="slow")
 
         made = await profiles.create(
@@ -136,7 +149,6 @@ class TestActivating:
     # test), so each of its reads runs exactly twice; three would be an N+1.
     @pytest.mark.queryspy(threshold=3)
     async def test_names_are_unique(self, async_db_session: AsyncSession) -> None:
-        await profiles.seed_from_settings(async_db_session, _settings())
         await profiles.create(async_db_session, name="Faster")
         with pytest.raises(profiles.VoiceProfileError):
             await profiles.create(async_db_session, name="Faster")
@@ -144,9 +156,8 @@ class TestActivating:
 
 class TestDeleting:
     async def test_a_voice_not_in_use_can_go(
-        self, async_db_session: AsyncSession
+        self, async_db_session: AsyncSession, seeded: VoiceProfile
     ) -> None:
-        await profiles.seed_from_settings(async_db_session, _settings())
         nova = await profiles.create(async_db_session, name="Nova", voice="nova")
 
         assert await profiles.delete(async_db_session, nova.id) == "Nova"
@@ -155,11 +166,8 @@ class TestDeleting:
         assert names == [profiles.SEEDED_NAME]
 
     async def test_the_voice_in_use_is_refused(
-        self, async_db_session: AsyncSession
+        self, async_db_session: AsyncSession, seeded: VoiceProfile
     ) -> None:
-        seeded = await profiles.seed_from_settings(async_db_session, _settings())
-        assert seeded is not None and seeded.id is not None
-
         with pytest.raises(profiles.VoiceProfileError, match="in use"):
             await profiles.delete(async_db_session, seeded.id)
 
@@ -180,11 +188,9 @@ class TestPickingAModel:
     # the voice once: four reads of each; five would be an N+1.
     @pytest.mark.queryspy(threshold=5)
     async def test_speaking_is_the_voices_hearing_and_calling_the_setups(
-        self, async_db_session: AsyncSession
+        self, async_db_session: AsyncSession, seeded: VoiceProfile
     ) -> None:
         settings = _settings()
-        seeded = await profiles.seed_from_settings(async_db_session, settings)
-        assert seeded is not None
 
         spoken = await profiles.speak_with(
             async_db_session, settings, "gpt-4o-mini-tts-2025-12-15"
@@ -201,27 +207,23 @@ class TestPickingAModel:
 
     @pytest.mark.parametrize("model", ["kokoro", "tts-1"])
     async def test_a_speaking_model_that_cannot_say_her_is_refused(
-        self, async_db_session: AsyncSession, model: str
+        self, async_db_session: AsyncSession, seeded: VoiceProfile, model: str
     ) -> None:
         """Another voice would speak, not her (2026-12-08: Serena spoke for
         a voice with none on mlx-audio): another engine, or a model of hers
         that does not say marin. Her there is another profile."""
         settings = _settings()
-        await profiles.seed_from_settings(async_db_session, settings)
 
         with pytest.raises(profiles.VoiceProfileError, match="another profile"):
             await profiles.speak_with(async_db_session, settings, model)
 
     async def test_a_voice_given_is_spoken_on_its_engine(
-        self, async_db_session: AsyncSession
+        self, async_db_session: AsyncSession, seeded: VoiceProfile
     ) -> None:
         """A clone given to a voice on OpenAI moves her to mlx-audio, on the
         one model that says a clone: picking a voice is hearing it
         (2026-12-08: a liked clone took a switch, a model change and
         knowing Base is the cloning model)."""
-        seeded = await profiles.seed_from_settings(async_db_session, _settings())
-        assert seeded is not None
-
         spoken = await profiles.give_voice(
             async_db_session, seeded, A_CLIP, QWEN_CUSTOM
         )
@@ -233,10 +235,9 @@ class TestPickingAModel:
         )
 
     async def test_switching_voices_switches_what_speaks(
-        self, async_db_session: AsyncSession
+        self, async_db_session: AsyncSession, seeded: VoiceProfile
     ) -> None:
         settings = _settings()
-        await profiles.seed_from_settings(async_db_session, settings)
         lily = await profiles.create(
             async_db_session,
             name="Lily",
@@ -244,7 +245,7 @@ class TestPickingAModel:
             tts_model=QWEN_BASE,
             voice=A_CLIP,
         )
-        service = SimpleNamespace(_stt_service=None, _tts_service=None)
+        service = speaking()
 
         rows = await profiles.activate(async_db_session, lily.id)  # type: ignore[arg-type]
         profiles.apply(next(p for p in rows if p.is_active), settings, service)
@@ -263,7 +264,7 @@ class TestApplying:
 
     def test_the_voice_is_the_one_spoken(self) -> None:
         settings = _settings()
-        service = SimpleNamespace(_stt_service=object(), _tts_service=object())
+        service = speaking()
         voice = VoiceProfile(
             name="Nova",
             tts_provider="local_server",
@@ -293,7 +294,7 @@ class TestAtStartup:
         self, async_db_session: AsyncSession
     ) -> None:
         settings = _settings()
-        service = SimpleNamespace(_stt_service=None, _tts_service=None)
+        service = speaking()
 
         active = await profiles.load_active(async_db_session, settings, service)
 
@@ -304,14 +305,13 @@ class TestAtStartup:
     # once: three reads of it; four would be an N+1.
     @pytest.mark.queryspy(threshold=4)
     async def test_after_that_the_tables_win_over_env(
-        self, async_db_session: AsyncSession
+        self, async_db_session: AsyncSession, seeded: VoiceProfile
     ) -> None:
-        await profiles.seed_from_settings(async_db_session, _settings())
         nova = await profiles.create(async_db_session, name="Nova", voice="nova")
         await profiles.activate(async_db_session, nova.id)
         await profiles.set_up(async_db_session, _settings(), reply="answer")
         settings = _settings()  # .env still says marin, live
-        service = SimpleNamespace(_stt_service=object(), _tts_service=object())
+        service = speaking()
 
         await profiles.load_active(async_db_session, settings, service)
 
@@ -343,8 +343,6 @@ async def test_anything_headless_speaks_in_the_active_voice(
 ) -> None:
     """A worker or the CLI never runs the webserver's startup, which puts
     the active profile on the settings: they read it here."""
-    from app.core.config import settings
-
     assert await profiles.active_settings(async_db_session, settings) is settings
     async_db_session.add(
         VoiceProfile(
@@ -399,7 +397,6 @@ def test_a_profile_speaks_on_a_model_that_speaks_its_voice(
 ) -> None:
     """The model in use is kept where it speaks the voice; else the voice's
     own: a provider's models need not share their voices."""
-    from app.core.config import settings
     from app.services.ai.domains.voice.tts.config import get_tts_config
 
     profile = VoiceProfile(
@@ -414,25 +411,55 @@ def test_a_profile_speaks_on_a_model_that_speaks_its_voice(
     )
 
 
-def test_a_profile_brings_how_she_words_things_onto_the_settings() -> None:
-    """A call reads her wording off the settings sounding as her."""
-    from app.core.config import settings
-    from app.services.ai.domains.voice.delivery import Delivery
+@pytest.mark.parametrize(
+    ("her", "delivery_said", "words"),
+    [
+        (styled("calm").model_dump(), styled("calm"), None),
+        (Delivery(writes="british").model_dump(), Delivery(writes="british"), None),
+        ({"extra": "Speak like a lighthouse."}, None, "Speak like a lighthouse."),
+    ],
+    ids=["a style", "her wording", "by hand"],
+)
+def test_a_profile_rides_its_choices_or_its_own_words(
+    her: dict[str, Any], delivery_said: Delivery | None, words: str | None
+) -> None:
+    """Choices picked ride as choices, put together where the model that
+    speaks is known (a call reads her wording off them); with none, its
+    text as written by hand rides."""
+    on = profiles.settings_for(VoiceProfile(name="Her", **her), settings)
 
-    picked = Delivery(writes="british")
-    her = VoiceProfile(name="Her", **picked.model_dump())
-
-    on = profiles.settings_for(her, settings)
-    assert on.TTS_DELIVERY == picked.model_dump()
-    assert on.TTS_INSTRUCTIONS is None  # put together where it is said
+    assert on.TTS_DELIVERY == (delivery_said and delivery_said.model_dump())
+    assert on.TTS_INSTRUCTIONS == words
 
 
-def test_a_voice_written_by_hand_speaks_its_own_words() -> None:
-    """No dial picked: its delivery is its text as written, with nothing
-    put together from the choices."""
-    from app.core.config import settings
+async def test_a_new_table_starts_with_the_seeds(
+    async_db_session: AsyncSession,
+) -> None:
+    await profiles.active_settings(async_db_session, settings)
 
-    her = VoiceProfile(name="Her", voice="alloy", extra="Speak like a lighthouse.")
+    assert DIALS == delivery.SEEDED_DIALS
+    assert STYLES == delivery.SEEDED_STYLES
+    on = SimpleNamespace(TTS_DELIVERY={"accent": "british"})
+    assert delivery.locale(on) == delivery.SEEDED_LOCALES["british"]
 
-    on = profiles.settings_for(her, settings)
-    assert (on.TTS_INSTRUCTIONS, on.TTS_DELIVERY) == ("Speak like a lighthouse.", None)
+
+async def test_what_a_choice_says_is_its_rows_text_as_edited(
+    async_db_session: AsyncSession,
+) -> None:
+    """Edited rows are what is said once loaded: the code holds only the
+    seeds a new table starts with."""
+    slow = col(VoicePace.key) == "slow"
+    await async_db_session.exec(
+        update(VoicePace).where(slow).values(text="Take your time")
+    )
+    calm = col(VoiceStyle.key) == "calm"
+    await async_db_session.exec(
+        update(VoiceStyle).where(calm).values(affect="Like a still lake")
+    )
+    await async_db_session.commit()
+
+    await profiles.active_settings(async_db_session, settings)
+    told = compose(styled("calm"))
+
+    assert "Voice Affect: Like a still lake." in told
+    assert "Pacing: Take your time." in told

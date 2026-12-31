@@ -757,6 +757,113 @@ class TestABoundCall:
         assert ready["engine"] is None
         assert told[-1] == {"type": "saved"}
 
+    @pytest.mark.parametrize(
+        ("operator", "user", "owner", "offered", "target", "own"),
+        [
+            (False, "7", 7, ["Nova"], "gpt-live", True),
+            (False, "7", 7, ["Nova"], "gemini-live", False),  # misfit falls back
+            (False, "7", 7, ["Nova"], "chain", True),
+            (False, "guest:a", 7, ["Nova"], "gpt-live", False),
+            (True, "7", 7, ["Nova"], "gpt-live", False),
+            (False, "7", None, ["Nova"], "gpt-live", False),
+            (False, "7", 7, [], "gpt-live", False),
+        ],
+    )
+    def test_a_signed_in_caller_hears_their_own_voice_unless_misfit_or_guest(
+        self,
+        app: FastAPI,
+        gemini: FakeRealtime,
+        ended: threading.Event,
+        monkeypatch: pytest.MonkeyPatch,
+        operator: bool,
+        user: str,
+        owner: int | None,
+        offered: list[str],
+        target: str,
+        own: bool,
+    ) -> None:
+        from app.core.config import settings as app_settings
+        from app.services.ai.domains.voice import own_voice
+        from app.services.ai.models.voice import VoiceProfile
+
+        nova = VoiceProfile(
+            name="Nova", tts_provider="openai", tts_model="tts-1", voice="nova"
+        )
+        engines = {
+            "gpt-live": SimpleNamespace(
+                key="gpt-live",
+                instructions=None,
+                voice_instructions=None,
+                steers=[],
+                max_output_tokens=None,
+                llm=SimpleNamespace(
+                    mode="realtime",
+                    model_id="gpt-live-1",
+                    served_by=SimpleNamespace(slug="openai"),
+                    serving_deployment=None,
+                ),
+            ),
+            "gemini-live": ENGINE,
+            "chain": SimpleNamespace(
+                key="chain",
+                instructions=None,
+                voice_instructions=None,
+                steers=[],
+                max_output_tokens=None,
+                llm=SimpleNamespace(
+                    mode="chat",
+                    model_id="qwen3.8:27b",
+                    served_by=SimpleNamespace(slug="ollama"),
+                    serving_deployment=None,
+                ),
+            ),
+        }
+
+        async def engine_now() -> tuple[Any, dict[str, Any]]:
+            chosen = engines[target]
+            return chosen, {"label": target}
+
+        async def settings_for_user(
+            uid: int, base: Any, *, engine: Any = None
+        ) -> Any | None:
+            from app.services.ai.domains.voice import call_setup, profiles
+
+            if not base.AI_USER_VOICES or uid != 7:
+                return None
+            if engine is not None and call_setup.misfit(nova, engine):
+                return None
+            return profiles.settings_for(nova, base)
+
+        monkeypatch.setattr(chat_live, "_engine_now", engine_now)
+        monkeypatch.setattr(own_voice, "settings_for_user", settings_for_user)
+        monkeypatch.setattr(app_settings, "AI_USER_VOICES", offered)
+        monkeypatch.setattr(app_settings, "TTS_VOICE", "alloy")
+
+        async def bound() -> ChatSurface:
+            return replace(
+                OVERSEER, user=user, operator_controls=operator, calls=True
+            )
+
+        app_ws = FastAPI()
+        app_ws.include_router(
+            chat_live.live_router(replace(OVERSEER, bind=bound), _let_in)
+        )
+        app_ws.dependency_overrides[get_optional_owner_user_id] = lambda: owner
+
+        with TestClient(app_ws).websocket_connect(SOCKET) as ws:
+            ws.receive_json()
+            ws.send_bytes(b"\x10\x20")
+            ws.close()
+            assert ended.wait(5)
+
+        used_voice = gemini.built["voice"]
+        if own:
+            assert used_voice is not app_settings
+            assert used_voice.TTS_VOICE == "nova"
+        else:
+            assert used_voice is app_settings
+            assert app_settings.TTS_VOICE == "alloy"
+
 
 def test_a_call_acts_on_the_page_it_is_on(
     app: FastAPI,  # the database, set up

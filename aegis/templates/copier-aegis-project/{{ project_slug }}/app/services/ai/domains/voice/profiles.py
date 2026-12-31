@@ -321,6 +321,7 @@ async def delete(session: AsyncSession, profile_id: int) -> str:
         raise VoiceProfileError(
             f"{profile.name} is in use: put another in use, then delete it."
         )
+    await queries.drop_user_voice_choices_for(session, profile_id)
     await session.delete(profile)
     await session.commit()
     return profile.name

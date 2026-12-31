@@ -38,11 +38,13 @@ from app.core.config import settings
 from app.core.db import get_async_session
 from app.core.log import logger
 from app.core.pages import page_stage
+from app.core.visitor import is_guest_visitor
 from app.services.ai.service import (
     ChatAttachment,
     LiveEngine,
     line,
     live_engines,
+    own_voice,
     realtime_calls,
     to_spoken,
 )
@@ -230,6 +232,23 @@ def _answers(mount: ChatSurface) -> str | None:
     return mount.voice_agent_slug or mount.agent_slug
 
 
+async def _call_voice(
+    bound: ChatSurface, owner_user_id: int | None, engine: LiveEngine
+) -> Any:
+    """The caller's own voice settings for ``engine``, else the install's."""
+    if (
+        owner_user_id is None
+        or is_guest_visitor(bound.user)
+        or bound.operator_controls
+        or not settings.AI_USER_VOICES
+    ):
+        return settings
+    return (
+        await own_voice.settings_for_user(owner_user_id, settings, engine=engine)
+        or settings
+    )
+
+
 def live_router(
     mount: ChatSurface, socket_guard: Callable[..., Any], *, admin: bool = False
 ) -> APIRouter:
@@ -260,7 +279,7 @@ def live_router(
             subject=bound.subject,
             surface=bound.surface,
             agent_slug=_answers(bound),
-            voice=settings,
+            voice=await _call_voice(bound, owner_user_id, engine),
             admin=admin,
         )
 

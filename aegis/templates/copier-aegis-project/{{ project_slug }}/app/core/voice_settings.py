@@ -71,6 +71,8 @@ class VoiceSettings(SpeechServerSettings):
     VOICE_LIVE_IDLE_SECONDS: int = Field(default=30, ge=0, le=LIVE_IDLE_MAX_SECONDS)
     # The engine a live call runs on: a key in voice/live_engines.py.
     VOICE_LIVE_ENGINE: str = "gemini-live"
+    # Voice profile names an app's own users may pick (empty: nobody picks).
+    AI_USER_VOICES: list[str] = []
 
 
 def setting_default(name: str) -> Any:

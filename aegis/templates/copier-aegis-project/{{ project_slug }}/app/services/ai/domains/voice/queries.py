@@ -1,7 +1,7 @@
 """Reads for the voice domain: which profiles exist, which is active, the
 call setup, how terms are said and what each delivery choice says."""
 
-from sqlalchemy import String, cast, literal, null, union_all
+from sqlalchemy import String, cast, delete as sa_delete, literal, null, union_all
 from sqlalchemy.orm import selectinload
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -11,6 +11,7 @@ from app.services.ai.models.llm import LargeLanguageModel, LLMDeployment, LLMOrg
 from app.services.ai.models.voice import (
     CallSetup,
     LiveEngine,
+    UserVoiceChoice,
     VoiceAccent,
     VoiceClip,
     VoiceLine,
@@ -239,4 +240,51 @@ async def profiles_speaking(
                 .order_by(col(VoiceProfile.name))
             )
         ).all()
+    )
+
+
+async def user_voice_choice(
+    session: AsyncSession, owner_user_id: int
+) -> UserVoiceChoice | None:
+    """The saved voice choice row for ``owner_user_id``, if any."""
+    return (
+        await session.exec(
+            select(UserVoiceChoice).where(
+                UserVoiceChoice.owner_user_id == owner_user_id
+            )
+        )
+    ).first()
+
+
+async def user_voice_profile(
+    session: AsyncSession, owner_user_id: int
+) -> VoiceProfile | None:
+    """The ``VoiceProfile`` chosen by ``owner_user_id``, if any."""
+    return (
+        await session.exec(
+            select(VoiceProfile)
+            .join(
+                UserVoiceChoice,
+                col(UserVoiceChoice.voice_profile_id) == VoiceProfile.id,
+            )
+            .where(UserVoiceChoice.owner_user_id == owner_user_id)
+        )
+    ).first()
+
+
+async def drop_user_voice_choice(session: AsyncSession, owner_user_id: int) -> None:
+    """Remove any saved voice choice for ``owner_user_id``."""
+    await session.exec(
+        sa_delete(UserVoiceChoice).where(
+            col(UserVoiceChoice.owner_user_id) == owner_user_id
+        )
+    )
+
+
+async def drop_user_voice_choices_for(session: AsyncSession, profile_id: int) -> None:
+    """Remove every user voice choice naming ``profile_id``."""
+    await session.exec(
+        sa_delete(UserVoiceChoice).where(
+            col(UserVoiceChoice.voice_profile_id) == profile_id
+        )
     )

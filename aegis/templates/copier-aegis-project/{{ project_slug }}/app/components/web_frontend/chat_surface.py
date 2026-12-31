@@ -245,13 +245,13 @@ def spoken(text: str) -> str:
     return to_spoken(readable(text))
 
 
-async def synthesize(text: str) -> Any:
-    """``text`` said aloud (a ``SpeechResult``: the audio and what it is) by
-    the configured text-to-speech."""
+async def synthesize(text: str, voice: Any = None) -> Any:
+    """``text`` said aloud (a ``SpeechResult``) in ``voice`` or the install's."""
     from app.components.backend.api.ai.speech import said
-    from app.services.ai.service import SpeechRequest
+    from app.services.ai.service import SpeechRequest, TTSService
 
-    return await said(SpeechRequest(text=text))
+    tts = None if voice is None else TTSService(voice)
+    return await said(SpeechRequest(text=text), tts)
 
 
 def _voice(chat: ChatSurface) -> dict[str, Any]:

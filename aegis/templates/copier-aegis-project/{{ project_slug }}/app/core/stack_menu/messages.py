@@ -6,6 +6,9 @@ MESSAGES = {
     "'{backend}': the project's database "
     "engine is '{engine}'. They must match.",
     "init.unknown_blueprint": "Unknown blueprint: {name}. Available: {available}",
+    "validation.ai_db_engine_mismatch": "Cannot use AI storage backend "
+    "'{backend}': the project's database "
+    "engine is '{engine}'. They must match.",
     "validation.evals_needs_database": "ai[evals] needs a database: its datasets "
     "and runs are rows (add sqlite or "
     "postgres, e.g. ai[sqlite, evals])",

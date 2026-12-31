@@ -220,6 +220,13 @@
   port: a connection slow to be refused was read as a port in use. `init
   --force` replaces a project that has a git history, and shell scripts keep
   the line endings their containers need. CI now creates a project on Windows.
+- **`aegis init` refuses mismatched AI storage and database engines.** A
+  persistent AI backend (sqlite or postgres) keeps its rows in the stack's
+  one database, so `database[postgres]` beside `ai[sqlite]` is now refused
+  with a message naming both engines, and `ai[postgres]` beside
+  `database[neon]` is accepted (neon is postgres). Services that bring
+  different databases, such as `ai[sqlite],auth[postgres]`, are refused by
+  the same rule.
 - **`init --blueprint` builds the blueprint in every terminal.** With `--quick`,
   or where the full-screen setup cannot open, it was dropped without a word and
   every question asked.

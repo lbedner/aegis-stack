@@ -34,6 +34,7 @@ from .component_utils import (
     clean_component_names,
     extract_base_component_name,
     extract_base_service_name,
+    extract_engine_info,
     restore_engine_info,
     split_bracket_list,
 )
@@ -268,6 +269,33 @@ def _embedder_rule(services: list[str], components: list[str]) -> str | None:
     return None
 
 
+def _ai_database_rule(services: list[str], components: list[str]) -> str | None:
+    """A persistent AI backend keeps its rows in the stack's one database,
+    so their engines must match (neon is postgres)."""
+    for service in services:
+        if extract_base_service_name(service) != AnswerKeys.SERVICE_AI:
+            continue
+        backend = parse_options(service, SERVICES[AnswerKeys.SERVICE_AI])["backend"]
+        if backend == StorageBackends.MEMORY:
+            return None
+        engines = {
+            StorageBackends.POSTGRES
+            if (engine := extract_engine_info(component)) == PostgresProviders.NEON
+            else engine
+            for component in components
+            if extract_base_component_name(component) == ComponentNames.DATABASE
+        }
+        wrong = sorted(engine for engine in engines if engine and engine != backend)
+        if not wrong:
+            return None
+        return t(
+            "validation.ai_db_engine_mismatch",
+            backend=backend,
+            engine=", ".join(wrong),
+        )
+    return None
+
+
 def stack_components(components: list[str] | None, services: list[str]) -> list[str]:
     """The components ``init`` builds for checked services. With
     ``--components`` given, every component a service needs must be among
@@ -275,6 +303,8 @@ def stack_components(components: list[str] | None, services: list[str]) -> list[
     without, the services bring theirs."""
     needed, _ = ServiceResolver.resolve_service_dependencies(services)
     if components is None:
+        if rule := _ai_database_rule(services, needed):
+            raise SelectionError([rule])
         return needed
     present = merged(components, CORE_COMPONENTS)
     errors = ServiceResolver.validate_service_component_compatibility(services, present)
@@ -282,6 +312,8 @@ def stack_components(components: list[str] | None, services: list[str]) -> list[
         errors.append(rule)
     # Of the stack as built: the service may bring what it embeds with.
     if rule := _embedder_rule(services, merged(present, needed)):
+        errors.append(rule)
+    if rule := _ai_database_rule(services, [*present, *needed]):
         errors.append(rule)
     if errors:
         have = {extract_base_component_name(c) for c in present}

@@ -72,6 +72,16 @@ RULES: tuple[Rule, ...] = (
         example={"components": "scheduler[postgres],database[sqlite]"},
     ),
     Rule(
+        name="ai-database-engine",
+        reads=("ai.backend", "database.engine"),
+        says=(
+            "A persistent AI backend (sqlite or postgres) keeps its rows in "
+            "the stack's one database, so the two engines match (neon is "
+            "postgres)."
+        ),
+        example={"components": "database[postgres]", "services": "ai[sqlite]"},
+    ),
+    Rule(
         name="local-provider-engine",
         reads=("ai.providers", "inference.engine"),
         says=(

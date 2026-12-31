@@ -619,6 +619,15 @@ MENU: dict[str, Any] = {
             "example": {"components": "scheduler[postgres],database[sqlite]"},
         },
         {
+            "name": "ai-database-engine",
+            "kind": "refuses",
+            "reads": ["ai.backend", "database.engine"],
+            "says": "A persistent AI backend (sqlite or postgres) keeps its "
+            "rows in the stack's one database, so the two engines "
+            "match (neon is postgres).",
+            "example": {"components": "database[postgres]", "services": "ai[sqlite]"},
+        },
+        {
             "name": "local-provider-engine",
             "kind": "refuses",
             "reads": ["ai.providers", "inference.engine"],

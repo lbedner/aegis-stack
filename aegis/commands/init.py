@@ -421,10 +421,6 @@ def init_command(
 
         target_exists = project_path.exists() or _is_reparse_point(project_path)
         if target_exists:
-            if not force:
-                brand.error(t("init.dir_exists", path=project_path), err=True)
-                typer.echo(f"   {t('init.dir_exists_hint')}", err=True)
-                raise typer.Exit(1)
             if _is_reparse_point(project_path) or not project_path.is_dir():
                 brand.error(
                     t(
@@ -433,6 +429,10 @@ def init_command(
                     ),
                     err=True,
                 )
+                raise typer.Exit(1)
+            if not force:
+                brand.error(t("init.dir_exists", path=project_path), err=True)
+                typer.echo(f"   {t('init.dir_exists_hint')}", err=True)
                 raise typer.Exit(1)
             if answers_file_path.resolve().is_relative_to(project_path.resolve()):
                 brand.error(t("init.from_answers_inside_target"), err=True)

@@ -24,7 +24,7 @@ from app.services.ai.domains.chat.agent_registry import Grantable  # noqa: E402
 from app.services.ai.domains.chat.context_modules import (  # noqa: E402
     serialize_context_module,
 )
-from app.services.ai.models.agents import ContextModule  # noqa: E402
+from app.services.ai.models.agents import Agent, ContextModule  # noqa: E402
 from tests.web.dom import one, select, text, triggers  # noqa: E402
 from tests.web.overseer import AI, page_html, sign_in, status_with  # noqa: E402
 
@@ -236,7 +236,7 @@ def test_saving_an_agent_sends_only_its_fields(
     assert changes["tools"] == ["ledger", "health"]
     assert changes["context_modules"] == []
     assert slug == "illiana" and changes["temperature"] == 0.5
-    assert changes["model_id"] is None and changes["max_tokens"] is None
+    assert changes["model_id"] is None and changes["max_tokens"] == 1000
     assert changes["is_active"] is False  # an unticked box is off
     assert changes["code_mode"] is True
     assert changes["call_length"] == "detailed"
@@ -394,8 +394,58 @@ def test_saving_a_module_sends_its_fields(
     )
     assert response.status_code == 200, response.text
     slug, changes = sent[0]
-    assert changes["priority"] == 5 and changes["token_estimate"] is None
+    assert changes["priority"] == 5 and changes["token_estimate"] == 0
     assert changes["is_active"] is True and "prompt_content" not in changes
+
+
+def test_a_cleared_number_saves_the_field_default(
+    memory: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A blank Priority, Token estimate, Temperature or Max tokens saves the
+    model field's default: the columns refuse None."""
+    module_sent: list[dict[str, Any]] = []
+    agent_sent: list[dict[str, Any]] = []
+
+    async def update_module(db: Any, slug: str, changes: dict[str, Any]) -> Any:
+        module_sent.append(changes)
+        return SimpleNamespace(name="User facts")
+
+    async def update_agent(db: Any, slug: str, changes: dict[str, Any]) -> Any:
+        agent_sent.append(changes)
+        return SimpleNamespace(name="Illiana")
+
+    monkeypatch.setattr(partials, "update_module", update_module)
+    monkeypatch.setattr(partials, "update_agent", update_agent)
+    memory.post(
+        f"{PARTIALS}/modules/user_facts",
+        data={"name": "User facts", "priority": "", "token_estimate": ""},
+    )
+    memory.post(
+        f"{PARTIALS}/agents/illiana",
+        data={"name": "Illiana", "temperature": "", "max_tokens": ""},
+    )
+    priority = ContextModule.model_fields["priority"].default
+    token_estimate = ContextModule.model_fields["token_estimate"].default
+    temperature = Agent.model_fields["temperature"].default
+    max_tokens = Agent.model_fields["max_tokens"].default
+    assert module_sent[0]["priority"] == priority
+    assert module_sent[0]["token_estimate"] == token_estimate
+    assert agent_sent[0]["temperature"] == temperature
+    assert agent_sent[0]["max_tokens"] == max_tokens
+
+
+def test_a_stored_zero_is_shown_not_blank(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A blank box saves the default, so a zero drawn as blank would be
+    replaced by the next save, whatever was edited."""
+
+    async def one_agent(db: Any, slug: str) -> dict[str, Any]:
+        return AGENT | {"temperature": 0.0}
+
+    monkeypatch.setattr(overseer_ai_agents, "agent_row", one_agent)
+    html = client.get(f"{PARTIALS}/agents/illiana/drawer").text
+    assert one(html, "input[name=temperature]").get("value") == "0.0"
 
 
 def test_a_fact_is_corrected(

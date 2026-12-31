@@ -1,6 +1,6 @@
 ---
 name: refine-tickets
-description: Use when refining the open tickets on this repository ("refine the backlog", "go through the tickets", "what can be worked on in parallel"). Covers closing what is done or unwanted, fixing stale tickets, labelling each with the lanes (parts of the stack) its fix would change, and marking the ones an outside contributor or their agent can pick up.
+description: Use when refining the open tickets on this repository ("refine the backlog", "go through the tickets", "what can be worked on in parallel"). Covers closing what is done or unwanted, fixing stale tickets, cutting big ones into one-PR pieces, putting every ticket in a milestone, labelling each with the lanes (parts of the stack) its fix would change, and marking the ones an outside contributor or their agent can pick up.
 ---
 
 # Refine tickets
@@ -19,8 +19,8 @@ Do NOT use to write a new ticket (`file-issue`) or to build one
 
 ## Files that change
 
-None. Only tickets and their labels on GitHub change, and only once the
-proposal is approved.
+None. Only tickets, their labels and milestones on GitHub change, and only once
+the proposal is approved.
 
 ## Procedure
 
@@ -32,7 +32,14 @@ proposal is approved.
    - close as completed when merged work finished it, as not planned when it
      is no longer wanted;
    - a new title or body when the text no longer says what is left;
-   - another milestone when it belongs elsewhere;
+   - a milestone when it has none, or another when it belongs elsewhere: the
+     open one whose description covers it, or a proposed new one, with its
+     one-line description, when none does;
+   - pieces, when it is too big for one pull request: each a ticket of its own
+     (`file-issue`), linked from the parent under `## Split out`, in the
+     parent's milestone, with the parent kept for what is left;
+   - the question with its options, when only a decision holds it up; the
+     answer goes in the body;
    - a comment for what changed, or a blocker its text names but does not list.
 3. Give each ticket that stays open its lanes. Name the files its fix would
    change, then ask the twin from a generated app:
@@ -57,11 +64,13 @@ proposal is approved.
    - Take a label off when it no longer holds. A ticket one edit short of
      `agent-ready` gets that edit proposed in step 2's terms.
    - `agent` is not one of these: it is for tickets about agents.
-5. Show one table: ticket, proposed change and its evidence, lanes, who can
-   take it. Say how many open tickets each of the two labels would have.
+5. Show one table: ticket, proposed change and its evidence, milestone, lanes,
+   who can take it. Say how many open tickets each of the two labels would have.
    Wait for approval.
-6. Apply what was approved with `gh issue close|edit|comment`. Create a missing
-   label first: `gh label create <label> --force`.
+6. Apply what was approved with `gh issue close|edit|comment`, and file the
+   pieces as `file-issue` says. First create a missing label
+   (`gh label create <label> --force`) or an approved new milestone
+   (`gh api repos/{owner}/{repo}/milestones -f title=... -f description=...`).
 7. Report what can run side by side: one ticket per lane, none of them sharing
    a lane, and `lane:shared` tickets on their own.
 
@@ -69,6 +78,8 @@ proposal is approved.
 
 - Every open ticket is either proposed for a change or has at least one
   `lane:` label.
+- Every open ticket has a milestone:
+  `gh issue list --search "no:milestone"` is empty.
 - `good first issue` and `agent-ready` each have open tickets, or the report
   says why one is empty.
 

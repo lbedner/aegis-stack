@@ -139,6 +139,9 @@
 
 ### Fixed
 
+- **The Meetings page no longer puts its list below a whole month.** Under the
+  send form, the calendar and the meetings the bot was sent to are now a tab
+  each: Calendar, shown first, and Activity (#2674).
 - **A finance import says how many rows it read, added, edited and skipped.**
   The import used to finish with nothing in the log. It now logs
   `finance.import.started`, `finance.import.planned` and

@@ -1,8 +1,9 @@
-{# The Meetings page: send the bot to a call, the agents' calendar of the
-   meetings I am invited to, and every meeting it was sent to, newest
-   first, with how many of its action items are mine. #}
+{# The Meetings page: send the bot to a call, then a tab each for the
+   agents' calendar of the meetings I am invited to, shown first, and every
+   meeting it was sent to, newest first, with how many of its action items
+   are mine. Moving a month swaps the calendar's card, inside its tab. #}
 {% extends layout %}
-{% from "components/macros/layout.html" import card, page_header %}
+{% from "components/macros/layout.html" import card, page_header, tab_panel, tabbed %}
 {% from "components/macros/table.html" import data_table %}
 {% from "pages/meetings/_calendar.html" import month %}
 {% macro mine_cell(count) %}<span data-mine>{{ count }}</span>{% endmacro %}
@@ -11,7 +12,14 @@
 {% call page_header("Meetings", "Send the bot to a call, then read what came of it.") %}{% endcall %}
 <div class="grid gap-6">
   {% call card("Send the bot") %}{% include "pages/meetings/_send.html" %}{% endcall %}
+  {% set open = "calendar" %}
+  {# min-w-0: on a phone the wide table scrolls in its card, not the page. #}
+  <div class="min-w-0">
+  {% call tabbed("meetings", [("calendar", "Calendar"), ("activity", "Activity")], open) %}
+  {% call tab_panel("calendar", open) %}
   {% call card(None, id="meetings-calendar") %}{{ month(calendar, "#meetings-calendar") }}{% endcall %}
+  {% endcall %}
+  {% call tab_panel("activity", open) %}
   {% call card("Sent to") %}
   {{ data_table([
        {"key": "meeting", "label": "Meeting", "kind": "link"},
@@ -21,5 +29,8 @@
        {"key": "mine", "label": "Mine", "align": "right", "render": mine_cell},
      ], rows, empty="No meetings yet", row_id="meeting") }}
   {% endcall %}
+  {% endcall %}
+  {% endcall %}
+  </div>
 </div>
 {% endblock %}

@@ -401,6 +401,47 @@ async def test_the_page_has_the_calendar_of_the_meetings_i_am_invited_to(
     assert "month=2026-11" in (later.get("href") or "")
 
 
+async def test_the_calendar_and_the_activity_are_a_tab_each(
+    authenticated_client: TestClient, finished: Callable[..., Any]
+) -> None:
+    """Under the send form: the calendar, shown first, and where the bot
+    was sent. Moving a month swaps the card alone, inside its tab, so the
+    tab stays open."""
+    empty = page_html(authenticated_client, "/meetings")
+    assert "No meetings yet" in text(one(empty, '[data-tab-panel="activity"]'))
+    meeting_id, _ = await finished()
+
+    html = page_html(authenticated_client, "/meetings")
+
+    tabs = one(html, "[data-tabs]")
+    assert [
+        (text(tab), tab.get("aria-selected")) for tab in select(tabs, '[role="tab"]')
+    ] == [("Calendar", "true"), ("Activity", "false")]
+    calendar = one(tabs, '[data-tab-panel="calendar"]')
+    activity = one(tabs, '[data-tab-panel="activity"]')
+    assert calendar.get("hidden") is None
+    assert activity.get("hidden") is not None
+
+    month = one(calendar, "#meetings-calendar")
+    none(month, "[data-tabs]")
+    later = one(month, "a[data-month-later]")
+    assert later.get("hx-target") == "#meetings-calendar"
+    assert later.get("hx-select") == "#meetings-calendar"
+
+    assert [text(th) for th in select(activity, "thead th")] == [
+        "Meeting",
+        "Requested",
+        "Status",
+        "Length",
+        "Mine",
+    ]
+    one(activity, f"#meeting-{meeting_id}")
+    none(calendar, f"#meeting-{meeting_id}")
+
+    none(tabs, "form[data-send]")
+    assert one(html, "form[data-send]").xpath("following::*[@data-tabs]")
+
+
 async def test_the_transcript_copies_as_plain_lines(
     authenticated_client: TestClient,
     async_db_session: AsyncSession,

@@ -23,6 +23,7 @@ from app.components.web_frontend.routes.partials.chat_surface import (
     chat_router,
     live_sockets,
 )
+from app.services.shared.deps import get_optional_owner_user_id
 from app.services.ai.models import (
     AIProvider,
     Conversation,
@@ -171,6 +172,31 @@ def test_a_turn_read_out_is_heard(
     assert [turn["heard"] for turn in turns] == [True, False]
     # The page shows a card under the answer it plays (``card_stage``).
     assert all(turn["shown"] for turn in turns)
+
+
+@pytest.mark.parametrize(
+    ("operator", "user", "owner", "own"),
+    [
+        (False, "7", 7, True),
+        (True, "7", 7, False),
+        (False, "guest:a", 7, False),  # signed in, to the account guests share
+        (False, "7", None, False),
+    ],
+)
+def test_only_a_signed_in_user_of_the_app_answers_on_a_model_of_their_own(
+    turns: list[dict[str, Any]], operator: bool, user: str, owner: int | None, own: bool
+) -> None:
+    async def bound() -> ChatSurface:
+        return replace(MOUNT, user=user, operator_controls=operator)
+
+    app = FastAPI()
+    app.include_router(chat_router(replace(MOUNT, bind=bound), allow))
+    app.dependency_overrides[get_optional_owner_user_id] = lambda: owner
+    client = TestClient(app)
+
+    client.post("/chat/stream", json={"message": "downloads?"})
+
+    assert [turn["own_model"] for turn in turns] == [own]
 
 
 def test_a_turn_continues_only_the_mounts_own_conversation(

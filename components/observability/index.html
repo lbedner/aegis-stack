@@ -7632,6 +7632,21 @@
 <td>-</td>
 <td>Link to your Logfire project dashboard</td>
 </tr>
+<tr>
+<td><code>LOGFIRE_SAMPLE_RATE</code></td>
+<td><code>1.0</code></td>
+<td>Head sampling rate (<code>0.0</code> to <code>1.0</code>) passed to <code>logfire.SamplingOptions(head=...)</code></td>
+</tr>
+<tr>
+<td><code>LOGFIRE_EXCLUDED_URLS</code></td>
+<td><code>/health/.*\|/dashboard/.*</code></td>
+<td>Regex of FastAPI routes excluded from tracing; set empty (<code>""</code>) to trace every route</td>
+</tr>
+<tr>
+<td><code>LOGFIRE_AUTO_TRACE_MIN_MS</code></td>
+<td><code>10</code></td>
+<td>Minimum span duration in milliseconds for <code>logfire.install_auto_tracing</code> (<code>0</code> traces every call)</td>
+</tr>
 </tbody>
 </table>
 <p>Set these in your <code>.env</code> file:</p>
@@ -7639,7 +7654,12 @@
 </span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="nv">LOGFIRE_TOKEN</span><span class="o">=</span>your-write-token
 </span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="nv">LOGFIRE_READ_TOKEN</span><span class="o">=</span>your-read-token
 </span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="nv">LOGFIRE_PROJECT_URL</span><span class="o">=</span>https://logfire.pydantic.dev/myorg/myproject
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="c1"># Optional tracing controls (e.g. for traced benchmarks or busy production stacks):</span>
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="c1"># LOGFIRE_SAMPLE_RATE=0.1</span>
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="c1"># LOGFIRE_EXCLUDED_URLS=</span>
+</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="c1"># LOGFIRE_AUTO_TRACE_MIN_MS=0</span>
 </span></code></pre></div>
+<p>When running a traced benchmark (such as comparing ASGI engines under load), you typically lower <code>LOGFIRE_SAMPLE_RATE</code> to avoid saturating the span exporter, clear <code>LOGFIRE_EXCLUDED_URLS=</code> so <code>/health/*</code> endpoints are captured, and set <code>LOGFIRE_AUTO_TRACE_MIN_MS=0</code> so sub-10 ms handlers still emit spans.</p>
 <h2 id="component-integrations">Component Integrations</h2>
 <p>Observability automatically adapts its instrumentation based on which components are enabled in your project:</p>
 <table>

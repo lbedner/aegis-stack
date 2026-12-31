@@ -460,6 +460,26 @@ def test_force_preserves_existing_dir_on_failure_and_rejects_non_directory(
     assert not failed.success
     assert keep.read_text(encoding="utf-8") == "precious"
 
+    # Rollback also handles a partial regular file left at destination
+    def boom_file(*args: object, **kwargs: object) -> None:
+        (out_dir / "demo").write_text("partial", encoding="utf-8")
+        raise RuntimeError("file render failed")
+
+    monkeypatch.setattr(copier_manager, "generate_with_copier_from_answers", boom_file)
+    failed_file = run_aegis_command(
+        "init",
+        "demo",
+        "--from",
+        str(answers),
+        "--force",
+        "--yes",
+        "--output-dir",
+        str(out_dir),
+    )
+    assert not failed_file.success
+    assert keep.read_text(encoding="utf-8") == "precious"
+    assert not any(p.name.startswith(".demo.aegis-backup-") for p in out_dir.iterdir())
+
     # Regular file at destination -> clean CLI error (no unhandled traceback)
     file_dest = out_dir / "filedest"
     file_dest.write_text("not a dir", encoding="utf-8")
@@ -476,6 +496,35 @@ def test_force_preserves_existing_dir_on_failure_and_rejects_non_directory(
     assert not res_file.success
     assert "not a regular directory" in res_file.stderr.lower()
     assert file_dest.read_text(encoding="utf-8") == "not a dir"
+
+    # Dangling Windows junction at destination -> refused before invoking Copier
+    import sys
+
+    if sys.platform == "win32":
+        import subprocess
+
+        junc = out_dir / "juncdest"
+        missing_target = tmp_path / "does-not-exist"
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(junc), str(missing_target)],
+            check=True,
+            capture_output=True,
+        )
+        try:
+            res_junc = run_aegis_command(
+                "init",
+                "juncdest",
+                "--from",
+                str(answers),
+                "--force",
+                "--yes",
+                "--output-dir",
+                str(out_dir),
+            )
+            assert not res_junc.success
+            assert "not a regular directory" in res_junc.stderr.lower()
+        finally:
+            junc.rmdir()
 
 
 def test_extract_plugin_names_normalizes_dicts_markers_and_urls() -> None:

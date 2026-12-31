@@ -419,7 +419,7 @@ def init_command(
                 )
             )
 
-        target_exists = project_path.exists() or project_path.is_symlink()
+        target_exists = project_path.exists() or _is_reparse_point(project_path)
         if target_exists:
             if not force:
                 brand.error(t("init.dir_exists", path=project_path), err=True)
@@ -470,8 +470,16 @@ def init_command(
             )
         except Exception as e:
             if backup_path is not None and backup_path.exists():
-                if project_path.exists():
-                    _remove_existing_project(project_path)
+                if project_path.exists() or _is_reparse_point(project_path):
+                    if _is_reparse_point(project_path):
+                        try:
+                            project_path.unlink()
+                        except OSError:
+                            project_path.rmdir()
+                    elif project_path.is_dir():
+                        _remove_existing_project(project_path)
+                    else:
+                        project_path.unlink()
                 backup_path.rename(project_path)
             brand.error(t("init.error", error=e), err=True)
             raise typer.Exit(1) from None

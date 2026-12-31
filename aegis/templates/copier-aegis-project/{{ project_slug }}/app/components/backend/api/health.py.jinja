@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.components.backend.security.operator_auth import require_operator
+from app.core.ontology.model import stack
 from app.services.system import (
     DetailedHealthResponse,
     HealthResponse,
@@ -44,13 +45,14 @@ async def detailed_health() -> DetailedHealthResponse:
     """
     try:
         system_status = await get_system_status()
+        app = stack()
 
         # Always return 200 OK - service is available even if components are unhealthy
         return DetailedHealthResponse(
             healthy=system_status.overall_healthy,
             status=system_status.overall_status,
-            service="{{ project_name }}",
-            version="0.1.0",
+            service=app.name,
+            version=app.build,
             components=system_status.components,
             system_info=system_status.system_info,
             timestamp=system_status.timestamp.isoformat(),
@@ -89,14 +91,15 @@ async def system_dashboard() -> dict[str, Any]:
     """
     try:
         system_status = await get_system_status()
+        app = stack()
 
         # TODO: Implement alert tracking when alert management is enhanced
         recent_alerts = 0
 
         return {
             "status": system_status.overall_status.value,
-            "service": "{{ project_name }}",
-            "version": "0.1.0",
+            "service": app.name,
+            "version": app.build,
             "dashboard_data": {
                 "overall_status": {
                     "healthy": system_status.overall_healthy,

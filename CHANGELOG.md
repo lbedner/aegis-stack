@@ -145,6 +145,10 @@
 
 ### Fixed
 
+- **The health routes say which build answered.** `/health/detailed` and
+  `/health/dashboard` always gave `version` "0.1.0" and the project name from
+  the day it was generated. They now give the app's own name and its
+  `BUILD_ID`, "dev" where nothing was deployed (#2611).
 - **The Meetings page no longer puts its list below a whole month.** Under the
   send form, the calendar and the meetings the bot was sent to are now a tab
   each: Calendar, shown first, and Activity (#2674).

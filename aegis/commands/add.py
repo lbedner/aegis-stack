@@ -21,6 +21,7 @@ from ..constants import (
     AnswerKeys,
     ComponentNames,
     Messages,
+    PostgresProviders,
     StorageBackends,
     WorkerBackends,
 )
@@ -460,10 +461,13 @@ def add_command(
     selected_components = parse_comma_separated_list(components, "component")
     components_raw = selected_components  # Keep for bracket syntax parsing
 
-    # Parse bracket syntax for the scheduler backend (e.g. "scheduler[sqlite]")
+    # Parse bracket syntax for the scheduler backend (e.g. "scheduler[sqlite]"),
+    # database engine/provider (e.g. "database[postgres]", "database[neon]"),
     # and the worker backend (e.g. "worker[dramatiq]"). Bracket syntax takes
     # precedence over the --backend flag.
     worker_backend: str | None = None
+    database_engine: str | None = None
+    postgres_provider: str | None = None
     for comp in components_raw:
         try:
             base_name = extract_base_component_name(comp)
@@ -475,6 +479,13 @@ def add_command(
                             t("add.bracket_override", engine=engine, backend=backend)
                         )
                     backend = engine
+            elif base_name == ComponentNames.DATABASE:
+                engine = extract_engine_info(comp)
+                if engine == PostgresProviders.NEON:
+                    database_engine = StorageBackends.POSTGRES
+                    postgres_provider = PostgresProviders.NEON
+                elif engine:
+                    database_engine = engine
             elif base_name == ComponentNames.WORKER:
                 engine = extract_engine_info(comp)
                 if engine:
@@ -587,7 +598,9 @@ def add_command(
     scheduler_backend = StorageBackends.MEMORY
     if ComponentNames.SCHEDULER in components_to_add:
         # Use explicit backend flag/bracket syntax if provided, otherwise detect
-        scheduler_backend = backend or detect_scheduler_backend(components_to_add)
+        # from the raw bracketed component specs so "scheduler,database[postgres]"
+        # picks up the requested database engine.
+        scheduler_backend = backend or detect_scheduler_backend(components_raw)
 
         # Validate backend (memory, sqlite, postgres)
         valid_backends = [
@@ -605,15 +618,28 @@ def add_command(
             )
             raise typer.Exit(1)
 
-        # A persistent scheduler must match the project's database engine. If
-        # a database already exists with a different engine, the schema'd
-        # migration (postgres) or create_all (sqlite) won't line up — fail
-        # loudly rather than generate a broken stack.
+        # A persistent scheduler must match the database engine — either the
+        # project's existing database or an explicitly requested database[...]
+        # in the same command.
         existing_db_engine = existing_answers.get(AnswerKeys.DATABASE_ENGINE)
         db_already_enabled = (
             existing_answers.get(AnswerKeys.include_key(ComponentNames.DATABASE))
             is True
         )
+        if (
+            scheduler_backend in (StorageBackends.SQLITE, StorageBackends.POSTGRES)
+            and database_engine
+            and database_engine != scheduler_backend
+        ):
+            brand.error(
+                t(
+                    "add.scheduler_db_engine_mismatch",
+                    backend=scheduler_backend,
+                    engine=database_engine,
+                ),
+                err=True,
+            )
+            raise typer.Exit(1)
         if (
             scheduler_backend in (StorageBackends.SQLITE, StorageBackends.POSTGRES)
             and db_already_enabled
@@ -667,15 +693,20 @@ def add_command(
     if ComponentNames.SCHEDULER in components_to_add:
         update_data[AnswerKeys.SCHEDULER_BACKEND] = scheduler_backend
 
-    # Add database engine configuration if adding database. Match the
-    # scheduler backend when adding the DB for a persistent scheduler;
-    # default to SQLite otherwise.
+    # Add database engine configuration if adding database. Prefer an explicit
+    # database[...] bracket option; otherwise match the scheduler backend when
+    # adding the DB for a persistent scheduler, or default to SQLite.
     if ComponentNames.DATABASE in components_to_add:
         update_data[AnswerKeys.DATABASE_ENGINE] = (
-            StorageBackends.POSTGRES
-            if scheduler_backend == StorageBackends.POSTGRES
-            else StorageBackends.SQLITE
+            database_engine
+            or (
+                StorageBackends.POSTGRES
+                if scheduler_backend == StorageBackends.POSTGRES
+                else StorageBackends.SQLITE
+            )
         )
+        if postgres_provider:
+            update_data[AnswerKeys.POSTGRES_PROVIDER] = postgres_provider
 
     # Add worker backend configuration when adding worker with a bracket backend
     # (e.g. "worker[dramatiq]"); without this the add path falls back to the
@@ -740,6 +771,10 @@ def add_command(
                 component_data[AnswerKeys.DATABASE_ENGINE] = update_data[
                     AnswerKeys.DATABASE_ENGINE
                 ]
+                if AnswerKeys.POSTGRES_PROVIDER in update_data:
+                    component_data[AnswerKeys.POSTGRES_PROVIDER] = update_data[
+                        AnswerKeys.POSTGRES_PROVIDER
+                    ]
             elif (
                 component == ComponentNames.WORKER
                 and AnswerKeys.WORKER_BACKEND in update_data

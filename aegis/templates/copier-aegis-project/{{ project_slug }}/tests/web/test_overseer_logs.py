@@ -13,7 +13,6 @@ from app.components.web_frontend import overseer_code, overseer_logs
 from app.components.web_frontend.overseer_nav import runtime_page_url
 from app.components.web_frontend.overseer_sections import SECTIONED_PAGES
 from app.core.config import settings
-from app.core.runtime import LogLine, parse_log_line
 from app.services.system.models import ComponentStatus
 from app.services.system.patterns import PROJECT_ROOT
 from app.services.system.ui import get_component_title
@@ -23,6 +22,7 @@ from tests._fake_runtime import (
     WORKER,
     FakeRuntime,
     container_lookups,
+    log_line,
     use_runtime,
 )
 from tests.web.dom import checked, none, one, select, text
@@ -30,10 +30,6 @@ from tests.web.overseer import CACHE, page_html, sign_in, status_with
 
 PAGE = "/overseer/components/cache/logs"
 AI_TITLE = get_component_title("service_ai")
-
-
-def _at(second: int, text: str) -> LogLine:
-    return parse_log_line(f"2026-10-03T20:45:{second:02d}.000000000Z {text}", "stdout")
 
 
 # The error line's traceback: Python's own frame, one in the app's own code,
@@ -47,9 +43,13 @@ TRACE = [
 ]
 LINES = {
     REDIS.name: [
-        _at(1, json.dumps({"level": "info", "event": "Ready to accept connections"})),
-        _at(2, json.dumps({"level": "error", "event": "Write failed", "key": "jobs"})),
-        *(_at(3, line) for line in TRACE),
+        log_line(
+            1, json.dumps({"level": "info", "event": "Ready to accept connections"})
+        ),
+        log_line(
+            2, json.dumps({"level": "error", "event": "Write failed", "key": "jobs"})
+        ),
+        *(log_line(3, line) for line in TRACE),
     ]
 }
 
@@ -162,7 +162,9 @@ def test_every_line_comes_and_the_filters_keep_their_state(client: TestClient) -
 
 
 async def test_the_stream_appends_new_lines(monkeypatch: pytest.MonkeyPatch) -> None:
-    followed = {REDIS.name: [_at(4, json.dumps({"level": "info", "event": "Saved"}))]}
+    followed = {
+        REDIS.name: [log_line(4, json.dumps({"level": "info", "event": "Saved"}))]
+    }
     use_runtime(monkeypatch, FakeRuntime(REDIS, followed=followed))
     frames = [f async for f in overseer_logs.events("redis")]
     sent = [f for f in frames if f.startswith(f"event: {overseer_logs.EVENT}")]
@@ -187,7 +189,7 @@ def test_an_unknown_page_has_no_stream(client: TestClient) -> None:
 ALL = "/overseer/logs"
 EVERY = {
     REDIS.name: LINES[REDIS.name],
-    WORKER.name: [_at(5, json.dumps({"level": "info", "event": "Task done"}))],
+    WORKER.name: [log_line(5, json.dumps({"level": "info", "event": "Task done"}))],
 }
 
 
@@ -259,7 +261,9 @@ def test_the_service_filter_keeps_its_ticks_and_every_line_comes(
 async def test_the_whole_stream_names_each_lines_service(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    followed = {WORKER.name: [_at(6, json.dumps({"level": "info", "event": "Again"}))]}
+    followed = {
+        WORKER.name: [log_line(6, json.dumps({"level": "info", "event": "Again"}))]
+    }
     use_runtime(monkeypatch, FakeRuntime(REDIS, WORKER, followed=followed))
     frames = [f async for f in overseer_logs.everything_events()]
     sent = [f for f in frames if f.startswith(f"event: {overseer_logs.EVENT}")]
@@ -274,7 +278,7 @@ def test_the_lead_the_columns_repeat_is_left_out_but_copied(
     app: FastAPI, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sign_in(app, monkeypatch, status_with(CACHE))
-    lines = {REDIS.name: [_at(7, "2026-10-03 20:45:07 [info ] Started")]}
+    lines = {REDIS.name: [log_line(7, "2026-10-03 20:45:07 [info ] Started")]}
     use_runtime(monkeypatch, FakeRuntime(REDIS, lines=lines))
     (row,) = select(page_html(TestClient(app), PAGE), "#logs-lines tr")
     none(row, "[data-prefix]")
@@ -324,7 +328,7 @@ def test_the_log_list_fills_the_screen(client: TestClient) -> None:
 @pytest.fixture
 def workers(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     sign_in(app, monkeypatch, status_with(CACHE))
-    lines = {WORKER.name: [_at(1, "a")], STOPPED.name: [_at(2, "b")]}
+    lines = {WORKER.name: [log_line(1, "a")], STOPPED.name: [log_line(2, "b")]}
     use_runtime(monkeypatch, FakeRuntime(REDIS, WORKER, STOPPED, lines=lines))
     return TestClient(app)
 
@@ -448,7 +452,7 @@ def test_a_pages_own_logs_pick_among_its_containers(
     only where the page has more than one."""
     worker = ComponentStatus(name="worker", message="Up")
     sign_in(app, monkeypatch, status_with(CACHE, worker))
-    lines = {WORKER.name: [_at(1, "a")], STOPPED.name: [_at(2, "b")]}
+    lines = {WORKER.name: [log_line(1, "a")], STOPPED.name: [log_line(2, "b")]}
     use_runtime(monkeypatch, FakeRuntime(REDIS, WORKER, STOPPED, lines=lines))
     client = TestClient(app)
     page = "/overseer/components/worker/logs"
@@ -500,17 +504,17 @@ def test_application_service_picker_and_runtime_label(
     sign_in(app, monkeypatch, status_with(CACHE, services=(ai, auth)))
     lines = {
         WORKER.name: [
-            _at(
+            log_line(
                 1,
                 json.dumps({"level": "info", "event": "AI ready", "app_service": "ai"}),
             ),
-            _at(
+            log_line(
                 2,
                 json.dumps(
                     {"level": "info", "event": "Auth ready", "app_service": "auth"}
                 ),
             ),
-            _at(3, "old unattributed log"),
+            log_line(3, "old unattributed log"),
         ]
     }
     use_runtime(monkeypatch, FakeRuntime(REDIS, WORKER, lines=lines))
@@ -541,13 +545,13 @@ def test_a_component_is_picked_like_a_service(
     sign_in(app, monkeypatch, status_with(CACHE))
     lines = {
         WORKER.name: [
-            _at(
+            log_line(
                 1,
                 json.dumps(
                     {"level": "info", "event": "Cache hit", "app_component": "cache"}
                 ),
             ),
-            _at(2, "unattributed"),
+            log_line(2, "unattributed"),
         ]
     }
     use_runtime(monkeypatch, FakeRuntime(REDIS, WORKER, lines=lines))
@@ -565,11 +569,11 @@ async def test_live_rows_carry_their_application_service(
     service, so a tick on the page keeps or hides it (app.js)."""
     followed = {
         WORKER.name: [
-            _at(
+            log_line(
                 1,
                 json.dumps({"level": "info", "event": "AI live", "app_service": "ai"}),
             ),
-            _at(
+            log_line(
                 2,
                 json.dumps(
                     {"level": "info", "event": "Auth live", "app_service": "auth"}
@@ -612,7 +616,7 @@ def test_attributed_logs_put_dot_first_and_read_alike_from_either_renderer(
         else "2026-10-03 20:45:01 [info ] Usage recorded [app.core.log] app_service=ai cost=0 emitting_service=ai pathname=/code/app/services/ai/usage.py"
     )
     # Two services' lines mixed: each line leads with its service's dot.
-    runtime = FakeRuntime(WORKER, REDIS, lines={WORKER.name: [_at(1, raw)]})
+    runtime = FakeRuntime(WORKER, REDIS, lines={WORKER.name: [log_line(1, raw)]})
     use_runtime(monkeypatch, runtime)
     row = one(page_html(TestClient(app), ALL), "#logs-lines tr")
     source = one(row, "[data-service]")

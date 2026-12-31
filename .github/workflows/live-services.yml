@@ -17,6 +17,8 @@ on:
       - '**/app/components/backend/error_tracking/**'
       - '**/app/components/web_frontend/overseer_errors.py'
       - '**/app/services/meetings/**'
+      - '**/app/services/system/db_query.py'
+      - '**/app/services/system/db_rows.py'
       - '**/app/services/system/errors/**'
       - '**/app/services/system/ui_errors.py'
       - '**/app/services/system/ui_logs.py'
@@ -24,13 +26,14 @@ on:
       - '**/tests/_*.py'
       - '**/tests/components/test_browser.py'
       - '**/tests/components/test_error_tracking_integration.py'
+      - '**/tests/services/_*.py'
+      - '**/tests/services/test_db_query.py'
       - '**/tests/services/test_error_store.py'
       - '**/tests/services/test_meet_page.py'
       - '**/tests/services/test_meetings_audio.py'
       - '**/tests/services/test_meetings_card.py'
       - '**/tests/services/test_meetings_search.py'
       - '**/tests/services/test_meetings_tile.py'
-      - '**/tests/services/test_ui_errors.py'
       - '**/tests/web/test_overseer_errors_live.py'
 
 permissions:
@@ -67,13 +70,13 @@ jobs:
       TESTS: >-
         tests/components/test_browser.py
         tests/components/test_error_tracking_integration.py
+        tests/services/test_db_query.py
         tests/services/test_error_store.py
         tests/services/test_meet_page.py
         tests/services/test_meetings_audio.py
         tests/services/test_meetings_card.py
         tests/services/test_meetings_search.py
         tests/services/test_meetings_tile.py
-        tests/services/test_ui_errors.py
         tests/web/test_overseer_errors_live.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

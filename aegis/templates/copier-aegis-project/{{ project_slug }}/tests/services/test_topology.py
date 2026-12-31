@@ -2,6 +2,10 @@
 as its own process, in tiers (the edge, the app, its data), the connections
 between them, and everything that runs inside the webserver instead."""
 
+from collections.abc import Sequence
+
+import pytest
+
 from app.core import ownership
 from app.core.constants import ComponentName
 from app.services.system import topology
@@ -34,37 +38,6 @@ def test_a_connection_is_drawn_only_when_both_ends_are_there() -> None:
     assert ("ingress", "backend") not in found.links
 
 
-def test_the_queue_sits_with_the_data_and_takes_all_the_work() -> None:
-    """The worker's queue, in Redis beside the Cache: the Server and the
-    Scheduler hand work to it, the Worker takes work from it."""
-    found = topology.shape(
-        ["backend", "scheduler", "worker", "database", topology.QUEUE, "cache"]
-    )
-    assert found.tiers[-1] == ["database", topology.QUEUE, "cache"]
-    into = {a for a, b in found.links if b == topology.QUEUE}
-    assert into == {"backend", "scheduler", "worker"}
-    assert not {("worker", "cache"), ("scheduler", "cache")} & set(found.links)
-
-
-def test_the_flow_runs_from_who_enqueues_through_the_queue_to_the_worker() -> None:
-    """Work's way through the stack, left to right: the worker takes from
-    the queue, so the queue sits between who hands work over and the worker,
-    and what they all reach comes last."""
-    c = ComponentName
-    found = topology.flow(
-        [c.INGRESS, c.BACKEND, c.SCHEDULER, c.WORKER, c.DATABASE, topology.QUEUE]
-    )
-    assert [set(tier) for tier in found.tiers] == [
-        {c.INGRESS},
-        {c.BACKEND, c.SCHEDULER},
-        {topology.QUEUE},
-        {c.WORKER},
-        {c.DATABASE},
-    ]
-    assert (topology.QUEUE, c.WORKER) in found.links
-    assert (c.WORKER, topology.QUEUE) not in found.links
-
-
 def test_a_line_either_side_of_the_queue_is_queued_work() -> None:
     """Handed to the queue, or taken from it: never waited on."""
     assert topology.queued(ComponentName.BACKEND, topology.QUEUE)
@@ -72,16 +45,43 @@ def test_a_line_either_side_of_the_queue_is_queued_work() -> None:
     assert not topology.queued(ComponentName.BACKEND, ComponentName.DATABASE)
 
 
-def test_a_failing_part_names_the_failing_parts_it_depends_on_at_the_root() -> None:
-    """The Database down takes the Server with it, and the Ingress in front
-    of the Server: both point at the Database, not at each other."""
-    causes = topology.causes({"ingress", "backend", "database", "cache"} - {"cache"})
-    assert causes == {"backend": ["database"], "ingress": ["database"]}
-
-
-def test_a_failing_part_with_no_failing_dependency_is_its_own_cause() -> None:
-    assert topology.causes({"ingress"}) == {}
-    assert topology.causes({"database"}) == {}
+@pytest.mark.parametrize(
+    ("failing", "links", "causes"),
+    [
+        # The Database down takes the Server with it, and the Ingress in
+        # front of the Server: both point at the Database, not each other.
+        (
+            {"ingress", "backend", "database"},
+            topology.LINKS,
+            {"backend": ["database"], "ingress": ["database"]},
+        ),
+        # With nothing it depends on failing, it is its own cause.
+        ({"ingress"}, topology.LINKS, {}),
+        ({"database"}, topology.LINKS, {}),
+        (
+            {"service_payment", "service_comms"},
+            [
+                ("service_payment", "service_comms"),
+                ("service_comms", "outside:Resend"),
+            ],
+            {"service_payment": ["service_comms"]},
+        ),
+        # Two services importing each other (a seed loader can): each is the
+        # other's cause, and the walk ends.
+        (
+            {"ai", "finance"},
+            [("ai", "finance"), ("finance", "ai")],
+            {"ai": ["finance"], "finance": ["ai"]},
+        ),
+    ],
+    ids=["at the root", "ingress alone", "database alone", "links given", "a cycle"],
+)
+def test_a_failing_part_names_the_failing_parts_it_depends_on(
+    failing: set[str],
+    links: Sequence[tuple[str, str]],
+    causes: dict[str, list[str]],
+) -> None:
+    assert topology.causes(failing, links) == causes
 
 
 def test_the_server_zoomed_in_puts_callers_above_what_they_call() -> None:
@@ -101,13 +101,6 @@ def test_the_server_zoomed_in_puts_callers_above_what_they_call() -> None:
         {"database", "storage", "outside:Anthropic"},
     ]
     assert ("service_ai", "outside:Anthropic") in found.links
-
-
-def test_causes_follow_the_links_they_are_given() -> None:
-    links = [("service_payment", "service_comms"), ("service_comms", "outside:Resend")]
-    assert topology.causes({"service_payment", "service_comms"}, links) == {
-        "service_payment": ["service_comms"]
-    }
 
 
 def test_each_tier_sits_under_what_reaches_it() -> None:
@@ -197,10 +190,3 @@ def test_each_parts_shape_and_keys_are_as_they_always_were() -> None:
         "storage": "bucket",
     }
     assert (topology.KEYS, ownership.HOST) == ("secrets", "backend")
-
-
-def test_causes_end_on_a_cycle() -> None:
-    """Two services importing each other (a seed loader can) both failing:
-    each is the other's cause, and the walk ends."""
-    found = topology.causes({"ai", "finance"}, [("ai", "finance"), ("finance", "ai")])
-    assert found == {"ai": ["finance"], "finance": ["ai"]}

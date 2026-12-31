@@ -33,6 +33,8 @@ UNSAID = (
     "My write-up did not come through this time, so each rule speaks for "
     "itself below. The verdict stands either way."
 )
+# How a review's heading starts.
+NAMED = "Illiana's review"
 # Below the latest review, the ones before it.
 EARLIER = "#### Earlier reviews"
 # GitHub refuses a comment past 65,536 characters: the oldest go first.
@@ -45,6 +47,7 @@ MOST_LISTED = 50
 # Places of one rule listed as they are; past this, folded under a count.
 SHOWN = 3
 TOUCHES = "What this change touches"
+UNLISTED = "More than a comment holds; `patterns touches` lists it all."
 OPINION = "#### Beyond the findings (my opinion)"
 # Its agent: an ``agent`` row the AI service seeds (her persona and the
 # reviewing below), so its model and how long it writes are set in Agents.
@@ -126,24 +129,26 @@ def markdown(fresh: list[Spot], said: Review, touched: str, commit: str = "") ->
     """A review: her words, then each rule that fired once (her note on it,
     else its why) with every place, her opinion set apart, and what the
     change touches folded away; headed by the commit it reviewed. Past
-    GitHub's limit, each part lists fewer, counting the rest where they
-    are."""
+    GitHub's limit, what it touches is not listed; still past it, each part
+    lists fewer, counting the rest where they are."""
     each = len(fresh)
-    text = _markdown(fresh, said, touched, commit, each)
+    seal = fingerprint(fresh, touched)
+    text = _markdown(fresh, said, touched, commit, each, seal)
+    if len(text) > MOST_CHARS and touched:
+        touched = UNLISTED
+        text = _markdown(fresh, said, touched, commit, each, seal)
     while len(text) > MOST_CHARS and each > 1:
         each //= 2
-        text = _markdown(fresh, said, touched, commit, each)
+        text = _markdown(fresh, said, touched, commit, each, seal)
     return text
 
 
 def _markdown(
-    fresh: list[Spot], said: Review, touched: str, commit: str, each: int
+    fresh: list[Spot], said: Review, touched: str, commit: str, each: int, seal: str
 ) -> str:
     notes = {n.check: n.said for n in said.notes}
-    title = (
-        f"### Illiana's review of `{commit[:7]}`" if commit else "### Illiana's review"
-    )
-    head = [MARKER, f"<!-- spots:{fingerprint(fresh, touched)} -->", title]
+    title = f"### {NAMED} of `{commit[:7]}`" if commit else f"### {NAMED}"
+    head = [MARKER, f"<!-- spots:{seal} -->", title]
     parts = [*head, "", _verdict(fresh), "", said.summary, ""]
     for check, spots in _by(fresh, lambda s: s.finding.check).items():
         found = spots[0].finding
@@ -245,15 +250,24 @@ def _with_earlier(now: str, previous: str) -> str:
         return now
     was, _, earlier = previous.partition(EARLIER)
     lines = [line for line in was.strip().splitlines() if not line.startswith("<!--")]
-    title = lines[0].removeprefix("### ") if lines else "Illiana's review"
+    title = lines[0].removeprefix("### ") if lines else NAMED
     body = "\n".join(lines[1:]).strip()
     blocks = [
         f"<details><summary>{title}</summary>\n\n{body}\n\n</details>",
-        *re.findall(r"<details>.*?</details>", earlier, re.DOTALL),
+        # Split where one starts, not where one ends: each may fold more.
+        *re.split(rf"\n(?=<details><summary>{NAMED})", earlier.strip()),
     ]
-    while len(blocks) > 1 and len(now) + sum(map(len, blocks)) > MOST_CHARS:
+    # One cut short by an earlier version left its folds open.
+    blocks = [
+        b + "\n\n</details>" * (b.count("<details>") - b.count("</details>"))
+        for b in blocks
+    ]
+    while blocks:
+        text = "\n".join([now.rstrip(), "", EARLIER, "", *blocks]).rstrip() + "\n"
+        if len(text) <= MOST_CHARS:
+            return text
         blocks.pop()
-    return "\n".join([now.rstrip(), "", EARLIER, "", *blocks, ""])
+    return now
 
 
 async def _ask(facts_text: str) -> Review:

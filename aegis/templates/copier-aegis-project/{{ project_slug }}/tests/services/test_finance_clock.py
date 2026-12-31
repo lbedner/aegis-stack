@@ -7,8 +7,8 @@ evening when the two dates differ. ``current_date`` is the only source.
 """
 
 from datetime import UTC, datetime
-
 from pathlib import Path
+import time
 
 import pytest
 
@@ -17,8 +17,24 @@ from tests.core.test_time import CLOCK_READS
 
 
 @pytest.mark.real_clock
-def test_current_date_is_the_utc_date() -> None:
-    assert current_date() == datetime.now(UTC).date()
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="no way to move the host's zone")
+def test_current_date_is_the_utc_date_wherever_the_host_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two zones 26 hours apart: whatever the time, one of them is on
+    another date than UTC."""
+    seen = set()
+    try:
+        with monkeypatch.context() as patch:
+            # 14 hours ahead and 12 behind, needing no zone files.
+            for zone in ("UTC-14", "UTC+12"):
+                patch.setenv("TZ", zone)
+                time.tzset()
+                seen.add((current_date(), datetime.now(UTC).date()))
+    finally:
+        time.tzset()
+
+    assert all(told == utc for told, utc in seen), seen
 
 
 def test_finance_tests_date_things_by_the_finance_calendar() -> None:

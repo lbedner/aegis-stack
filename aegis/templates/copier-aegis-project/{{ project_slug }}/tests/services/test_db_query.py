@@ -1,21 +1,25 @@
 """One read-only statement as Overseer runs it (``db_query``): writes fail
 by construction (a read-only connection), never by reading the SQL; one
 statement at a time; rows capped; a secret never shown; stopped past its
-time; and the connection handed back as writable as it came."""
+time; and the connection handed back as writable as it came. What keeps a
+secret on Postgres runs on one too, where ``TEST_POSTGRES_URL`` names it."""
 
+from collections.abc import Iterator
 from contextlib import nullcontext
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Self, cast
+from uuid import uuid4
 
 import pytest
-from sqlalchemy import Connection, Engine, insert, select
+from sqlalchemy import Connection, Engine, create_engine, insert, make_url, select
 from sqlalchemy.exc import DBAPIError
 
 from app.core import exposure
 from app.core.config import settings
 from app.services.system import db_query, db_rows
-from tests.services._db_fixtures import MEMBER, META, ORG, seeded
+from tests.services._db_fixtures import MEMBER, META, ORG, seed, seeded
 
 
 @pytest.fixture
@@ -93,25 +97,26 @@ def test_a_secret_renamed_is_never_read(sql: str, engine: Engine) -> None:
     assert not any("$2b$" in cell.lower() for row in found.rows for cell in row)
 
 
+def plan(
+    node: str, said: dict[str, Any] | None = None, *inside: dict[str, Any]
+) -> dict[str, Any]:
+    """One node of a plan as PostgreSQL's JSON gives it, over ``inside``."""
+    return {"Node Type": node, **(said or {}), "Plans": list(inside)}
+
+
+def explained(*node: Any) -> list[dict[str, Any]]:
+    """``EXPLAIN``'s whole answer: the ``plan`` of ``node``."""
+    return [{"Plan": plan(*node)}]
+
+
 def test_postgres_refuses_a_plan_reading_a_table_with_a_secret() -> None:
     """Postgres cannot blank a column, so a statement whose plan reads such
     a table (``EXPLAIN``) is refused; its rows are on Rows, masked."""
-    plan = [
-        {
-            "Plan": {
-                "Node Type": "Append",
-                "Plans": [
-                    {"Node Type": "Result"},
-                    {"Node Type": "Seq Scan", "Relation Name": "member", "Alias": "m"},
-                ],
-            }
-        }
-    ]
-    assert (
-        db_query.secret_read(plan, {"member": frozenset({"hashed_password"})})
-        == "member"
-    )
-    assert db_query.secret_read(plan, {"org": frozenset({"x"})}) is None
+    scan = plan("Seq Scan", {"Relation Name": "member", "Alias": "m"})
+    read = explained("Append", {}, plan("Result"), scan)
+
+    assert db_query.secret_read(read, {"member": frozenset({"pin"})}) == "member"
+    assert db_query.secret_read(read, {"org": frozenset({"x"})}) is None
 
 
 class _Postgres:
@@ -146,42 +151,20 @@ def test_postgres_refuses_what_its_plan_cannot_show() -> None:
     of every column (``pg_stats``), another connection ended: the plan
     names each (``EXPLAIN VERBOSE``, as PostgreSQL 16 writes it), never
     what it reads or does."""
-    xml = [
+    xml = explained(
+        "Result",
         {
-            "Plan": {
-                "Node Type": "Result",
-                "Output": [
-                    "query_to_xml('select token from refresh_token'::text, true, "
-                    "false, ''::text)"
-                ],
-            }
-        }
-    ]
-    stats = [
-        {
-            "Plan": {
-                "Node Type": "Subquery Scan",
-                "Plans": [{"Node Type": "Seq Scan", "Relation Name": "pg_statistic"}],
-            }
-        }
-    ]
-    kill = [
-        {
-            "Plan": {
-                "Node Type": "Result",
-                "One-Time Filter": "pg_terminate_backend(1, '0'::bigint)",
-            }
-        }
-    ]
-    plain = [
-        {
-            "Plan": {
-                "Node Type": "Seq Scan",
-                "Relation Name": "org",
-                "Output": ["id", "lower(name)"],
-            }
-        }
-    ]
+            "Output": [
+                "query_to_xml('select token from refresh_token'::text, true, "
+                "false, ''::text)"
+            ]
+        },
+    )
+    sampled = plan("Seq Scan", {"Relation Name": "pg_statistic"})
+    stats = explained("Subquery Scan", {}, sampled)
+    kill = explained("Result", {"One-Time Filter": "pg_terminate_backend(1, '0')"})
+    org = {"Relation Name": "org", "Output": ["id", "lower(name)"]}
+    plain = explained("Seq Scan", org)
     found = [db_query.unseen(p) for p in (xml, stats, kill, plain)]
     assert found == ["query_to_xml", "pg_statistic", "pg_terminate_backend", None]
     conn = _Postgres("off", xml)
@@ -195,14 +178,18 @@ def test_postgres_refuses_a_superuser_outside_dev(
 ) -> None:
     """A read-only transaction does not stop a superuser's ``COPY ... TO
     PROGRAM``: outside dev, nothing is planned; in dev, it runs."""
-    plan = [{"Plan": {"Node Type": "Result"}}]
     monkeypatch.setattr(settings, "APP_ENV", "production")
     conn = _Postgres("on")
     with pytest.raises(db_query.QueryError, match="superuser"):
         db_query._vet(cast(Connection, conn), "SELECT 1", {}, reader=None)
     assert len(conn.sent) == 1
     monkeypatch.setattr(settings, "APP_ENV", "dev")
-    db_query._vet(cast(Connection, _Postgres("on", plan)), "SELECT 1", {}, reader=None)
+    db_query._vet(
+        cast(Connection, _Postgres("on", explained("Result"))),
+        "SELECT 1",
+        {},
+        reader=None,
+    )
 
 
 def test_postgres_throws_the_connection_away_after_each_statement(
@@ -210,7 +197,7 @@ def test_postgres_throws_the_connection_away_after_each_statement(
 ) -> None:
     """Whatever a statement set (``SET``, a temp table) leaves with it,
     failed or not."""
-    conn = _Postgres("off", [{"Plan": {"Node Type": "Result"}}])
+    conn = _Postgres("off", explained("Result"))
     monkeypatch.setattr(db_rows, "reading", lambda *_: nullcontext(conn))
     with pytest.raises(db_query.QueryError, match="no rows"):
         db_query.run("SET work_mem = '1GB'", metadata=META)
@@ -226,7 +213,8 @@ def test_cells_are_redacted_and_cut(engine: Engine) -> None:
 def test_a_query_past_its_time_is_stopped(
     engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """... and its connection still goes back writable."""
+    """... and its connection still goes back writable: the pool hands the
+    same one to the app's next write."""
     monkeypatch.setattr(db_rows, "SECONDS", -1.0)
     monkeypatch.setattr(db_rows, "STEPS", 1)
     with pytest.raises(db_rows.ReadTooSlowError):
@@ -235,15 +223,6 @@ def test_a_query_past_its_time_is_stopped(
             "SELECT count(*) FROM n",
             engine,
         )
-    with engine.begin() as conn:
-        conn.execute(insert(ORG), {"id": 9, "name": "Later"})
-
-
-def test_the_connection_goes_back_writable(engine: Engine) -> None:
-    """The pool hands the same connection to the app's next write."""
-    with pytest.raises(db_query.QueryError):
-        _run("DELETE FROM org", engine)
-    _run("SELECT 1", engine)
     with engine.begin() as conn:
         conn.execute(insert(ORG), {"id": 9, "name": "Later"})
 
@@ -291,8 +270,8 @@ def test_postgres_runs_a_statement_as_the_reader(
     monkeypatch.setattr(settings, "APP_ENV", "production")
     monkeypatch.setitem(settings.__dict__, exposure.ROWS, True)
     monkeypatch.setattr(db_query, "reader_role", lambda *_: "app_overseer_reader")
-    plan = [{"Plan": {"Node Type": "Seq Scan", "Relation Name": "member"}}]
-    conn = _Postgres(None, plan)
+    read = explained("Seq Scan", {"Relation Name": "member"})
+    conn = _Postgres(None, read)
     monkeypatch.setattr(db_rows, "reading", lambda *_: nullcontext(conn))
     with pytest.raises(db_query.QueryError, match="no rows"):
         db_query.run("SELECT id FROM member", metadata=META)
@@ -305,7 +284,7 @@ def test_postgres_runs_a_statement_as_the_reader(
     def refuse(sql: str) -> SimpleNamespace:
         if sql.startswith("SELECT hashed"):
             raise DBAPIError(sql, {}, DeniedError("permission denied for table member"))
-        return SimpleNamespace(scalar=lambda: plan, returns_rows=False)
+        return SimpleNamespace(scalar=lambda: read, returns_rows=False)
 
     conn = _Postgres()
     monkeypatch.setattr(conn, "exec_driver_sql", refuse)
@@ -344,3 +323,57 @@ def test_a_reader_setup_that_failed_for_a_moment_is_tried_again(
     denied = cast(Engine, SimpleNamespace(dialect=_Postgres.dialect, url="pg://b"))
     assert db_query.reader_role(denied, {}) is None
     assert db_query.reader_role(denied, {}) is None  # kept: not asked again
+
+
+@pytest.fixture
+def postgres(monkeypatch: pytest.MonkeyPatch) -> Iterator[Engine]:
+    """The seeded tables on a real Postgres, in a schema of the test's own."""
+    named = os.environ.get("TEST_POSTGRES_URL")
+    if not named:
+        pytest.skip("TEST_POSTGRES_URL names no Postgres to query")
+    pytest.importorskip("psycopg2")
+    url = make_url(named).set(drivername="postgresql")
+    schema = f"query_{uuid4().hex[:12]}"
+    admin = create_engine(url)
+    with admin.begin() as conn:
+        conn.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
+    engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
+    monkeypatch.setattr(db_query, "_readers", {})
+    try:
+        seed(engine)
+        yield engine
+    finally:
+        engine.dispose()
+        with admin.begin() as conn:
+            conn.exec_driver_sql(f'DROP SCHEMA "{schema}" CASCADE')
+        admin.dispose()
+
+
+@pytest.mark.parametrize("reader", [True, False], ids=["the reader role", "no role"])
+def test_a_real_postgres_answers_but_for_its_secrets(
+    postgres: Engine, monkeypatch: pytest.MonkeyPatch, reader: bool
+) -> None:
+    """The grants and the plans as PostgreSQL itself takes and writes them:
+    a table with no secret is read, one is never read out of the other, and
+    nothing is written, whether or not the login could make its reader."""
+    if not reader:
+        monkeypatch.setattr(db_query, "reader_role", lambda *_: None)
+    orgs = "SELECT id, name FROM org ORDER BY id"
+    assert _run(orgs, postgres).rows == [["3", "Acme"], ["5", "Initech"]]
+
+    for sql, refused in (
+        ("SELECT upper(h) FROM (SELECT hashed_password h FROM member) m", "secret"),
+        ("SELECT m FROM member m", "secret"),
+        ("SELECT most_common_vals FROM pg_stats", "pg_statistic"),
+        ("SELECT query_to_xml('SELECT 1', true, false, '')", "query_to_xml"),
+        ("DELETE FROM org", ""),
+    ):
+        with pytest.raises(db_query.QueryError, match=refused):
+            _run(sql, postgres)
+    assert len(_run(orgs, postgres).rows) == 2
+
+
+def test_the_reader_reads_a_secrets_table_but_for_it(postgres: Engine) -> None:
+    found = _run("SELECT id, email FROM member WHERE id = 1", postgres)
+
+    assert found.rows == [["1", "m01@x.io"]]

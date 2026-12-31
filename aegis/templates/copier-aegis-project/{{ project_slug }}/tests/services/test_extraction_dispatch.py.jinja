@@ -8,43 +8,41 @@ from typing import Any
 
 import pytest
 
-from app.services.documents.domains.extraction import dispatch, jobs as extraction_job
-from app.services.system import job_store
+from app.services.documents.domains.extraction import dispatch
+from app.services.documents.domains.extraction import jobs as extraction_job
+from tests._jobs import queued_jobs, shared_store
 
 
 async def test_an_extraction_is_queued_as_its_task(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    queued: list[tuple[Any, ...]] = []
+    queued = queued_jobs(monkeypatch)
 
-    async def queue_job(*args: Any) -> str:
-        queued.append(args)
-        return "job-1"
-
-    monkeypatch.setattr(job_store, "queue_job", queue_job)
-
-    assert await dispatch.start_extraction(1, owner_user_id=None, force=True) == "job-1"
-    assert queued == [("documents-extract:1", "extract_document_task", 1, None, True)]
+    assert await dispatch.start_extraction(1, owner_user_id=7, force=True) == "job-1"
+    assert queued == [("documents-extract:1", "extract_document_task", 1, 7, True)]
 
 
-async def test_the_worker_narrates_each_page(monkeypatch: pytest.MonkeyPatch) -> None:
-    labels: list[str] = []
-
-    async def narrate(job_id: str, work: Any) -> dict[str, Any]:
-        return await work(labels.append)
+async def test_the_worker_reads_what_it_was_asked_and_narrates_each_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = shared_store(monkeypatch)
+    await store.create("job", "documents-extract:5", "Queued...")
+    asked: list[tuple[int, int | None, bool]] = []
 
     async def run(
         document_id: int, *, owner_user_id: int | None, force: bool, report: Any
     ) -> dict[str, int]:
+        asked.append((document_id, owner_user_id, force))
         report("Reading page 1 of 2...")
         report("Reading page 2 of 2...")
         return {"read": 2, "unread": 0, "skipped": 0}
 
-    monkeypatch.setattr(extraction_job, "narrate", narrate)
     monkeypatch.setattr(extraction_job, "run_extraction", run)
 
-    result = await extraction_job.run_extraction_job("job", 1, None, False)
+    result = await extraction_job.run_extraction_job("job", 5, 7, True)
 
-    assert result == {"read": 2, "unread": 0, "skipped": 0}
-    assert labels == ["Reading page 1 of 2...", "Reading page 2 of 2..."]
+    assert asked == [(5, 7, True)]
+    kept = await store.get("job")
+    assert kept is not None and (kept.status, kept.result) == ("done", result)
+    assert kept.label == "Reading page 2 of 2..."
 {%- endif %}

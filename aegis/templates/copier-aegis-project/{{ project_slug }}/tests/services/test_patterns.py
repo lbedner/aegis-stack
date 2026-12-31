@@ -14,6 +14,7 @@ from app.core import source_index
 from app.services.system import pattern_findings, patterns
 from app.services.system.patterns import API_PACKAGE
 from app.services.system.route_patterns import ROUTE
+from tests._patterns import broken
 from tests._suites import CREATES, serve
 
 
@@ -36,8 +37,7 @@ def _no_creates(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
 
 def _findings(app: FastAPI) -> dict[str, list[str]]:
-    report = patterns.report(ROUTE, app.routes)
-    return {rule.key: [i.label for i in rule.violations] for rule in report.rules}
+    return broken(patterns.report(ROUTE, app.routes))
 
 
 def test_every_rule_says_why() -> None:

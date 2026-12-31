@@ -18,6 +18,9 @@ from app.services.system import job_store
 {%- else %}
 from app.services.system.jobs import get_job_runner
 {%- endif %}
+{%- if include_worker %}
+from tests._jobs import queued_jobs
+{%- endif %}
 from tests.services.ai.evals._mini import answering, only_mini
 
 
@@ -103,13 +106,7 @@ async def test_a_named_model_runs_on_the_provider_it_needs(
 async def test_a_started_run_is_handed_to_the_worker(
     mini: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    queued: list[tuple[Any, ...]] = []
-
-    async def queue_job(*args: Any) -> str:
-        queued.append(args)
-        return "job-1"
-
-    monkeypatch.setattr(job_store, "queue_job", queue_job)
+    queued = queued_jobs(monkeypatch)
 
     assert await jobs.start_evals("mini", model=None, note="nightly") == "job-1"
     assert queued == [("ai-evals:mini", "run_evals_task", "mini", None, "nightly")]

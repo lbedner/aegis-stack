@@ -9,8 +9,9 @@ for every frontend.
 
 from __future__ import annotations
 
-import importlib
+from importlib import import_module
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -40,48 +41,91 @@ def test_deleting_an_org_says_which_part_is_gone_for_good() -> None:
     assert "permanently delete" not in (title + body).lower()
 
 
-def _confirm_message(
-    module: str, cls: str, handler: str, record: dict[str, Any], monkeypatch: Any
-) -> str:
-    tab_module = importlib.import_module(module)
-    shown: dict[str, Any] = {}
-
-    class Recorder:
-        def __init__(self, **kwargs: Any) -> None:
-            shown.update(kwargs)
-
-        def show(self) -> None:
-            pass
-
-    monkeypatch.setattr(tab_module, "ConfirmDialog", Recorder)
-    tab_cls = getattr(tab_module, cls)
-    monkeypatch.setattr(tab_cls, "page", property(lambda self: object()))
-    getattr(object.__new__(tab_cls), handler)(record)
-    return shown["message"]
-
-
-def test_the_dashboard_user_dialog_uses_that_wording(monkeypatch: Any) -> None:
+@pytest.mark.parametrize(
+    ("module", "tab", "handler", "record", "body"),
+    [
+        (
+            "auth_users_tab",
+            "AuthUsersTab",
+            "_on_delete_user",
+            {"id": 7, "email": "ada@example.com"},
+            ui_auth.delete_user_confirmation("ada@example.com")[1],
+        ),
+        (
+            "auth_orgs_tab",
+            "AuthOrgsTab",
+            "_on_delete_org",
+            {"id": 3, "name": "Acme"},
+            ui_auth.delete_org_confirmation("Acme")[1],
+        ),
+    ],
+)
+def test_the_dashboard_dialogs_use_that_wording(
+    monkeypatch: pytest.MonkeyPatch,
+    module: str,
+    tab: str,
+    handler: str,
+    record: dict[str, Any],
+    body: str,
+) -> None:
     pytest.importorskip("flet")
-    message = _confirm_message(
-        "app.components.frontend.dashboard.modals.auth_users_tab",
-        "AuthUsersTab",
-        "_on_delete_user",
-        {"id": 7, "email": "ada@example.com"},
-        monkeypatch,
-    )
-    assert message == ui_auth.delete_user_confirmation("ada@example.com")[1]
+    # A stack may have no organizations; every one with sign-in has users.
+    bring = pytest.importorskip if module == "auth_orgs_tab" else import_module
+    found = bring(f"app.components.frontend.dashboard.modals.{module}")
+    dialog = Mock()
+    monkeypatch.setattr(found, "ConfirmDialog", dialog)
+    tab_cls = getattr(found, tab)
+    monkeypatch.setattr(tab_cls, "page", property(lambda self: object()))
+
+    getattr(object.__new__(tab_cls), handler)(record)
+
+    assert dialog.call_args.kwargs["message"] == body
 
 
-def test_the_dashboard_org_dialog_uses_that_wording(monkeypatch: Any) -> None:
-    pytest.importorskip("app.components.frontend.dashboard.modals.auth_orgs_tab")
-    message = _confirm_message(
-        "app.components.frontend.dashboard.modals.auth_orgs_tab",
-        "AuthOrgsTab",
-        "_on_delete_org",
-        {"id": 3, "name": "Acme"},
-        monkeypatch,
-    )
-    assert message == ui_auth.delete_org_confirmation("Acme")[1]
+@pytest.mark.parametrize(
+    ("length", "strength"),
+    [
+        (31, ("Weak", "red")),
+        (32, ("Moderate", "yellow")),
+        (63, ("Moderate", "yellow")),
+        (64, ("Strong", "green")),
+    ],
+)
+def test_a_signing_key_is_as_strong_as_it_is_long(
+    length: int, strength: tuple[str, str]
+) -> None:
+    assert ui_auth.key_strength(length) == strength
+
+
+@pytest.mark.parametrize(
+    ("metadata", "level", "color"),
+    [
+        ({"security_level": "high"}, "high", "green"),
+        ({"security_level": "odd"}, "odd", "yellow"),
+        ({}, "basic", "yellow"),  # nothing said is not a pass
+    ],
+)
+def test_a_security_level_has_its_colour(
+    metadata: dict[str, Any], level: str, color: str
+) -> None:
+    said, description, shown = ui_auth.security_level(metadata)
+
+    assert (said, shown) == (level, color)
+    assert description
+
+
+@pytest.mark.parametrize(
+    ("source", "shown"),
+    [
+        ("oauth:github", ("GitHub", "green")),
+        ("oauth:new", ("oauth:new", "yellow")),  # one it has no name for
+        (None, ("Unknown", "yellow")),
+    ],
+)
+def test_a_session_says_how_it_signed_in(
+    source: str | None, shown: tuple[str, str]
+) -> None:
+    assert ui_auth.session_source(source) == shown
 
 
 CHROME_MAC = (

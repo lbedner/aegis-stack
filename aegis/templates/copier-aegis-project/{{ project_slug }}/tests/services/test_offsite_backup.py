@@ -7,6 +7,7 @@ order, what it refuses) runs for real.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import json
 import os
 from pathlib import Path
@@ -157,13 +158,35 @@ async def test_a_failed_send_fails_the_job_saying_why(
     assert "unable to open repository" in copy.summary
 
 
-async def test_half_set_up_fails_naming_what_is_missing(
-    restic: Path, backups: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store = _set_up(monkeypatch)
+def _no_password(store: FakeStore, backups: Path) -> None:
     del store.values["OFFSITE_BACKUP_PASSWORD"]
-    with pytest.raises(RuntimeError, match="OFFSITE_BACKUP_PASSWORD"):
+
+
+def _no_backup(store: FakeStore, backups: Path) -> None:
+    for kept in backups.iterdir():
+        kept.unlink()
+
+
+@pytest.mark.parametrize(
+    ("undo", "why"),
+    [
+        (_no_password, "OFFSITE_BACKUP_PASSWORD"),
+        # The nightly dump fails: a quiet return here would read as backed up.
+        (_no_backup, "No backup to send"),
+    ],
+)
+async def test_with_a_part_missing_it_fails_naming_it(
+    restic: Path,
+    backups: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    undo: Callable[[FakeStore, Path], None],
+    why: str,
+) -> None:
+    undo(_set_up(monkeypatch), backups)
+
+    with pytest.raises(RuntimeError, match=why):
         await offsite.offsite_backup_job()
+
     assert _calls(restic) == []
 
 

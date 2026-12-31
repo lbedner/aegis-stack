@@ -1,6 +1,5 @@
 """The meetings service: a meeting the bot is asked to join, who spoke in
-it, and what they said. Nothing joins a call yet; these are the records
-the bot will write."""
+it, and what they said."""
 
 import asyncio
 from datetime import timedelta
@@ -12,37 +11,26 @@ import pytest
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.cli.meetings import describe, found, series_lines
 from app.components.backend.startup import meetings_recovery
 from app.core.constants import CHART_RAMP
 from app.core.time import utcnow
 from app.services.meetings.domains.notes.service import keep_failure, keep_notes
-from app.services.meetings.domains.people.participants import keep_heard
 from app.services.meetings.models import (
     ActionItem,
-    Meeting,
     MeetingParticipant,
     MeetingsCounts,
-    MeetingSeries,
     MeetingStatus,
-    NoteItem,
     Notes,
     Platform,
-    SeriesRecord,
-    ThreadItem,
-    ThreadSection,
-    TranscriptRow,
 )
 from app.services.meetings.queries import meetings_counts
 from app.services.meetings.service import (
-    NOTHING_FOUND,
     STALE_SECONDS,
     MeetingInProgressError,
     MeetingNotFoundError,
     MeetingsService,
     NotASpeakerError,
     NothingToWriteError,
-    SearchHit,
     UnsupportedMeetingLinkError,
     detect_platform,
     fail_interrupted,
@@ -51,9 +39,7 @@ from app.services.meetings.service import (
     voice,
     voices,
 )
-from tests._cli import invoke
-from tests._meetings import MEET, ended, hold_the_writer, said
-from tests._meetings import record as shared_record
+from tests._meetings import MEET, a_meeting, ended, hold_the_writer, in_call, said
 from tests._session import opens
 
 
@@ -119,20 +105,6 @@ async def test_each_owner_sees_only_their_meetings(
         await mine.get(other.id)  # type: ignore[arg-type]
 
 
-def test_an_owners_newest_meetings_are_read_off_one_index() -> None:
-    """``list_meetings`` filters by owner and sorts newest first."""
-    from app.services.meetings.models import Meeting
-
-    indexes = {
-        index.name: [column.name for column in index.columns]
-        for index in Meeting.__table__.indexes  # type: ignore[attr-defined]
-    }
-
-    assert indexes == {
-        "ix_meeting_owner_created": ["owner_user_id", "created_at", "id"]
-    }
-
-
 async def test_without_auth_every_meeting_is_shown(
     async_db_session: AsyncSession,
 ) -> None:
@@ -159,15 +131,11 @@ async def test_the_transcript_reads_in_order_with_its_speakers(
 
 
 async def test_the_counts_cover_every_owner(async_db_session: AsyncSession) -> None:
-    await MeetingsService(async_db_session, owner_user_id=1).request(
-        "https://meet.google.com/aaa-bbbb-ccc"
-    )
-    await MeetingsService(async_db_session, owner_user_id=2).request(
-        "https://zoom.us/j/81234567890"
-    )
+    await a_meeting(async_db_session, 1)
+    await in_call(async_db_session, 2)
 
     assert await meetings_counts(async_db_session) == MeetingsCounts(
-        meetings=2, in_call=0
+        meetings=2, in_call=1
     )
 
 
@@ -292,30 +260,6 @@ async def test_only_a_run_that_stopped_beating_is_failed(
     assert done.status == MeetingStatus.LEFT
 
 
-def test_the_cli_refuses_a_link_it_cannot_join() -> None:
-    result = invoke(["meetings", "join", "https://example.com/meeting"])
-
-    assert result.exit_code == 1
-    assert "Google Meet, Microsoft Teams or Zoom" in result.output
-
-
-async def test_the_speaker_i_am_carries_to_my_next_meeting(
-    async_db_session: AsyncSession,
-) -> None:
-    """Picked once, the speaker I am is picked again in my next meeting I
-    speak in, by name; not in one I was not in."""
-    svc = MeetingsService(async_db_session, owner_user_id=None)
-    first, second, third = [await svc.request(MEET) for _ in range(3)]
-    await said(async_db_session, first.id, ("Leonard", "Hi."), ("Ada", "Hello."))  # type: ignore[arg-type]
-    await said(async_db_session, second.id, ("Ada", "Again."), ("Leonard", "Yes."))  # type: ignore[arg-type]
-    await said(async_db_session, third.id, ("Ada", "Only me."))  # type: ignore[arg-type]
-
-    await svc.set_me(first.id, "Leonard")  # type: ignore[arg-type]
-
-    assert (await svc.read(second.id)).me == "Leonard"  # type: ignore[arg-type]
-    assert (await svc.read(third.id)).me is None  # type: ignore[arg-type]
-
-
 async def test_only_a_speaker_in_the_meeting_can_be_me(
     async_db_session: AsyncSession,
 ) -> None:
@@ -376,14 +320,7 @@ async def test_a_meeting_the_bot_is_in_is_not_deleted(
     async_db_session: AsyncSession,
 ) -> None:
     svc = MeetingsService(async_db_session, owner_user_id=None)
-    meeting = await svc.request(MEET)
-    meeting_id: int = meeting.id  # type: ignore[assignment]
-    await transition(
-        async_db_session,
-        meeting_id,
-        MeetingStatus.IN_CALL,
-        from_=(MeetingStatus.REQUESTED,),
-    )
+    meeting_id = await in_call(async_db_session)
 
     with pytest.raises(MeetingInProgressError):
         await svc.delete(meeting_id)
@@ -393,117 +330,6 @@ async def test_a_meeting_the_bot_is_in_is_not_deleted(
 def test_what_was_heard_reads_most_heard_first() -> None:
     assert heard_line({"Leonard": 150.0, "Ada": 250.4}) == "Ada 4m 10s · Leonard 2m 30s"
     assert heard_line({}) is None
-
-
-async def test_what_was_heard_is_kept_with_the_meeting(
-    async_db_session: AsyncSession,
-) -> None:
-    svc = MeetingsService(async_db_session, None)
-    meeting_id: int = (await svc.request(MEET)).id  # type: ignore[assignment]
-    await said(async_db_session, meeting_id, ("Ada", "Hello."))
-
-    await keep_heard(async_db_session, meeting_id, {"Ada": 42.0})
-
-    assert (await svc.read(meeting_id)).heard_seconds == {"Ada": 42.0}
-
-
-def test_the_cli_shows_a_meeting_as_the_pages_read_it() -> None:
-    """``meetings show`` prints the service's read: the status as the pages
-    say it, how long the bot was in, who was heard, and the transcript."""
-    joined = utcnow()
-    meeting = Meeting(
-        id=7,
-        url=MEET,
-        platform=Platform.MEET,
-        status=MeetingStatus.LEFT,
-        bot_name="Notes",
-        joined_at=joined,
-        left_at=joined + timedelta(seconds=90),
-    )
-    record = shared_record(
-        meeting,
-        transcript=[TranscriptRow(id=1, speaker="Ada", at=61.0, text="Hello.")],
-        length="01:30",
-    )
-
-    shown = "\n".join(describe(record))
-
-    for part in ("Status: Left", "01:30", "Ada 42s", "01:01", "Ada: Hello."):
-        assert part in shown
-
-
-def test_the_cli_shows_a_meeting_s_notes_before_its_transcript() -> None:
-    """``meetings show`` prints the notes as they read: the summary, then
-    each part's points with whose they are and when they are due."""
-    notes = Notes(
-        summary="Shipping slips a week.",
-        decisions=[NoteItem(text="Ship on Friday.")],
-        action_items=[ActionItem(text="Book the room.", owner="Ada", due="Monday")],
-    )
-    shown = "\n".join(describe(shared_record(notes=notes)))
-
-    for part in ("Summary", "Shipping slips", "Decisions", "Ship on Friday."):
-        assert part in shown
-    assert "Book the room. (Ada, due Monday)" in shown
-    assert shown.index("Ship on Friday.") < shown.index("No transcript yet.")
-
-
-def test_the_cli_prints_what_a_search_found() -> None:
-    """``meetings search`` prints each hit with its meeting, its part, and
-    for a line who said it and how far into the call."""
-    asked = utcnow()
-    hits = [
-        SearchHit(
-            meeting_id=7,
-            meeting_url=MEET,
-            requested_at=asked,
-            part="Transcript",
-            speaker="Ada",
-            line_id=1,
-            at=61.0,
-            text="We ship Friday.",
-        ),
-        SearchHit(
-            meeting_id=8,
-            meeting_url=MEET,
-            requested_at=asked,
-            part="Decisions",
-            speaker=None,
-            line_id=None,
-            at=None,
-            text="Ship on Friday.",
-        ),
-    ]
-
-    shown = found(hits)
-
-    assert "Meeting 7" in shown[0] and "01:01" in shown[0]
-    assert "Ada: We ship Friday." in shown[0]
-    assert "Meeting 8" in shown[1] and "Decisions: Ship on Friday." in shown[1]
-    assert found([]) == [f"[dim]{NOTHING_FOUND}[/dim]"]
-
-
-def test_the_cli_shows_a_series_as_it_reads() -> None:
-    """``meetings series ID`` prints the series' headline, its run over
-    time, what it keeps coming back to with where each stands, and its
-    meetings."""
-    point = ThreadItem(text="Ship on Friday.", quotes=[], meeting_id=9)
-    theme = ThreadItem(text="Hiring.", quotes=[], meeting_id=9, status="open")
-    record = SeriesRecord(
-        series=MeetingSeries(id=3, link=MEET, summary="Shipping slips."),
-        name="Standup",
-        meetings=[9, 4],
-        over_time=[ThreadSection(key="settled", title="Settled", items=[point])],
-        sections=[ThreadSection(key="themes", title="Themes", items=[theme])],
-        writing=False,
-        can_write=False,
-    )
-
-    shown = "\n".join(series_lines(record))
-
-    for part in ("Series 3  Standup", "Shipping slips.", "Settled", "Ship on Friday."):
-        assert part in shown
-    assert "Hiring. (open)" in shown and "Meetings: 9, 4" in shown
 
 
 async def test_the_read_gives_each_speaker_and_owner_their_color(

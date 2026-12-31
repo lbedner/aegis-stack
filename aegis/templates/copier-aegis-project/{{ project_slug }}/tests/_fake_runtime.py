@@ -18,6 +18,7 @@ from app.core.runtime import (
     RuntimeUnavailableError,
     Service,
     Stats,
+    parse_log_line,
 )
 from app.core.time import utcnow
 from app.services.system import health_probes, load_cost, ui_runtime
@@ -74,6 +75,11 @@ STATS = Stats(
     disk_read=4096,
     disk_write=0,
 )
+
+
+def log_line(second: int, text: str) -> LogLine:
+    """A line as Docker sends it: its timestamp first."""
+    return parse_log_line(f"2026-10-03T20:45:{second:02d}.000000000Z {text}", "stdout")
 
 
 class FakeRuntime:

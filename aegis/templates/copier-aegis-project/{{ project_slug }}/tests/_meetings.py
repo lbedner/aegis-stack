@@ -6,15 +6,21 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from importlib.util import find_spec
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.runner.models import RunnerRun
+from app.core.ontology.model import Kind, PartNode
+from app.core.parts import Category
 from app.services.meetings import service as meetings_service
+from app.services.meetings.domains.actions import about, registry
 from app.services.meetings.domains.actions import runs as action_runs
+from app.services.meetings.domains.actions.heard import heard
 from app.services.meetings.domains.actions.registry import ASK_ILLIANA
 from app.services.meetings.domains.bot import after, transcript
 from app.services.meetings.domains.bot import run as bot
@@ -168,6 +174,58 @@ def hold_the_answers(monkeypatch: pytest.MonkeyPatch) -> None:
     """A line put to the bot asks her answer as it is said: held here, never
     run (no model is called)."""
     monkeypatch.setattr(action_runs, "background", lambda work: work.close())
+
+
+def hold_the_app(
+    monkeypatch: pytest.MonkeyPatch, session: AsyncSession
+) -> list[Awaitable[Any]]:
+    """What is asked to run in the app, on ``session`` and kept to await
+    rather than started in the background."""
+    started: list[Awaitable[Any]] = []
+    monkeypatch.setattr(action_runs, "background", started.append)
+    monkeypatch.setattr(action_runs, "get_async_session", opens(session))
+    return started
+
+
+def an_action(
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    run: registry.AppRun | None = None,
+    kinds: frozenset[str] = registry.QUESTIONS,
+) -> None:
+    """An action for the test only: in the app where it has a ``run``, else
+    a runner's."""
+    where: registry.Where = "app" if run else "runner"
+    action = registry.Action(name, name.title(), kinds, where, run=run)
+    monkeypatch.setitem(registry._actions, name, action)
+
+
+def parts_are(monkeypatch: pytest.MonkeyPatch, **parts: Category) -> None:
+    """The parts this stack has, as a line may name them."""
+    nodes = [
+        PartNode(kind=Kind.COMPONENT, name=name, category=category)
+        for name, category in parts.items()
+    ]
+    monkeypatch.setattr(about, "heard_here", AsyncMock(return_value=heard(nodes)))
+
+
+def her_turns(
+    monkeypatch: pytest.MonkeyPatch, says: str, card: str | None = None
+) -> list[tuple[str, dict[str, Any]]]:
+    """Each turn of hers answers ``says``, drawing ``card``: what she was
+    asked, and how."""
+    from app.services.meetings.domains.actions import ask_ai
+
+    asked: list[tuple[str, dict[str, Any]]] = []
+    drew = [{"component": [{"kind": "chat_card", "id": card}]}] if card else []
+
+    class Her:
+        async def chat(self, message: str, **kwargs: Any) -> Any:
+            asked.append((message, kwargs))
+            return SimpleNamespace(content=says, metadata={"tool_trace": drew})
+
+    monkeypatch.setattr(ask_ai, "her", Her)
+    return asked
 
 
 async def her_answer(db: AsyncSession, status: str, result: str) -> None:
@@ -475,6 +533,16 @@ async def a_meeting(session: AsyncSession, owner: int | None = None) -> int:
     """A meeting of ``owner``'s the bot was just asked to join: its id."""
     meeting = await MeetingsService(session, owner).request(MEET, "Notes")
     return meeting.id  # type: ignore[return-value]
+
+
+async def in_call(
+    session: AsyncSession, owner: int | None = None, *, meeting_id: int | None = None
+) -> int:
+    """The bot in a meeting of ``owner``'s, or in ``meeting_id``, one it was
+    already asked to join: its id."""
+    into = meeting_id or await a_meeting(session, owner)
+    assert await transition(session, into, MeetingStatus.IN_CALL, from_=NOT_DONE)
+    return into
 
 
 async def topic(session: AsyncSession, moment_ids: list[int], name: str) -> None:

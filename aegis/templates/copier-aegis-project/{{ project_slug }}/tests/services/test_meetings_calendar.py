@@ -30,7 +30,16 @@ from app.services.meetings.domains.calendar.feed import meetings_between
 from app.services.meetings.domains.calendar.service import read_calendars, send_due
 from app.services.meetings.models import CalendarEvent, Meeting, MeetingStatus
 from app.services.meetings.service import MeetingsService, transition
-from tests._meetings import MEET, STANDUP, Calendar, at, feed, hold_the_bot, said
+from tests._meetings import (
+    MEET,
+    OTHER,
+    STANDUP,
+    Calendar,
+    at,
+    feed,
+    hold_the_bot,
+    said,
+)
 
 NOW = at(18, 0)
 WEEK = (NOW, at(25, 0))
@@ -186,7 +195,7 @@ async def test_a_meeting_is_called_what_its_calendar_calls_it(
 
     [sent] = await send_due(async_db_session, at(19, 12, 59, 30))
     by_hand = await svc.request(MEET, "Notes")
-    elsewhere = await svc.request("https://meet.google.com/zzz-zzzz-zzz", "Notes")
+    elsewhere = await svc.request(OTHER, "Notes")
 
     assert (await svc.get(sent)).title == "Standup"
     assert by_hand.title == "Standup"

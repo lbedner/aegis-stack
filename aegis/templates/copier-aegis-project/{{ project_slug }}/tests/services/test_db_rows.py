@@ -5,6 +5,9 @@ it, what holds a secret never read, and read without taking SQLite's write
 lock or running past its time."""
 
 from pathlib import Path
+import subprocess
+import sys
+from typing import Any
 
 import pytest
 from sqlalchemy import (
@@ -19,7 +22,7 @@ from sqlalchemy import (
     text,
 )
 
-from app.core import exposure, model_registry
+from app.core import exposure
 from app.services.system import db_filters, db_rows
 from tests.services._db_fixtures import (
     EVENT,
@@ -59,21 +62,16 @@ def test_only_tables_the_database_has_are_offered() -> None:
     assert db_rows.tables([every[0], "not_a_model"]) == [every[0]]
 
 
-def test_every_model_counts_though_none_was_imported_yet(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_every_model_counts_though_none_was_imported_yet() -> None:
     """What is a secret is read from every model's table: a process that
     has not imported a model (a script, a worker) must still know it."""
-    imported: list[bool] = []
-    monkeypatch.setattr(
-        model_registry, "import_all_models", lambda: imported.append(True) or []
+    asked = "from app.services.system import db_rows; print(*db_rows.tables())"
+
+    found = subprocess.run(
+        [sys.executable, "-c", asked], capture_output=True, text=True, check=True
     )
-    db_rows.models.cache_clear()
-    try:
-        db_rows.tables()
-    finally:
-        db_rows.models.cache_clear()
-    assert imported
+
+    assert found.stdout.split() == db_rows.tables()
 
 
 def test_the_default_order_pages_by_its_key(engine: Engine) -> None:
@@ -109,12 +107,34 @@ def test_a_secret_never_leaves_the_database(engine: Engine) -> None:
     assert _column(found, "input_tokens")[:2] == ["10", "20"]
 
 
-def test_a_secret_cannot_be_sorted_or_filtered_by(engine: Engine) -> None:
-    """Either would tell its values apart without showing them."""
-    with pytest.raises(ValueError):
-        db_rows.page(MEMBER, order="hashed_password", engine=engine)
-    with pytest.raises(ValueError):
-        db_rows.page(MEMBER, where=[("hashed_password", ":", "x")], engine=engine)
+@pytest.mark.parametrize(
+    ("table", "ask"),
+    [
+        # Either would tell a secret's values apart without showing them.
+        (MEMBER, {"order": "hashed_password"}),
+        (MEMBER, {"where": [("hashed_password", ":", "x")]}),
+        (MEMBER, {"where": [("avatar", ":", "x")]}),  # bytes: nothing to type
+        (MEMBER, {"where": [("nope", ":", "x")]}),
+        (MEMBER, {"order": "bio"}),  # no index serves it
+        (MEMBER, {"order": "email", "number": db_rows.MAX_DEPTH + 1}),
+        # Ordering text would spell out what the page hides, a character at
+        # a time (``redact``, the cut).
+        (MEMBER, {"where": [("bio", ">=", "post")]}),
+        # Ordered, a flag means nothing (and SQLAlchemy refuses it).
+        (MEMBER, {"where": [("active", ">", "true")]}),
+        # Not a value of the column's kind: compared as text it would match
+        # nothing, or fail in the driver.
+        (MEMBER, {"where": [("active", ":", "nope")]}),
+        (LEDGER, {"where": [("amount", ":", "abc")]}),
+        (LEDGER, {"where": [("at", ":", "soon")]}),
+        (LEDGER, {"where": [("id", ":", "x")]}),
+    ],
+)
+def test_what_may_not_be_asked_is_refused(
+    engine: Engine, table: Table, ask: dict[str, Any]
+) -> None:
+    with pytest.raises(db_filters.AskError):  # the one the page catches
+        db_rows.page(table, **ask, engine=engine)
 
 
 def test_a_long_cell_is_redacted_then_cut(engine: Engine) -> None:
@@ -128,26 +148,38 @@ def test_binary_shows_its_size(engine: Engine) -> None:
     assert avatar == "binary, 16 bytes"
 
 
-def test_any_column_filters_but_a_secret_or_binary(engine: Engine) -> None:
-    """Unindexed too (a scan, which ``SECONDS`` stops); never a secret (its
-    values told apart unshown) or bytes (nothing to type)."""
-    org = db_rows.page(MEMBER, where=[("org_id", ":", "3")], engine=engine)
-    assert org.rows and set(_column(org, "org_id")) == {"3"}
-    tokens = db_rows.page(MEMBER, where=[("input_tokens", ":", "10")], engine=engine)
-    assert _column(tokens, "input_tokens") == ["10"]
-    with pytest.raises(ValueError):
-        db_rows.page(MEMBER, where=[("avatar", ":", "x")], engine=engine)
-    with pytest.raises(ValueError):
-        db_rows.page(MEMBER, where=[("nope", ":", "x")], engine=engine)
+@pytest.mark.parametrize(
+    ("table", "where", "column", "shown"),
+    [
+        (MEMBER, ("org_id", ":", "3"), "org_id", {"3"}),
+        # Unindexed too: a scan, which ``SECONDS`` stops.
+        (MEMBER, ("input_tokens", ":", "10"), "id", {"1"}),
+        (MEMBER, ("input_tokens", ">=", "590"), "id", {"59", "60"}),
+        (MEMBER, ("bio", "!=", "short"), "id", {"1"}),
+        # ``false`` is false (``bool("false")`` is not).
+        (MEMBER, ("active", ":", "false"), "active", {"False"}),
+        # A date as the page shows it; money.
+        (LEDGER, ("at", ":", "2024-01-02 10:00:00"), "id", {"2"}),
+        (LEDGER, ("at", ">=", "2024-01-02"), "id", {"2", "3"}),
+        (LEDGER, ("amount", ">", "20"), "id", {"2", "3"}),
+    ],
+)
+def test_a_filter_keeps_the_rows_it_names(
+    engine: Engine,
+    table: Table,
+    where: tuple[str, str, str],
+    column: str,
+    shown: set[str],
+) -> None:
+    found = db_rows.page(table, where=[where], engine=engine)
+
+    assert set(_column(found, column)) == shown
+
+
+def test_what_no_filter_can_ask_for_is_not_offered() -> None:
+    """Bytes have nothing to type; JSON has no equality on PostgreSQL."""
     assert "avatar" not in db_rows.filterable(MEMBER)
-    more = db_rows.page(MEMBER, where=[("input_tokens", ">=", "20")], engine=engine)
-    assert more.rows and all(int(n) >= 20 for n in _column(more, "input_tokens"))
-
-
-def test_a_flag_filters_as_a_flag(engine: Engine) -> None:
-    """``false`` is false (``bool("false")`` is not)."""
-    off = db_rows.page(MEMBER, where=[("active", ":", "false")], engine=engine)
-    assert off.rows and set(_column(off, "active")) == {"False"}
+    assert "meta" not in db_rows.filterable(LEDGER)
 
 
 def test_another_order_pages_by_offset_only_where_indexed(engine: Engine) -> None:
@@ -156,14 +188,6 @@ def test_another_order_pages_by_offset_only_where_indexed(engine: Engine) -> Non
     emails = sorted((f"m{n:02}@x.io" for n in range(1, 61)), reverse=True)
     assert _column(found, "email") == emails[db_rows.PAGE : 2 * db_rows.PAGE]
     assert "bio" not in found.sortable
-    with pytest.raises(ValueError):
-        db_rows.page(MEMBER, order="bio", engine=engine)
-
-
-def test_pages_by_offset_go_only_so_deep(engine: Engine) -> None:
-    deep = db_rows.MAX_DEPTH + 1
-    with pytest.raises(ValueError):
-        db_rows.page(MEMBER, order="email", number=deep, engine=engine)
 
 
 def test_a_table_without_one_key_pages_in_its_keys_order(engine: Engine) -> None:
@@ -262,37 +286,6 @@ def test_a_unique_constraint_serves_a_sort() -> None:
 
 def _first(found: db_rows.Rows) -> tuple[list[str], list[str]]:
     return found.columns, found.rows[0]
-
-
-def test_a_value_is_read_as_its_columns_kind(engine: Engine) -> None:
-    """A date as the page shows it, money; one not of the kind says so (a
-    raw string compared as text would match nothing, or fail in the driver)."""
-    on = db_rows.page(LEDGER, where=[("at", ":", "2024-01-02 10:00:00")], engine=engine)
-    assert _column(on, "id") == ["2"]
-    since = db_rows.page(LEDGER, where=[("at", ">=", "2024-01-02")], engine=engine)
-    assert _column(since, "id") == ["2", "3"]
-    rich = db_rows.page(LEDGER, where=[("amount", ">", "20")], engine=engine)
-    assert _column(rich, "id") == ["2", "3"]
-    for name, wrong in (("amount", "abc"), ("at", "soon"), ("id", "x")):
-        with pytest.raises(db_filters.AskError):
-            db_rows.page(LEDGER, where=[(name, ":", wrong)], engine=engine)
-
-
-def test_json_is_not_filtered_and_text_is_only_matched(engine: Engine) -> None:
-    """JSON has no equality on PostgreSQL; ordering text would spell out what
-    the page hides, a character at a time (``redact``, the cut)."""
-    assert "meta" not in db_rows.filterable(LEDGER)
-    db_rows.page(MEMBER, where=[("bio", "!=", "x")], engine=engine)
-    with pytest.raises(db_filters.AskError):
-        db_rows.page(MEMBER, where=[("bio", ">=", "post")], engine=engine)
-
-
-def test_a_flag_is_matched_true_or_false(engine: Engine) -> None:
-    """Ordered, a flag means nothing (and SQLAlchemy refuses it); a value
-    neither true nor false is not one."""
-    for op, value in ((">", "true"), (":", "nope")):
-        with pytest.raises(db_filters.AskError):
-            db_rows.page(MEMBER, where=[("active", op, value)], engine=engine)
 
 
 def test_pages_by_a_column_with_ties_break_them_by_key(

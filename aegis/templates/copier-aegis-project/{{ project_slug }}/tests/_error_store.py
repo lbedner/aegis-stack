@@ -1,9 +1,9 @@
-"""An error occurrence to store, for the error tracking tests (the
-``store`` fixture is in conftest)."""
+"""An error occurrence to store and the issue it makes, for the error
+tracking tests (the ``store`` fixture is in conftest)."""
 
 from datetime import UTC, datetime, timedelta
 
-from app.services.system.errors.models import ErrorOccurrence
+from app.services.system.errors.models import ErrorIssue, ErrorOccurrence
 
 
 def occurrence(identity: str, seconds: int = 0, group: str = "same") -> ErrorOccurrence:
@@ -24,4 +24,15 @@ def occurrence(identity: str, seconds: int = 0, group: str = "same") -> ErrorOcc
         exception_type="ValueError",
         traceback="ValueError: failed",
         fields={},
+    )
+
+
+def issue_of(only: ErrorOccurrence) -> ErrorIssue:
+    """The issue whose one occurrence is ``only``."""
+    return ErrorIssue(
+        **only.model_dump(include=set(ErrorIssue.model_fields)),
+        count=1,
+        first_seen=only.timestamp,
+        last_seen=only.timestamp,
+        latest_id=only.id,
     )

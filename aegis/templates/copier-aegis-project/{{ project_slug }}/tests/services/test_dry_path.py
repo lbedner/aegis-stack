@@ -125,6 +125,11 @@ FILES = {
     ),
 }
 API = "app.components.backend.api.blog.router"
+SERVICE = "app.services.blog.service"
+# What FastAPI injects into a handler taking the blog's service.
+BLOG = Need(
+    ("app.services.blog.deps", "get_blog_service"), "service", (SERVICE, "BlogService")
+)
 
 
 @pytest.fixture
@@ -143,6 +148,11 @@ def walked(index: source_index.Index, handler: str, *needs: Need) -> DryPath:
     return dry_path.trace(entry, index, providers={})
 
 
+def short(symbol: str) -> str:
+    """A symbol without its module: ``check_a``."""
+    return symbol.rpartition(".")[2]
+
+
 def hops(found: DryPath) -> list[tuple[str, str, int]]:
     return [(h.kind, h.symbol, h.line) for h in found.hops]
 
@@ -152,13 +162,7 @@ def test_an_injected_service_is_followed_to_the_table_it_reads(
 ) -> None:
     """The handler, the dependency that hands it the service, the service's
     method and its own (``self``), and the table its ``select`` names."""
-    service = "app.services.blog.service"
-    need = Need(
-        ("app.services.blog.deps", "get_blog_service"),
-        "service",
-        (service, "BlogService"),
-    )
-    found = walked(index, "get_post", need)
+    found = walked(index, "get_post", BLOG)
     assert hops(found) == [
         ("handler", f"{API}.get_post", line_of(ROUTER, "async def get_post")),
         (
@@ -168,12 +172,12 @@ def test_an_injected_service_is_followed_to_the_table_it_reads(
         ),
         (
             "calls",
-            f"{service}.BlogService.get_post",
+            f"{SERVICE}.BlogService.get_post",
             line_of(ROUTER, "service.get_post"),
         ),
         (
             "calls",
-            f"{service}.BlogService._find",
+            f"{SERVICE}.BlogService._find",
             line_of("app/services/blog/service.py", "self._find"),
         ),
         (
@@ -192,12 +196,7 @@ def test_a_table_read_through_live_is_read(tmp_path: Path) -> None:
     service = "app/services/blog/service.py"
     live = FILES[service].replace("select(Post)", "live(Post, None)")
     write_tree(tmp_path, FILES | {service: live})
-    need = Need(
-        ("app.services.blog.deps", "get_blog_service"),
-        "service",
-        ("app.services.blog.service", "BlogService"),
-    )
-    found = walked(source_index.at(tmp_path), "get_post", need)
+    found = walked(source_index.at(tmp_path), "get_post", BLOG)
     assert ("reads", "object:blog_post") in {(h.kind, h.node) for h in found.hops}
 
 
@@ -240,12 +239,12 @@ def test_a_loop_over_a_registry_fans_out_to_each_entry(
     index: source_index.Index,
 ) -> None:
     found = walked(index, "ping")
-    called = [h.symbol.rpartition(".")[2] for h in found.hops if h.kind == "calls"]
+    called = [short(h.symbol) for h in found.hops if h.kind == "calls"]
     assert called == ["run_checks", "check_a", "check_b"]
     assert not found.stops
     # Each entry says the registry it was reached through; the loop's own
     # caller was reached directly.
-    through = {h.symbol.rpartition(".")[2]: h.through for h in found.hops}
+    through = {short(h.symbol): h.through for h in found.hops}
     assert through["run_checks"] is None
     assert (
         through["check_a"]
@@ -264,7 +263,7 @@ def test_a_registry_is_read_as_the_running_app_filled_it(
 
     hops = walked(index, "ping").hops
 
-    called = {h.symbol.rpartition(".")[2] for h in hops if h.through}
+    called = {short(h.symbol) for h in hops if h.through}
     assert called == {"check_b"}
 
 
@@ -309,7 +308,7 @@ def test_a_step_only_a_registry_reaches_is_marked_fanned() -> None:
 
 def test_a_call_cycle_ends(index: source_index.Index) -> None:
     found = walked(index, "loop_a")
-    assert [h.symbol.rpartition(".")[2] for h in found.hops] == [
+    assert [short(h.symbol) for h in found.hops] == [
         "loop_a",
         "loop_b",
         "loop_a",
@@ -465,36 +464,56 @@ def test_a_route_hands_off_to_its_components_module(index: source_index.Index) -
     assert not dry_path.hands_off(Entry("r", (API, "loop_a")), index)
 
 
-def test_a_shared_instance_is_walked_into_its_class(tmp_path: Path) -> None:
-    """One instance the routes share (``ai_service = AIService(settings)``
-    in its own module): a call on it is a call of its class's method."""
-    shared = "app/components/backend/api/blog/shared.py"
-    write_tree(
-        tmp_path,
-        FILES
-        | {
-            shared: (
-                "from app.services.blog.service import BlogService\n"
-                "blog = BlogService(None)\n"
-            ),
-            "app/components/backend/api/blog/show.py": (
-                "from app.components.backend.api.blog.shared import blog\n"
-                "async def show(slug: str) -> None:\n"
-                "    return await blog.get_post(slug)\n"
-            ),
-        },
-    )
-    entry = Entry("show", ("app.components.backend.api.blog.show", "show"))
-    hops = dry_path.trace(entry, source_index.at(tmp_path), set()).hops
-    assert "app.services.blog.service.BlogService.get_post" in {h.symbol for h in hops}
-
-
-def test_a_handler_written_inside_the_function_adding_it_is_walked(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("module", "handler", "files"),
+    [
+        (
+            # One instance the routes share, in its own module.
+            "app.components.backend.api.blog.show",
+            "show",
+            {
+                "app/components/backend/api/blog/shared.py": (
+                    "from app.services.blog.service import BlogService\n"
+                    "blog = BlogService(None)\n"
+                ),
+                "app/components/backend/api/blog/show.py": (
+                    "from app.components.backend.api.blog.shared import blog\n"
+                    "async def show(slug: str) -> None:\n"
+                    "    return await blog.get_post(slug)\n"
+                ),
+            },
+        ),
+        (
+            # A route a function adds (``add_card_routes(router, mount)``,
+            # every chat surface's).
+            "app.components.web_frontend.routes.blog",
+            "add_routes.<locals>.posts",
+            {
+                "app/components/web_frontend/routes/blog.py": (
+                    "from app.services.blog.service import BlogService\n"
+                    "def add_routes(router, mount) -> None:\n"
+                    "    @router.get('/posts')\n"
+                    "    async def posts(slug: str) -> None:\n"
+                    "        return await BlogService(None).get_post(slug)\n"
+                )
+            },
+        ),
+    ],
+    ids=["a shared instance", "a handler inside the function adding it"],
+)
+def test_a_handler_is_walked_into_its_services_class(
+    tmp_path: Path, module: str, handler: str, files: dict[str, str]
 ) -> None:
-    """Routes a function adds (``add_card_routes(router, mount)``, every
-    chat surface's): the handler is named inside it and walked from its
-    own source (2026-10-24: the chat stream had no handler to find)."""
+    write_tree(tmp_path, FILES | files)
+
+    found = dry_path.trace(
+        Entry("posts", (module, handler)), source_index.at(tmp_path), set()
+    )
+
+    assert f"{SERVICE}.BlogService.get_post" in {h.symbol for h in found.hops}
+
+
+def test_a_handler_is_named_inside_the_function_that_wrote_it() -> None:
     from app.services.system.dry_names import symbol_of
 
     def add_routes() -> Any:
@@ -503,29 +522,8 @@ def test_a_handler_written_inside_the_function_adding_it_is_walked(
 
         return stream
 
-    assert symbol_of(add_routes())[1] == (  # type: ignore[index]
-        "test_a_handler_written_inside_the_function_adding_it_is_walked"
-        ".<locals>.add_routes.<locals>.stream"
-    )
-    assert symbol_of(lambda: None) is None  # nothing to name it by
+    named = symbol_of(add_routes())
 
-    routes = "app/components/web_frontend/routes/blog.py"
-    write_tree(
-        tmp_path,
-        FILES
-        | {
-            routes: (
-                "from app.services.blog.service import BlogService\n"
-                "def add_routes(router, mount) -> None:\n"
-                "    @router.get('/posts')\n"
-                "    async def posts(slug: str) -> None:\n"
-                "        return await BlogService(None).get_post(slug)\n"
-            )
-        },
-    )
-    entry = Entry(
-        "posts",
-        ("app.components.web_frontend.routes.blog", "add_routes.<locals>.posts"),
-    )
-    hops = dry_path.trace(entry, source_index.at(tmp_path), set()).hops
-    assert "app.services.blog.service.BlogService.get_post" in {h.symbol for h in hops}
+    assert named is not None
+    assert named[1].endswith(".<locals>.add_routes.<locals>.stream")
+    assert symbol_of(lambda: None) is None  # nothing to name it by

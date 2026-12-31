@@ -64,6 +64,9 @@ class FakeRedis:
         self.strings[key] = str(int(self.strings.get(key, 0)) + amount)
         return int(self.strings[key])
 
+    async def incr(self, key: str) -> int:
+        return await self.incrby(key, 1)
+
     async def get(self, key: str) -> str | None:
         return self.strings.get(key)
 
@@ -104,6 +107,19 @@ class FakeRedis:
 
     async def zadd(self, key: str, mapping: dict[str, float]) -> None:
         self.zsets.setdefault(key, {}).update(mapping)
+
+    async def zincrby(self, key: str, amount: float, member: str) -> float:
+        zset = self.zsets.setdefault(key, {})
+        zset[member] = zset.get(member, 0.0) + amount
+        return zset[member]
+
+    async def zremrangebyrank(self, key: str, start: int, end: int) -> int:
+        """By rank, lowest score first; ``end`` counts from the last where
+        it is negative."""
+        ranked = [m for m, _ in await self.zrange(key, 0, -1, withscores=True)]
+        doomed = ranked[start : len(ranked) + end + 1 if end < 0 else end + 1]
+        await self.zrem(key, *doomed)
+        return len(doomed)
 
     async def zremrangebyscore(self, key: str, low: float | str, high: float) -> int:
         """``low`` as Redis takes it, ``-inf`` included."""

@@ -2,7 +2,6 @@
 health (``live_status``), or "not available" when only the CLI's own process
 can be seen."""
 
-from datetime import UTC, datetime
 from io import StringIO
 from types import SimpleNamespace
 from typing import Any
@@ -14,16 +13,12 @@ from rich.console import Console
 from app.cli.ai import session
 import app.services.ai.service as ai_service
 from app.services.system import live_status
-from app.services.system.models import SystemStatus
+from tests._health import status_of, use_status
 
 
 def _printed(monkeypatch: pytest.MonkeyPatch, note: str | None) -> StringIO:
-    async def status() -> tuple[SystemStatus, str | None]:
-        now = datetime.now(UTC)
-        return SystemStatus(components={}, overall_healthy=True, timestamp=now), note
-
     out = StringIO()
-    monkeypatch.setattr(live_status, "live_status", status)
+    use_status(monkeypatch, status_of(), note)
     monkeypatch.setattr(session, "console", Console(file=out, width=200))
     return out
 

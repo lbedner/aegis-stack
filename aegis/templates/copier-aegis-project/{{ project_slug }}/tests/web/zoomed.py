@@ -8,14 +8,13 @@ import pytest
 
 from app.components.web_frontend import overseer_zoom
 from app.core.ontology import calls
-from app.core.ontology import system as ontology_system
 from app.core.ontology.model import Edge, EdgeKind
 from app.services.system import service_pieces
 from app.services.system.models import ComponentStatus
 from app.services.system.pattern_findings import Finding
 from app.services.system.service_pieces import Piece
 from tests._fake_runtime import REDIS, FakeRuntime, use_runtime
-from tests._ontology import model_of
+from tests._ontology import model_of, use_model
 from tests.web.overseer import sign_in, status_with
 
 AUTH = ComponentStatus(name="auth", message="Ready", metadata={})
@@ -83,7 +82,7 @@ def zoomable(
             )
         ]
     )
-    monkeypatch.setattr(ontology_system, "current", lambda _=None: model)
+    use_model(monkeypatch, model)
     monkeypatch.setattr(
         calls,
         "providers",

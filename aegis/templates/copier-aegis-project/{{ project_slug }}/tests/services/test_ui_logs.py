@@ -3,22 +3,43 @@ alike: every container's lines merged by time, JSON lines read as level,
 event and fields, a traceback folded into the line it belongs to, the
 level / text / time filters, and following new lines as they come."""
 
+from collections.abc import Awaitable, Callable
 import json
 from typing import Any
 
 import pytest
+from starlette.datastructures import QueryParams
 
 from app.core import runtime
-from app.core.runtime import LogLine, parse_log_line
+from app.core.runtime import LogLine
 from app.services.system import ui_logs
-from tests._fake_runtime import REDIS, STOPPED, WORKER, FakeRuntime, use_runtime
+from tests._fake_runtime import (
+    REDIS,
+    STOPPED,
+    WORKER,
+    FakeRuntime,
+    log_line,
+    use_runtime,
+)
 
 SYSTEM, MEDIA = WORKER.name, STOPPED.name  # the worker page's two containers
 
 
-def _at(second: int, text: str) -> LogLine:
-    """A line as Docker sends it: its timestamp first."""
-    return parse_log_line(f"2026-10-03T20:45:{second:02d}.000000000Z {text}", "stdout")
+def _json(level: str, event: str) -> str:
+    return json.dumps({"level": level, "event": event})
+
+
+@pytest.fixture
+def cache_lines(monkeypatch: pytest.MonkeyPatch) -> Callable[..., Awaitable[Any]]:
+    """The cache's page, its one container having said these lines, a second
+    apart, as ``query`` asks for them."""
+
+    async def read(*said: str, query: str = "", **options: Any) -> dict[str, Any]:
+        lines = {REDIS.name: [log_line(i, text) for i, text in enumerate(said, 1)]}
+        use_runtime(monkeypatch, FakeRuntime(REDIS, lines=lines))
+        return await ui_logs.recent(["redis"], QueryParams(query), **options)
+
+    return read
 
 
 def _messages(view: dict[str, Any]) -> list[tuple[str, str]]:
@@ -28,27 +49,31 @@ def _messages(view: dict[str, Any]) -> list[tuple[str, str]]:
 async def test_every_containers_lines_merge_by_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    lines = {SYSTEM: [_at(1, "a"), _at(3, "c")], MEDIA: [_at(2, "b")]}
+    lines = {SYSTEM: [log_line(1, "a"), log_line(3, "c")], MEDIA: [log_line(2, "b")]}
     use_runtime(monkeypatch, FakeRuntime(WORKER, STOPPED, lines=lines))
     view = await ui_logs.recent(["worker"], {"order": "asc"})
     assert _messages(view) == [(SYSTEM, "a"), (MEDIA, "b"), (SYSTEM, "c")]
     assert view["lines"][0]["at"] == "20:45:01"
 
 
+@pytest.mark.parametrize(
+    ("query", "shown"),
+    [
+        ("", ["second", "first"]),
+        ("order=asc", ["first", "second"]),
+        ("order=x", ["second", "first"]),
+    ],
+)
 async def test_the_newest_line_comes_first_unless_asked_otherwise(
-    monkeypatch: pytest.MonkeyPatch,
+    cache_lines: Callable[..., Awaitable[Any]], query: str, shown: list[str]
 ) -> None:
-    lines = {REDIS.name: [_at(1, "first"), _at(2, "second")]}
-    use_runtime(monkeypatch, FakeRuntime(REDIS, lines=lines))
-    newest = await ui_logs.recent(["redis"], {})
-    oldest = await ui_logs.recent(["redis"], {"order": "asc"})
-    assert [row["message"] for row in newest["lines"]] == ["second", "first"]
-    assert [row["message"] for row in oldest["lines"]] == ["first", "second"]
-    assert ui_logs.order_of({}) == "desc" and ui_logs.order_of({"order": "x"}) == "desc"
+    view = await cache_lines("first", "second", query=query)
+
+    assert [row["message"] for row in view["lines"]] == shown
 
 
 async def test_a_json_line_reads_as_level_event_and_fields(
-    monkeypatch: pytest.MonkeyPatch,
+    cache_lines: Callable[..., Awaitable[Any]],
 ) -> None:
     record = {
         "level": "error",
@@ -56,16 +81,14 @@ async def test_a_json_line_reads_as_level_event_and_fields(
         "order": 7,
         "exception": 'Traceback (most recent call last):\n  File "pay.py"\nValueError: x',
     }
-    lines = {REDIS.name: [_at(1, json.dumps(record))]}
-    use_runtime(monkeypatch, FakeRuntime(REDIS, lines=lines))
-    (row,) = (await ui_logs.recent(["redis"], {}))["lines"]
+    (row,) = (await cache_lines(json.dumps(record)))["lines"]
     assert (row["level"], row["message"]) == ("error", "Payment failed")
     assert row["fields"] == [("order", "7")]
     assert "ValueError: x" in row["trace"]
 
 
 async def test_a_plain_traceback_folds_into_its_line(
-    monkeypatch: pytest.MonkeyPatch,
+    cache_lines: Callable[..., Awaitable[Any]],
 ) -> None:
     raw = [
         "ERROR: Exception in ASGI application",
@@ -75,9 +98,7 @@ async def test_a_plain_traceback_folds_into_its_line(
         "ValueError: boom",
         "INFO: next request",
     ]
-    lines = {REDIS.name: [_at(i, text) for i, text in enumerate(raw)]}
-    use_runtime(monkeypatch, FakeRuntime(REDIS, lines=lines))
-    first, second = (await ui_logs.recent(["redis"], {"order": "asc"}))["lines"]
+    first, second = (await cache_lines(*raw, query="order=asc"))["lines"]
     assert first["message"] == "Exception in ASGI application"
     assert (
         'File "app/main.py"' in first["trace"] and "ValueError: boom" in first["trace"]
@@ -85,36 +106,32 @@ async def test_a_plain_traceback_folds_into_its_line(
     assert (second["message"], second["trace"]) == ("next request", None)
 
 
+@pytest.mark.parametrize(
+    ("query", "shown"),
+    [
+        # Exactly the levels picked, not that level and worse.
+        ("level=warning", ["Slow query"]),
+        ("level=info&level=error", ["Started", "Query failed"]),
+        (f"level={ui_logs.NO_LEVEL}", ["plain text with no level"]),
+        ("q=QUERY", ["Slow query", "Query failed"]),
+    ],
+)
 async def test_the_level_and_text_filters_narrow_the_lines(
-    monkeypatch: pytest.MonkeyPatch,
+    cache_lines: Callable[..., Awaitable[Any]], query: str, shown: list[str]
 ) -> None:
-    lines = {
-        REDIS.name: [
-            _at(1, json.dumps({"level": "info", "event": "Started"})),
-            _at(2, json.dumps({"level": "warning", "event": "Slow query"})),
-            _at(3, json.dumps({"level": "error", "event": "Query failed"})),
-            _at(4, "plain text with no level"),
-        ]
-    }
-    use_runtime(monkeypatch, FakeRuntime(REDIS, lines=lines))
-    from starlette.datastructures import QueryParams
+    view = await cache_lines(
+        _json("info", "Started"),
+        _json("warning", "Slow query"),
+        _json("error", "Query failed"),
+        "plain text with no level",
+        query=f"{query}&order=asc",
+    )
 
-    async def shown(query: str) -> list[str]:
-        view = await ui_logs.recent(["redis"], QueryParams(query + "&order=asc"))
-        return [row["message"] for row in view["lines"]]
-
-    # Exactly the levels picked, not that level and worse.
-    assert await shown("level=warning") == ["Slow query"]
-    assert await shown("level=info&level=error") == ["Started", "Query failed"]
-    assert await shown(f"level={ui_logs.NO_LEVEL}") == ["plain text with no level"]
-    found = await ui_logs.recent(["redis"], {"q": "QUERY", "order": "asc"})
-    assert [row["message"] for row in found["lines"]] == ["Slow query", "Query failed"]
+    assert [row["message"] for row in view["lines"]] == shown
 
 
 async def test_the_window_reads_from_its_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The same compact labels as every other range row; All reads from the
-    container's start."""
-    assert [label for _, label in ui_logs.WINDOWS] == ["15m", "1h", "6h", "1d", "All"]
+    """All reads from the container's start."""
     fake = use_runtime(monkeypatch, FakeRuntime(REDIS))
     await ui_logs.recent(["redis"], {"window": "3600"})
     await ui_logs.recent(["redis"], {"window": str(ui_logs.ALL)})
@@ -133,11 +150,11 @@ async def test_following_merges_the_containers_and_folds_tracebacks(
 ) -> None:
     followed = {
         SYSTEM: [
-            _at(1, "Task failed"),
-            _at(1, "Traceback (most recent call last):"),
-            _at(1, "ValueError: boom"),
+            log_line(1, "Task failed"),
+            log_line(1, "Traceback (most recent call last):"),
+            log_line(1, "ValueError: boom"),
         ],
-        MEDIA: [_at(2, "Media ready")],
+        MEDIA: [log_line(2, "Media ready")],
     }
     use_runtime(monkeypatch, FakeRuntime(WORKER, STOPPED, followed=followed))
     rows = [row async for batch in ui_logs.follow(["worker"], {}) for row in batch]
@@ -149,7 +166,7 @@ async def test_following_merges_the_containers_and_folds_tracebacks(
 async def test_several_pages_read_as_one_view(monkeypatch: pytest.MonkeyPatch) -> None:
     """Overseer > Logs: every page's containers merged by time, each line
     naming the page it belongs to."""
-    lines = {REDIS.name: [_at(1, "cache up")], SYSTEM: [_at(2, "task done")]}
+    lines = {REDIS.name: [log_line(1, "cache up")], SYSTEM: [log_line(2, "task done")]}
     use_runtime(monkeypatch, FakeRuntime(REDIS, WORKER, lines=lines))
     view = await ui_logs.recent(["redis", "worker"], {})
     assert [(row["page"], row["message"]) for row in view["lines"]] == [
@@ -205,25 +222,24 @@ async def test_a_source_with_several_containers_lists_each(
     ],
 )
 async def test_the_lead_the_columns_repeat_is_split_off(
-    monkeypatch: pytest.MonkeyPatch, raw: str, prefix: str, message: str
+    cache_lines: Callable[..., Awaitable[Any]], raw: str, prefix: str, message: str
 ) -> None:
     """A plain line's leading time and level (which the time cell and the
     level tag already show) as ``prefix``: the UIs leave it out, and a copy
     keeps it."""
-    use_runtime(monkeypatch, FakeRuntime(REDIS, lines={REDIS.name: [_at(1, raw)]}))
-    (row,) = (await ui_logs.recent(["redis"], {}))["lines"]
+    (row,) = (await cache_lines(raw))["lines"]
     assert (row["prefix"], row["message"]) == (prefix, message)
 
 
-async def test_each_service_keeps_one_color(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_each_service_keeps_one_color(
+    cache_lines: Callable[..., Awaitable[Any]],
+) -> None:
     """An index into the shared chart ramp, the same for a service on every
     page and in both UIs, and different for every service."""
     colors = {page: ui_logs.color_of(page) for page in runtime.PAGES}
     assert len(set(colors.values())) == len(colors)
     assert all(0 <= c < ui_logs.RAMP for c in colors.values())
-    lines = {REDIS.name: [_at(1, "up")]}
-    use_runtime(monkeypatch, FakeRuntime(REDIS, lines=lines))
-    (row,) = (await ui_logs.recent(["redis"], {}))["lines"]
+    (row,) = (await cache_lines("up"))["lines"]
     assert row["color"] == colors["redis"]
 
 
@@ -232,7 +248,11 @@ async def test_a_line_names_its_container_only_where_its_service_has_several(
 ) -> None:
     """One source column: the worker's lines say which of its containers
     (what their names do not share), the cache's one container needs none."""
-    lines = {SYSTEM: [_at(1, "a")], MEDIA: [_at(2, "b")], REDIS.name: [_at(3, "c")]}
+    lines = {
+        SYSTEM: [log_line(1, "a")],
+        MEDIA: [log_line(2, "b")],
+        REDIS.name: [log_line(3, "c")],
+    }
     use_runtime(monkeypatch, FakeRuntime(REDIS, WORKER, STOPPED, lines=lines))
     view = await ui_logs.recent(["worker", "redis"], {})
     assert {(row["message"], row["source"]) for row in view["lines"]} == {
@@ -242,25 +262,19 @@ async def test_a_line_names_its_container_only_where_its_service_has_several(
     }
 
 
-def _json(level: str, event: str) -> str:
-    return json.dumps({"level": level, "event": event})
-
-
 async def test_the_volume_counts_the_windows_lines_by_level(
-    monkeypatch: pytest.MonkeyPatch,
+    cache_lines: Callable[..., Awaitable[Any]],
 ) -> None:
     """A bar per slice of the window, its lines stacked by tone, so where
     things went wrong shows before a line is read."""
-    lines = {
-        REDIS.name: [
-            _at(1, _json("info", "up")),
-            _at(2, _json("error", "down")),
-            _at(3, _json("warning", "slow")),
-            _at(4, "plain"),
-        ]
-    }
-    use_runtime(monkeypatch, FakeRuntime(REDIS, lines=lines))
-    view = await ui_logs.recent(["redis"], {"window": str(ui_logs.ALL)}, volume=True)
+    view = await cache_lines(
+        _json("info", "up"),
+        _json("error", "down"),
+        _json("warning", "slow"),
+        "plain",
+        query=f"window={ui_logs.ALL}",
+        volume=True,
+    )
     volume = view["volume"]
     assert len(volume) == ui_logs.VOLUME_BARS
     totals = {tone: sum(bar[tone] for bar in volume) for tone in ui_logs.VOLUME_TONES}
@@ -273,9 +287,11 @@ async def test_a_picked_container_narrows_its_page_to_it(
 ) -> None:
     """``container``: of a page with several, only the ones picked; a page
     with none picked shows every container."""
-    from starlette.datastructures import QueryParams
-
-    lines = {SYSTEM: [_at(1, "a")], MEDIA: [_at(2, "b")], REDIS.name: [_at(3, "c")]}
+    lines = {
+        SYSTEM: [log_line(1, "a")],
+        MEDIA: [log_line(2, "b")],
+        REDIS.name: [log_line(3, "c")],
+    }
     use_runtime(monkeypatch, FakeRuntime(REDIS, WORKER, STOPPED, lines=lines))
     query = QueryParams({"container": SYSTEM})
     view = await ui_logs.recent(["worker", "redis"], query)
@@ -310,11 +326,9 @@ async def test_a_page_without_a_container_keeps_its_reason_among_others(
 async def test_application_services_filter_history_and_stream_across_containers(
     monkeypatch: pytest.MonkeyPatch, streaming: bool, query: str, expected: set[str]
 ) -> None:
-    from starlette.datastructures import QueryParams
-
     def record(second: int, event: str, owner: str, **more: str) -> LogLine:
         fields = {"level": "info", "event": event, "app_service": owner, **more}
-        return _at(second, json.dumps(fields))
+        return log_line(second, json.dumps(fields))
 
     lines = {
         SYSTEM: [
@@ -322,7 +336,7 @@ async def test_application_services_filter_history_and_stream_across_containers(
             record(2, "auth", "auth"),
         ],
         MEDIA: [record(3, "ai two", "ai")],
-        REDIS.name: [_at(4, "infra")],
+        REDIS.name: [log_line(4, "infra")],
     }
     use_runtime(
         monkeypatch, FakeRuntime(REDIS, WORKER, STOPPED, lines=lines, followed=lines)

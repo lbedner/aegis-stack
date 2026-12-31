@@ -7,6 +7,7 @@ from types import ModuleType
 from fastapi import FastAPI
 import pytest
 
+from app.core.ontology import system as ontology_system
 from app.core.ontology import system_model
 from app.core.ontology.model import (
     Edge,
@@ -78,6 +79,11 @@ def serve(
         return model
 
     monkeypatch.setattr(module, "running", running)
+
+
+def use_model(monkeypatch: pytest.MonkeyPatch, model: SystemModel) -> None:
+    """``model`` as the one this process answers with (``current``)."""
+    monkeypatch.setattr(ontology_system, "current", lambda _=None: model)
 
 
 def dry_walk(route: str, entry: str, *edges: tuple[str, str]) -> DryPath:

@@ -21,33 +21,30 @@ from app.components.frontend.dashboard.modals.modal_sections.chart_primitives im
     ChartColors,
 )
 from app.components.frontend.theme import AegisTheme as Theme
-from app.core.runtime import LogLine, parse_log_line
 from app.services.system import ui_logs
 from tests._fake_runtime import (
     REDIS,
     WORKER,
     FakeRuntime,
     container_lookups,
+    log_line,
     use_runtime,
 )
 from tests.components.frontend._tree import texts, walk
 
-
-def _at(second: int, text: str) -> LogLine:
-    return parse_log_line(f"2026-10-03T20:45:{second:02d}.000000000Z {text}", "stdout")
-
-
 LINES = {
     REDIS.name: [
-        _at(1, json.dumps({"level": "info", "event": "Ready to accept connections"})),
-        _at(2, json.dumps({"level": "error", "event": "Write failed"})),
-        _at(3, "Traceback (most recent call last):"),
-        _at(3, "OSError: disk full"),
+        log_line(
+            1, json.dumps({"level": "info", "event": "Ready to accept connections"})
+        ),
+        log_line(2, json.dumps({"level": "error", "event": "Write failed"})),
+        log_line(3, "Traceback (most recent call last):"),
+        log_line(3, "OSError: disk full"),
     ]
 }
 
 
-FOLLOWED = {REDIS.name: [_at(4, json.dumps({"level": "info", "event": "Saved"}))]}
+FOLLOWED = {REDIS.name: [log_line(4, json.dumps({"level": "info", "event": "Saved"}))]}
 
 
 @pytest.fixture
@@ -112,7 +109,7 @@ async def test_every_line_copies_what_it_shows(section: LogsSection) -> None:
 # Overseer > Logs in Flet: every service's lines, from the header.
 EVERY = {
     REDIS.name: LINES[REDIS.name],
-    WORKER.name: [_at(5, json.dumps({"level": "info", "event": "Task done"}))],
+    WORKER.name: [log_line(5, json.dumps({"level": "info", "event": "Task done"}))],
 }
 
 

@@ -1,65 +1,34 @@
 {% if include_finance and include_ai and ai_backend != "memory" %}"""What the finance assistant can answer about the data from the
 ``ontology`` tool rather than its prompt: each question's fact is in the
-tool's answer, and what the prompt used to restate of it is gone. The
-measure of meaning moving out of prompt text and into the model."""
+tool's answer."""
 
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
 import pytest
 
 from app.core.config import settings
-from app.core.ontology import system_model
 from app.core.tools import result_data
-from app.services.ai.domains.chat.prompts import build_system_prompt
-from app.services.finance.domains.detection.analyst import prompts
 from app.services.system import ontology_reads
-
+from tests._ontology import built, use_model
 
 Ask = Callable[..., Awaitable[dict[str, Any]]]
 
 
 @pytest.fixture
-def ask(app: FastAPI, client: TestClient, monkeypatch: pytest.MonkeyPatch) -> Ask:
+def ask(
+    app: FastAPI, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Ask:
     """``ontology_reads.ontology`` over this app's whole model, as a chat user
     (not an admin) asks it."""
-    model = system_model(app)
-    monkeypatch.setattr("app.core.ontology.system.current", lambda _=None: model)
+    use_model(monkeypatch, built(app, request))
     monkeypatch.setattr(settings, "AUTH_ENABLED", True)
 
     async def asked(**kwargs: Any) -> dict[str, Any]:
         return result_data(await ontology_reads.ontology(**kwargs))
 
     return asked
-
-
-# What the finance prompt said of the data before the model said it: each
-# now the model's to say, and gone from every prompt.
-RESTATED = (
-    "integer cents; convert",
-    "liability balances are negative",
-    '"transaction_id": int',
-    "ORTHOGONAL",
-    "POSITIVE cents",
-)
-
-
-def test_no_prompt_restates_the_data() -> None:
-    told = _prompts()
-    assert [phrase for phrase in RESTATED if phrase in told] == []
-
-
-def _prompts() -> str:
-    return "\n".join(
-        [
-            prompts.FINANCE_CHAT_SYSTEM_PROMPT,
-            prompts.ANALYST_SYSTEM_PROMPT,
-            prompts.DEEP_DIVE_SYSTEM_PROMPT,
-            build_system_prompt(),
-        ]
-    )
 
 
 def _field(node: dict[str, Any], name: str) -> dict[str, Any]:

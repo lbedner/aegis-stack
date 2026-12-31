@@ -14,14 +14,14 @@ from app.services.meetings.domains.accounts import service as accounts
 from app.services.meetings.domains.bot import run as bot
 from app.services.meetings.domains.bot.login import LOGIN
 from app.services.meetings.domains.bot.meet import CallState
-from app.services.meetings.models import MeetingStatus
-from app.services.meetings.service import DEFAULT_BOT_NAME, MeetingsService, transition
+from app.services.meetings.service import DEFAULT_BOT_NAME, MeetingsService
 from tests._meetings import (
     MEET,
     PIXEL_PNG,
     FakeCall,
     bot_on,
     hold_the_bot,
+    in_call,
     signed_in_state,
 )
 from tests._secret_settings import FakeStore, use_store
@@ -117,12 +117,7 @@ async def test_the_overview_says_whose_sign_in_works_and_where_each_is(
     )
     svc = MeetingsService(async_db_session, None)
     meeting = await bot.send_bot(svc, MEET, "", agent="work")
-    await transition(
-        async_db_session,
-        meeting.id,  # type: ignore[arg-type]
-        MeetingStatus.IN_CALL,
-        from_=(MeetingStatus.REQUESTED,),
-    )
+    await in_call(async_db_session, meeting_id=meeting.id)
 
     rows = {row.account.name: row for row in await accounts.overview(async_db_session)}
 
@@ -173,61 +168,72 @@ async def test_a_broken_sign_in_is_said_and_the_rest_still_show(
     assert rows["home"].sign_in == accounts.SIGNED_IN
 
 
-async def test_an_agent_keeps_its_image_and_whether_its_camera_is_on(
-    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    use_store(monkeypatch)
-    await accounts.set_image(
-        async_db_session, accounts.DEFAULT_AGENT, PIXEL_PNG, "image/png"
-    )
-    await accounts.set_switch(async_db_session, accounts.DEFAULT_AGENT, "camera", False)
-    await accounts.set_switch(
-        async_db_session, accounts.DEFAULT_AGENT, "answers_anyone", True
-    )
+class First:
+    """The stack's first agent, as Overseer sets it up."""
 
-    [row] = await accounts.overview(async_db_session)
-    kept = await accounts.image_named(async_db_session, accounts.DEFAULT_AGENT)
+    def __init__(self, db: AsyncSession) -> None:
+        self.db, self.name = db, accounts.DEFAULT_AGENT
+
+    async def pictured(self, data: bytes, kind: str) -> None:
+        await accounts.set_image(self.db, self.name, data, kind)
+
+    async def switched(self, switch: str, on: bool) -> None:
+        await accounts.set_switch(self.db, self.name, switch, on)
+
+    async def picture(self) -> tuple[bytes, str] | None:
+        kept = await accounts.image_named(self.db, self.name)
+        return None if kept is None else (kept.data, kept.content_type)
+
+    async def shown(self) -> accounts.AgentRow:
+        [row] = await accounts.overview(self.db)
+        return row
+
+
+@pytest.fixture
+def first(async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> First:
+    use_store(monkeypatch)
+    return First(async_db_session)
+
+
+async def test_an_agent_keeps_its_image_and_whether_its_camera_is_on(
+    first: First,
+) -> None:
+    await first.pictured(PIXEL_PNG, "image/png")
+    await first.switched("camera", False)
+    await first.switched("answers_anyone", True)
+
+    row = await first.shown()
 
     assert row.image is not None and not row.account.camera
     assert row.account.answers_anyone
-    assert kept is not None and (kept.data, kept.content_type) == (
-        PIXEL_PNG,
-        "image/png",
-    )
-    await accounts.clear_image(async_db_session, accounts.DEFAULT_AGENT)
-    assert await accounts.image_named(async_db_session, accounts.DEFAULT_AGENT) is None
+    assert await first.picture() == (PIXEL_PNG, "image/png")
+    await accounts.clear_image(first.db, first.name)
+    assert await first.picture() is None
 
 
-async def test_a_new_picture_is_a_new_version(async_db_session: AsyncSession) -> None:
+async def test_a_new_picture_is_a_new_version(first: First) -> None:
     """What the picture's address carries, so a browser keeps one until
     it changes."""
+    await first.pictured(PIXEL_PNG, "image/png")
+    before = (await first.shown()).image
 
-    async def version() -> object:
-        [row] = await accounts.overview(async_db_session)
-        return row.image
+    await first.pictured(PIXEL_PNG, "image/gif")
 
-    await accounts.set_image(
-        async_db_session, accounts.DEFAULT_AGENT, PIXEL_PNG, "image/png"
-    )
-    first = await version()
-    await accounts.set_image(
-        async_db_session, accounts.DEFAULT_AGENT, PIXEL_PNG, "image/gif"
-    )
-
-    assert await version() not in (None, first)
-    kept = await accounts.image_named(async_db_session, accounts.DEFAULT_AGENT)
-    assert kept is not None and kept.content_type == "image/gif"
+    assert (await first.shown()).image not in (None, before)
+    assert await first.picture() == (PIXEL_PNG, "image/gif")
 
 
+@pytest.mark.parametrize(
+    ("data", "kind"),
+    [
+        (PIXEL_PNG, "application/pdf"),
+        (b"x" * (accounts.MOST_IMAGE_BYTES + 1), "image/png"),
+    ],
+    ids=["not a picture", "too big"],
+)
 async def test_an_image_is_one_a_browser_draws_and_small(
-    async_db_session: AsyncSession,
+    first: First, data: bytes, kind: str
 ) -> None:
     with pytest.raises(accounts.AgentImageError):
-        await accounts.set_image(
-            async_db_session, accounts.DEFAULT_AGENT, PIXEL_PNG, "application/pdf"
-        )
-    with pytest.raises(accounts.AgentImageError):
-        too_big = b"x" * (accounts.MOST_IMAGE_BYTES + 1)
-        await accounts.set_image(
-            async_db_session, accounts.DEFAULT_AGENT, too_big, "image/png"
-        )
+        await first.pictured(data, kind)
+    assert await first.picture() is None

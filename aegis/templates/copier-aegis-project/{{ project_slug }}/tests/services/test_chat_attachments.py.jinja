@@ -8,9 +8,11 @@ but they should know a screenshot was there).
 
 import base64
 
-import pytest
-
 from pydantic import ValidationError
+{%- if ai_framework == "pydantic-ai" %}
+from pydantic_ai.messages import BinaryContent
+{%- endif %}
+import pytest
 
 from app.components.backend.api.ai.chat import ChatTurn
 from app.services.ai.domains.chat.attachments import (
@@ -18,10 +20,10 @@ from app.services.ai.domains.chat.attachments import (
     MAX_ATTACHMENTS,
     ChatAttachment,
     annotate_attachments,
-    composer,
 {%- if ai_framework == "pydantic-ai" %}
     build_user_content,
 {%- endif %}
+    composer,
 )
 
 _PNG = base64.b64encode(b"\x89PNG fake bytes").decode()
@@ -32,82 +34,90 @@ def _shot(name: str = "order.png") -> ChatAttachment:
 
 
 {%- if ai_framework == "pydantic-ai" %}
-class TestBuildUserContent:
-    def test_no_attachments_is_the_plain_context_string(self) -> None:
-        assert build_user_content("ctx", []) == "ctx"
-        assert build_user_content("ctx", None) == "ctx"
 
-    def test_attachments_ride_as_binary_content_after_the_text(self) -> None:
-        from pydantic_ai.messages import BinaryContent
 
-        content = build_user_content("ctx", [_shot(), _shot("b.jpg")])
+def test_no_attachments_is_the_plain_context_string() -> None:
+    assert build_user_content("ctx", []) == "ctx"
+    assert build_user_content("ctx", None) == "ctx"
 
-        assert isinstance(content, list)
-        assert content[0] == "ctx"
-        assert all(isinstance(part, BinaryContent) for part in content[1:])
-        assert content[1].data == b"\x89PNG fake bytes"
-        assert content[1].media_type == "image/png"
 
-    def test_undecodable_data_is_rejected(self) -> None:
-        bad = ChatAttachment(media_type="image/png", data_b64="not base64!!!")
+def test_attachments_ride_as_binary_content_after_the_text() -> None:
+    content = build_user_content("ctx", [_shot(), _shot("b.jpg")])
 
-        with pytest.raises(ValueError, match="attachment"):
-            build_user_content("ctx", [bad])
+    assert isinstance(content, list)
+    assert content[0] == "ctx"
+    assert all(isinstance(part, BinaryContent) for part in content[1:])
+    assert content[1].data == b"\x89PNG fake bytes"
+    assert content[1].media_type == "image/png"
 
-    def test_a_document_is_read_not_shown_to_the_model(self) -> None:
-        """A PDF reaches the turn as its text (``prepare_turn``), never as
-        bytes a model may not take."""
-        pdf = ChatAttachment.model_construct(
-            media_type="application/pdf", data_b64=_PNG, name="a.pdf"
-        )
 
-        assert build_user_content("ctx", [pdf]) == "ctx"
-        assert len(build_user_content("ctx", [pdf, _shot()])) == 2
+def test_undecodable_data_is_rejected() -> None:
+    bad = ChatAttachment(media_type="image/png", data_b64="not base64!!!")
+
+    with pytest.raises(ValueError, match="attachment"):
+        build_user_content("ctx", [bad])
+
+
+def test_a_document_is_read_not_shown_to_the_model() -> None:
+    """A PDF reaches the turn as its text (``prepare_turn``), never as
+    bytes a model may not take."""
+    pdf = ChatAttachment.model_construct(
+        media_type="application/pdf", data_b64=_PNG, name="a.pdf"
+    )
+
+    assert build_user_content("ctx", [pdf]) == "ctx"
+    assert len(build_user_content("ctx", [pdf, _shot()])) == 2
 {%- endif %}
 
 
-class TestWhatATurnMayCarry:
+def test_the_composer_is_told_the_limits_the_request_holds() -> None:
     """The composer's limits are the server's, sent to it, and the request
     holds them whoever sends it."""
+    told = composer()
 
-    def test_the_composer_is_told_the_limits_the_request_holds(self) -> None:
-        told = composer()
-
-        assert told["max_files"] == MAX_ATTACHMENTS
-        assert told["max_bytes"] == MAX_ATTACHMENT_BYTES
-        assert set(told["images"]) <= set(told["types"])
-
-    def test_a_file_it_does_not_take_is_refused(self) -> None:
-        with pytest.raises(ValidationError, match="takes"):
-            ChatAttachment(media_type="text/html", data_b64=_PNG)
-
-    def test_a_file_past_the_size_is_refused(self) -> None:
-        big = base64.b64encode(b"x" * (MAX_ATTACHMENT_BYTES + 3)).decode()
-
-        with pytest.raises(ValidationError):
-            ChatAttachment(media_type="image/png", data_b64=big)
-        # At the limit itself it rides.
-        exact = base64.b64encode(b"x" * MAX_ATTACHMENT_BYTES).decode()
-        assert ChatAttachment(media_type="image/png", data_b64=exact)
-
-    def test_more_files_than_one_turn_takes_are_refused(self) -> None:
-        shots = [_shot()] * MAX_ATTACHMENTS
-        assert ChatTurn(message="hi", attachments=shots)
-        with pytest.raises(ValidationError):
-            ChatTurn(message="hi", attachments=[*shots, _shot()])
+    assert told["max_files"] == MAX_ATTACHMENTS
+    assert told["max_bytes"] == MAX_ATTACHMENT_BYTES
+    assert set(told["images"]) <= set(told["types"])
 
 
-class TestAnnotateAttachments:
-    def test_marker_names_what_was_attached(self) -> None:
-        annotated = annotate_attachments("split this", [_shot(), _shot("b.jpg")])
+@pytest.mark.parametrize(
+    ("media_type", "size", "count"),
+    [
+        ("text/html", 1, 1),
+        ("image/png", MAX_ATTACHMENT_BYTES + 3, 1),
+        ("image/png", 1, MAX_ATTACHMENTS + 1),
+    ],
+    ids=["a kind it does not take", "past the size", "more than a turn takes"],
+)
+def test_what_a_turn_may_not_carry_is_refused(
+    media_type: str, size: int, count: int
+) -> None:
+    file = {
+        "media_type": media_type,
+        "data_b64": base64.b64encode(b"x" * size).decode(),
+    }
 
-        assert annotated == "split this\n\n[attached 2 images: order.png, b.jpg]"
+    with pytest.raises(ValidationError):
+        ChatTurn.model_validate({"message": "hi", "attachments": [file] * count})
 
-    def test_single_image_reads_singular(self) -> None:
-        assert annotate_attachments("hi", [_shot()]).endswith(
-            "[attached 1 image: order.png]"
-        )
 
-    def test_no_attachments_leaves_the_message_alone(self) -> None:
-        assert annotate_attachments("hi", []) == "hi"
-        assert annotate_attachments("hi", None) == "hi"
+def test_a_turn_at_the_limits_rides() -> None:
+    exact = base64.b64encode(b"x" * MAX_ATTACHMENT_BYTES).decode()
+
+    assert ChatAttachment(media_type="image/png", data_b64=exact)
+    assert ChatTurn(message="hi", attachments=[_shot()] * MAX_ATTACHMENTS)
+
+
+@pytest.mark.parametrize(
+    ("attached", "marker"),
+    [
+        ([_shot(), _shot("b.jpg")], "\n\n[attached 2 images: order.png, b.jpg]"),
+        ([_shot()], "\n\n[attached 1 image: order.png]"),
+        ([], ""),
+        (None, ""),
+    ],
+)
+def test_the_stored_message_names_what_was_attached(
+    attached: list[ChatAttachment] | None, marker: str
+) -> None:
+    assert annotate_attachments("split this", attached) == f"split this{marker}"

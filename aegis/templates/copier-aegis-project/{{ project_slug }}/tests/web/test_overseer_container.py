@@ -20,7 +20,6 @@ from app.components.web_frontend.rendering import PAGE_LOADING
 from app.core import edges, runtime, secrets, series
 from app.core.config import settings
 from app.core.ontology import calls
-from app.core.ontology import system as ontology_system
 from app.core.ontology.model import Edge, EdgeKind
 from app.core.runtime import Instance
 from app.services.system import topology, ui_runtime
@@ -37,7 +36,7 @@ from tests._fake_runtime import (
     use_load_costs,
     use_runtime,
 )
-from tests._ontology import model_of
+from tests._ontology import model_of, use_model
 from tests._secret_settings import secret_settings, use_store
 from tests.web.dom import chart_json, checked, none, one, select, text
 from tests.web.overseer import CACHE, page_html, reported_only, sign_in, status_with
@@ -404,9 +403,7 @@ def _failing(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> TestClient:
         target="component:database",
         kind=EdgeKind.DEPENDS_ON,
     )
-    monkeypatch.setattr(
-        ontology_system, "current", lambda _=None: model_of(edges=[needs])
-    )
+    use_model(monkeypatch, model_of(edges=[needs]))
     return TestClient(app)
 
 

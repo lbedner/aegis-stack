@@ -337,6 +337,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
                     "app/components/backend/api/scheduler.py",
                     "tests/api/test_scheduler_endpoints.py",
                     "tests/services/test_scheduled_task_manager.py",
+                    "tests/services/test_scheduler_task_monitor.py",
                     "tests/services/test_scheduler_execution_log.py",
                     "tests/services/test_scheduler_executions_read.py",
                 ],

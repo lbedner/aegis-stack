@@ -128,20 +128,27 @@ class SchedulerCard:
                     name = task.get("name", task.get("id", "Unknown"))
                     schedule = task.get("schedule", "Unknown")
                     next_run = task.get("next_run", "")
+                    status = task.get("status", "active")
                 else:
                     name = getattr(task, "name", "Unknown")
                     schedule = getattr(task, "schedule", "Unknown")
                     next_run = getattr(task, "next_run", "")
+                    status = getattr(task, "status", "active")
 
                 # Format schedule and next run time
                 schedule_display = simplify_schedule(schedule)
-                next_run_display = format_next_run_time(next_run)
+                paused = status != "active"
+                if paused:
+                    next_run_display = "Paused"
+                else:
+                    next_run_display = format_next_run_time(next_run)
+                dot = Theme.Colors.WARNING if paused else Theme.Colors.SUCCESS
 
                 row = ft.Container(
                     content=ft.Row(
                         [
                             ft.Container(
-                                content=status_dot(Theme.Colors.SUCCESS),
+                                content=status_dot(dot),
                                 width=16,
                                 alignment=ft.alignment.center,
                             ),

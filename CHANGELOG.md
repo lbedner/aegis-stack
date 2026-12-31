@@ -139,6 +139,10 @@
 
 ### Fixed
 
+- **A paused scheduled job stays on Overseer and the dashboard.** A stored
+  job with no next run was counted as paused and then left out of the job
+  list, so it could not be opened or run. It now shows as Paused, with no
+  next run, after the active jobs (#2686).
 - **A failed API request says what failed even when the error has no
   message** (#2713). `APIClient` logs `repr(e)` instead of `str(e)` on
   failure and timeout lines, so a silent `httpx.ReadTimeout("")` always

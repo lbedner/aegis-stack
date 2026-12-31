@@ -32,7 +32,9 @@ def job_state(status: str, next_run: str) -> tuple[str, str, str]:
     "Active" but turns yellow, since the scheduler should already have
     fired it (the next run reads "Past due").
     """
-    next_run_display = format_next_run_time(next_run)
+    # A paused job has no next run. Say that by leaving the time blank,
+    # rather than calling the missing time unknown.
+    next_run_display = format_next_run_time(next_run) if next_run else ""
     if status != "active":
         return next_run_display, "Paused", "grey"
     if "Past due" in next_run_display:

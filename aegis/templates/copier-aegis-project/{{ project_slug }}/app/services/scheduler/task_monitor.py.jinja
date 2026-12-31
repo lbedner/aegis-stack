@@ -88,20 +88,22 @@ class TaskHealthMonitor:
             upcoming_tasks = []
 
             for task in tasks:
-                if task.next_run_time and task.status == "active":
-                    # Try to get docstring from function reference
-                    description = self._get_docstring_from_func_ref(task.function)
-                    upcoming_tasks.append(UpcomingTask(
-                        job_id=task.job_id,
-                        name=task.name,
-                        next_run=task.next_run_time.isoformat(),
-                        schedule=task.schedule,
-                        function=task.function,
-                        description=description,
-                    ))
+                # Every stored job stays in the list. A paused job has no
+                # next run, so the page can still open it and run it.
+                description = self._get_docstring_from_func_ref(task.function)
+                timed = bool(task.next_run_time) and task.status == "active"
+                upcoming_tasks.append(UpcomingTask(
+                    job_id=task.job_id,
+                    name=task.name,
+                    next_run=task.next_run_time.isoformat() if timed else "",
+                    schedule=task.schedule,
+                    function=task.function,
+                    description=description,
+                    status=task.status,
+                ))
 
-            # Sort by next run time
-            upcoming_tasks.sort(key=lambda x: x.next_run)
+            # Active jobs with a next run first, then jobs that have none.
+            upcoming_tasks.sort(key=lambda x: (x.next_run == "", x.next_run))
 
             return SchedulerHealthMetadata(
                 total_tasks=len(tasks),

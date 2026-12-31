@@ -117,7 +117,13 @@ def test_sections(pay: TestClient) -> None:
         "Subscriptions",
         "Disputes",
         "Checkout",
+        "Settings",
     ]
+
+
+def test_the_settings_name_the_checkout_return_addresses(pay: TestClient) -> None:
+    section = text(one(_get(pay, "settings"), "#settings"))
+    assert "PAYMENT_SUCCESS_URL" in section and "PAYMENT_CANCEL_URL" in section
 
 
 async def test_the_overview_counts_the_account(

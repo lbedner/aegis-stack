@@ -9,6 +9,7 @@
 
 ### Added
 
+- **The checkout return addresses and the reset and verification link lifetimes are on Overseer's Settings.** `PAYMENT_SUCCESS_URL` and `PAYMENT_CANCEL_URL` show on the Payment page, and `PASSWORD_RESET_EXPIRE_MINUTES` and `EMAIL_VERIFICATION_EXPIRE_HOURS` on the Auth page, where they can be saved like the other limits. Defaults are unchanged, and the two link lifetimes now refuse zero or less.
 - **An app's own users can choose the model that answers them.** List the ids
   they may pick in `AI_USER_MODELS`, and save a choice with `set_user_model`.
   A signed-in user's turns on the app's own chat page then run on it, and are

@@ -7365,6 +7365,9 @@
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>uv<span class="w"> </span>sync
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>make<span class="w"> </span>serve
 </span></code></pre></div>
+<p>To enable only one provider, use <code>--services "finance[plaid]"</code> or
+<code>--services "finance[snaptrade]"</code>. Both <code>--services finance</code> and
+<code>--services "finance[plaid,snaptrade]"</code> enable both providers.</p>
 <p>Finance requires the <code>backend</code>, <code>database</code> and <code>scheduler</code> components, and recommends <code>worker</code>. File import and manual accounts work with no third-party service at all; provider connections ride behind their own flags.</p>
 </div>
 <h2 id="what-you-get">What You Get</h2>

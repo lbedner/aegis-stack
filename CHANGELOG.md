@@ -142,10 +142,17 @@
 - **`aegis add` refuses an option a component does not take.** `redis[foo]` and
   `database[bogus]` added the component as if the brackets were not there. They
   are now refused with the reason `aegis init` gives.
+- **A finance import says how many rows it read, added, edited and skipped.**
+  The import used to finish with nothing in the log. It now logs
+  `finance.import.started`, `finance.import.planned` and
+  `finance.import.finished` with those counts. A preview logs none of them,
+  and the log leaves out payees, memos, amounts, account names and file
+  names (#2697).
 - **A paused scheduled job stays on Overseer and the dashboard.** A stored
   job with no next run was counted as paused and then left out of the job
   list, so it could not be opened or run. It now shows as Paused, with no
-  next run, after the active jobs (#2686).
+  next run, after the active jobs (#2686). `health status --detailed` says so
+  too.
 - **A failed API request says what failed even when the error has no
   message** (#2713). `APIClient` logs `repr(e)` instead of `str(e)` on
   failure and timeout lines, so a silent `httpx.ReadTimeout("")` always

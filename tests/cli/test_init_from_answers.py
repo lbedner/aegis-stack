@@ -381,3 +381,182 @@ def test_force_only_replaces_destination_and_preserves_source(
     )
     assert not refused.success
     assert inside.is_file()
+
+
+def test_from_rejects_empty_path_empty_flags_and_bad_python_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cwd_answers = tmp_path / AnswerKeys.ANSWERS_FILENAME
+    cwd_answers.write_text("project_name: cwd-app\n", encoding="utf-8")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    for blank in ("", "   "):
+        res = run_aegis_command(
+            "init", "demo", "--from", blank, "--yes", "--output-dir", str(out_dir)
+        )
+        assert not res.success
+        assert list(out_dir.iterdir()) == []
+
+    for flag in ("--components", "--services", "--blueprint"):
+        res = run_aegis_command(
+            "init",
+            "demo",
+            "--from",
+            str(cwd_answers),
+            flag,
+            "",
+            "--yes",
+            "--output-dir",
+            str(out_dir),
+        )
+        assert not res.success
+        assert list(out_dir.iterdir()) == []
+
+    bad_py = run_aegis_command(
+        "init",
+        "demo",
+        "--from",
+        str(cwd_answers),
+        "--python-version",
+        "2.7",
+        "--yes",
+        "--output-dir",
+        str(out_dir),
+    )
+    assert not bad_py.success
+    assert list(out_dir.iterdir()) == []
+
+
+def test_force_preserves_existing_dir_on_failure_and_rejects_non_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answers = tmp_path / AnswerKeys.ANSWERS_FILENAME
+    answers.write_text("project_name: demo\n", encoding="utf-8")
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    existing = out_dir / "demo"
+    existing.mkdir()
+    keep = existing / "keep.txt"
+    keep.write_text("precious", encoding="utf-8")
+
+    def boom(*args: object, **kwargs: object) -> None:
+        (out_dir / "demo").mkdir(exist_ok=True)
+        raise RuntimeError("render failed")
+
+    monkeypatch.setattr(copier_manager, "generate_with_copier_from_answers", boom)
+    failed = run_aegis_command(
+        "init",
+        "demo",
+        "--from",
+        str(answers),
+        "--force",
+        "--yes",
+        "--output-dir",
+        str(out_dir),
+    )
+    assert not failed.success
+    assert keep.read_text(encoding="utf-8") == "precious"
+
+    # Regular file at destination -> clean CLI error (no unhandled traceback)
+    file_dest = out_dir / "filedest"
+    file_dest.write_text("not a dir", encoding="utf-8")
+    res_file = run_aegis_command(
+        "init",
+        "filedest",
+        "--from",
+        str(answers),
+        "--force",
+        "--yes",
+        "--output-dir",
+        str(out_dir),
+    )
+    assert not res_file.success
+    assert "not a regular directory" in res_file.stderr.lower()
+    assert file_dest.read_text(encoding="utf-8") == "not a dir"
+
+
+def test_extract_plugin_names_normalizes_dicts_markers_and_urls() -> None:
+    names = copier_manager.extract_plugin_names(
+        {
+            "_plugins": [
+                {"name": "acme-plugin>=1.0"},
+                "acme-plugin>=2.0",
+                "other-plugin>=0.5",
+                "other-plugin==0.9",
+                {"name": "  padded  "},
+                "padded",
+                "marker-pkg; python_version>='3.11'",
+                "marker-pkg @ https://example.com/marker.whl",
+                {"name": ""},
+                None,
+            ]
+        }
+    )
+    assert names == ["acme-plugin", "other-plugin", "padded", "marker-pkg"]
+
+
+def test_copier_question_types_reads_target_git_ref_not_working_tree(
+    tmp_path: Path,
+) -> None:
+    import subprocess
+
+    repo = tmp_path / "tpl"
+    repo.mkdir()
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.com"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "Test"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+
+    (repo / "copier.yml").write_text(
+        "project_name:\n  type: str\nold_opt:\n  type: str\n", encoding="utf-8"
+    )
+    subprocess.run(
+        ["git", "add", "copier.yml"], cwd=repo, check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "commit", "-m", "v1"], cwd=repo, check=True, capture_output=True
+    )
+    subprocess.run(["git", "tag", "v1.0.0"], cwd=repo, check=True, capture_output=True)
+
+    (repo / "copier.yml").write_text(
+        "project_name:\n  type: str\nhead_opt:\n  type: bool\n", encoding="utf-8"
+    )
+    subprocess.run(
+        ["git", "add", "copier.yml"], cwd=repo, check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "commit", "-m", "v2"], cwd=repo, check=True, capture_output=True
+    )
+
+    # Uncommitted working-tree edit
+    (repo / "copier.yml").write_text(
+        "project_name:\n  type: str\nhead_opt:\n  type: bool\nuncommitted_opt:\n  type: str\n",
+        encoding="utf-8",
+    )
+
+    v1_types = copier_manager._copier_question_types(
+        repo, vcs_ref="1.0.0", dev_mode=False
+    )
+    assert v1_types == {"project_name": "str", "old_opt": "str"}
+
+    head_types = copier_manager._copier_question_types(repo, dev_mode=False)
+    assert head_types == {"project_name": "str", "head_opt": "bool"}
+
+    dev_types = copier_manager._copier_question_types(repo, dev_mode=True)
+    assert dev_types == {
+        "project_name": "str",
+        "head_opt": "bool",
+        "uncommitted_opt": "str",
+    }

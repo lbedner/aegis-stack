@@ -71,6 +71,20 @@ _SERVICES_HELP = lazy_t(
 )
 
 
+def _is_reparse_point(path: Path) -> bool:
+    """Return True if *path* is a symlink or Windows directory junction."""
+    if path.is_symlink():
+        return True
+    if sys.platform == "win32":
+        try:
+            return bool(
+                os.lstat(path).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            )
+        except OSError:
+            return False
+    return False
+
+
 def _remove_existing_project(project_path: Path) -> None:
     """Remove an existing project dir, tolerating git background races."""
     import errno
@@ -243,6 +257,7 @@ def _show_config_and_confirm(
 
 
 def init_command(
+    ctx: typer.Context,
     project_name: str = typer.Argument(..., help=lazy_t("init.help_arg_name")),
     components: str | None = typer.Option(
         None,
@@ -330,10 +345,28 @@ def init_command(
     # Validate project name first
     validate_project_name(project_name)
 
+    if rule := python_version_rule(python_version):
+        brand.error(rule, err=True)
+        raise typer.Exit(1)
+
     if from_answers is not None:
-        if components is not None or services is not None or blueprint is not None:
+        if (
+            components is not None
+            or services is not None
+            or blueprint is not None
+            or any(
+                getattr(ctx.get_parameter_source(opt), "name", None) == "COMMANDLINE"
+                for opt in ("components", "services", "blueprint")
+            )
+        ):
             brand.error(t("init.from_answers_conflict"), err=True)
             raise typer.Exit(1)
+
+        if not from_answers.strip():
+            brand.error(t("init.from_answers_missing", path=from_answers), err=True)
+            raise typer.Exit(1)
+
+        import uuid
 
         import yaml
 
@@ -386,10 +419,20 @@ def init_command(
                 )
             )
 
-        if project_path.exists():
+        target_exists = project_path.exists() or project_path.is_symlink()
+        if target_exists:
             if not force:
                 brand.error(t("init.dir_exists", path=project_path), err=True)
                 typer.echo(f"   {t('init.dir_exists_hint')}", err=True)
+                raise typer.Exit(1)
+            if _is_reparse_point(project_path) or not project_path.is_dir():
+                brand.error(
+                    t(
+                        "init.error",
+                        error=f"Target path is not a regular directory: {project_path}",
+                    ),
+                    err=True,
+                )
                 raise typer.Exit(1)
             if answers_file_path.resolve().is_relative_to(project_path.resolve()):
                 brand.error(t("init.from_answers_inside_target"), err=True)
@@ -401,8 +444,16 @@ def init_command(
             brand.error(t("init.cancelled"))
             raise typer.Exit(0)
 
-        if force and project_path.exists():
-            _remove_existing_project(project_path)
+        backup_path: Path | None = None
+        if force and target_exists:
+            backup_path = (
+                base_output_dir / f".{project_slug}.aegis-backup-{uuid.uuid4().hex[:8]}"
+            )
+            try:
+                project_path.rename(backup_path)
+            except OSError as e:
+                brand.error(t("init.error", error=e), err=True)
+                raise typer.Exit(1) from None
 
         typer.echo()
         brand.accent(t("init.creating", name=project_name), bold=True)
@@ -418,8 +469,15 @@ def init_command(
                 template_path=template_path,
             )
         except Exception as e:
+            if backup_path is not None and backup_path.exists():
+                if project_path.exists():
+                    _remove_existing_project(project_path)
+                backup_path.rename(project_path)
             brand.error(t("init.error", error=e), err=True)
             raise typer.Exit(1) from None
+
+        if backup_path is not None and backup_path.exists():
+            _remove_existing_project(backup_path)
 
         if plugin_names:
             typer.echo()
@@ -427,10 +485,6 @@ def init_command(
             for plugin_name in plugin_names:
                 typer.echo(f"   aegis add {plugin_name}")
         return
-
-    if rule := python_version_rule(python_version):
-        brand.error(rule, err=True)
-        raise typer.Exit(1)
 
     brand.accent(t("init.title"), bold=True)
 

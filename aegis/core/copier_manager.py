@@ -407,10 +407,23 @@ def _render_copier_project(
     return project_path
 
 
+def _normalize_plugin_name(raw_name: str) -> str:
+    """Return the bare package name from a plugin name or PEP 508 requirement."""
+    import re
+
+    text = raw_name.strip()
+    if not text:
+        return ""
+    try:
+        from packaging.requirements import InvalidRequirement, Requirement
+
+        return Requirement(text).name
+    except (InvalidRequirement, ImportError):
+        return re.split(r"[\s;@\[<>=!~]", text, maxsplit=1)[0].strip()
+
+
 def extract_plugin_names(answers: dict[str, Any]) -> list[str]:
     """Return ordered, deduplicated plugin names recorded under ``_plugins``."""
-    from .plugins.compat import _plugin_name_only
-
     raw = answers.get("_plugins") or []
     if not isinstance(raw, list):
         return []
@@ -421,9 +434,9 @@ def extract_plugin_names(answers: dict[str, Any]) -> list[str]:
         if isinstance(item, dict):
             raw_name = item.get("name")
             if isinstance(raw_name, str) and raw_name.strip():
-                name = raw_name.strip()
+                name = _normalize_plugin_name(raw_name)
         elif isinstance(item, str) and item.strip():
-            name = _plugin_name_only(item)
+            name = _normalize_plugin_name(item)
         if name and name not in seen:
             seen.add(name)
             names.append(name)
@@ -449,12 +462,47 @@ def load_answers_for_init(source: Path) -> tuple[Path, dict[str, Any], list[str]
     return answers_file, raw, extract_plugin_names(raw)
 
 
-def _copier_question_types(template_root: Path) -> dict[str, str | None] | None:
-    """Return ``{question_name: type_str}`` for non-private keys in ``copier.yml``."""
-    copier_yml = template_root / "copier.yml"
-    if not copier_yml.is_file():
+def _copier_question_types(
+    template_root: Path,
+    *,
+    vcs_ref: str | None = None,
+    dev_mode: bool = False,
+) -> dict[str, str | None] | None:
+    """Return ``{question_name: type_str}`` for non-private keys in ``copier.yml``.
+
+    Reads the schema from the same source Copier will render: working tree in
+    ``dev_mode``, git ref (``vcs_ref`` or ``HEAD``) for a local git repo, or
+    the installed ``copier.yml`` when no remote ``vcs_ref`` override is given.
+    """
+    raw_yaml: str | None = None
+    if dev_mode:
+        copier_yml = template_root / "copier.yml"
+        if copier_yml.is_file():
+            raw_yaml = copier_yml.read_text(encoding="utf-8")
+    elif is_git_repo(template_root):
+        from .copier_updater import resolve_version_to_ref
+
+        resolved_ref = (
+            resolve_version_to_ref(vcs_ref, template_root) if vcs_ref else "HEAD"
+        )
+        result = subprocess.run(
+            ["git", "show", f"{resolved_ref}:copier.yml"],
+            cwd=template_root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        if result.returncode == 0:
+            raw_yaml = result.stdout
+    elif vcs_ref is None:
+        copier_yml = template_root / "copier.yml"
+        if copier_yml.is_file():
+            raw_yaml = copier_yml.read_text(encoding="utf-8")
+
+    if raw_yaml is None:
         return None
-    schema = yaml.safe_load(copier_yml.read_text(encoding="utf-8"))
+    schema = yaml.safe_load(raw_yaml)
     if not isinstance(schema, dict):
         return None
     return {
@@ -483,7 +531,9 @@ def generate_with_copier_from_answers(
     from .copier_updater import get_template_root
 
     template_root = get_template_root(template_path)
-    question_types = _copier_question_types(template_root)
+    question_types = _copier_question_types(
+        template_root, vcs_ref=vcs_ref, dev_mode=dev_mode
+    )
 
     copier_data: dict[str, Any] = {}
     for raw_key, value in raw_answers.items():

@@ -24,16 +24,13 @@ from aegis.core.self_ontology import (
     node_id,
 )
 from aegis.core.services import SERVICES
+from tests.core.test_file_mapping_derivation import _LEGACY_GENERATED_ONLY
 
 
-def _template_root():
-    return get_template_path() / PROJECT_SLUG_PLACEHOLDER
-
-
-def _exists_in_template(project_rel: str) -> bool:
-    root = _template_root()
-    posix = project_rel.replace("\\", "/")
-    return (root / posix).is_file() or (root / f"{posix}{JINJA_EXTENSION}").is_file()
+def _claimed(name: str) -> set[str]:
+    """The files spec ``name`` says it ships, less those only older projects have."""
+    files = get_component_files(name, full=True)
+    return {p.replace("\\", "/") for p in files} - _LEGACY_GENERATED_ONLY
 
 
 def test_models_are_frozen_and_forbid_unknown_fields() -> None:
@@ -75,12 +72,15 @@ def test_build_has_schema_version_and_scheduler_matches_manifest() -> None:
 
 
 def test_every_claimed_template_file_exists() -> None:
-    model = build()
-    root = _template_root()
-    template_nodes = [n for n in model.nodes if n.kind is Kind.TEMPLATE]
-    assert template_nodes
-    missing = [n.name for n in template_nodes if not (root / n.name).is_file()]
-    assert missing == []
+    root = get_template_path() / PROJECT_SLUG_PLACEHOLDER
+    missing = {
+        (name, path)
+        for name in (*COMPONENTS, *SERVICES)
+        for path in _claimed(name)
+        if not (root / path).is_file()
+        and not (root / f"{path}{JINJA_EXTENSION}").is_file()
+    }
+    assert missing == set()
 
 
 def test_every_spec_files_match_get_component_files_full() -> None:
@@ -89,14 +89,7 @@ def test_every_spec_files_match_get_component_files_full() -> None:
         produced_stripped = sorted(
             p.removesuffix(JINJA_EXTENSION) for p in model.produced_by(name)
         )
-        expected_existing = sorted(
-            {
-                p.replace("\\", "/")
-                for p in get_component_files(name, full=True)
-                if _exists_in_template(p)
-            }
-        )
-        assert produced_stripped == expected_existing, f"mismatch for spec {name!r}"
+        assert produced_stripped == sorted(_claimed(name)), f"mismatch for {name!r}"
 
 
 def test_produced_by_and_producer_of_round_trip_and_unowned_file() -> None:

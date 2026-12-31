@@ -218,13 +218,16 @@ async def test_the_wait_for_the_lock_counts_as_held(path: Path) -> None:
     did not show here."""
     locking = _locking(path, timeout=2)
     holder = _held(path)
-    threading.Timer(0.15, holder.rollback).start()
+    release = threading.Timer(0.15, holder.rollback)
+    # Let go only once connected, the BEGIN next: a slow connect used to
+    # outlast the hold, leaving no wait to count.
+    event.listen(locking, "engine_connect", lambda _: release.start())
     with locking.begin() as conn:
         conn.execute(text("SELECT 1"))
     locking.dispose()
     holder.close()
-    (event,) = await _recorded()
-    assert event["kind"] == "slow" and event["seconds"] >= 0.1
+    (waited,) = await _recorded()
+    assert waited["kind"] == "slow" and waited["seconds"] >= 0.1
 
 
 def test_a_begin_that_never_got_the_lock_is_not_left_open(path: Path) -> None:

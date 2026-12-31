@@ -56,7 +56,7 @@ from app.core.hooks import Hook
 from app.core.log import logger
 from app.core.steps import THINKING
 from app.services.ai.domains.chat.chat_kit.run_code_guard import in_scripts
-from app.services.ai.domains.voice.call_turns import END_CALL, as_heard
+from app.services.ai.domains.voice.call_turns import END_CALL, with_aside
 
 from . import turns
 from .voice import Outage, Voice
@@ -103,6 +103,7 @@ class CascadeConnection(RealtimeConnection):
         self._check = model.check
         self._check.begin()
         self._unsaid: list[ModelMessage] = []  # answers sent back, and why
+        self._aside = ""  # words dropped beside a tool call, for the next reply
         # What the call does; a failure ends it (``_failed``), None closes it.
         self._events: asyncio.Queue[RealtimeCodecEvent | Exception | None] = (
             asyncio.Queue()
@@ -220,6 +221,7 @@ class CascadeConnection(RealtimeConnection):
 
     def _asked(self, words: str) -> ModelRequest:
         """Words of theirs (or a cue) into the history the model reads."""
+        self._aside = ""
         self._forget_unsaid()  # one cut off before it was put right
         request = self._request(UserPromptPart(words))
         self._history.append(request)
@@ -303,6 +305,7 @@ class CascadeConnection(RealtimeConnection):
             with suppress(asyncio.CancelledError):
                 await reply
             cut = self._voice.spoke
+        self._aside = ""
         if cut or self._voice.left():
             # ponytail: an answer written whole stays whole in the history
             # she reads, though part went unheard; trim it to the sentences
@@ -381,7 +384,8 @@ class CascadeConnection(RealtimeConnection):
                     self._staged(THINKING if thinks else None, tell=thinks)
                 if text_of(event) and self._stage[0] == THINKING:
                     self._staged(None, tell=False)  # thought
-            return as_heard(stream.get())
+            response, self._aside = with_aside(stream.get(), self._aside)
+            return response
 
     def _staged(self, stage: str | None, *, tell: bool = True) -> None:
         """``stage`` starting (None: the last one over), to whoever watches

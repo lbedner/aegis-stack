@@ -641,6 +641,12 @@
   project does not have.
 - **The terminal chat opens in a LangChain project.** It asked for the
   Pydantic AI agent, which that project does not have.
+- **An answer written beside the last tool call on a call is no longer lost
+  when the next reply says nothing.** Words dropped beside a tool call are
+  held until the next reply; if that reply has no words and calls no tool,
+  they are cleaned like any answer, said, and kept in history. A reply with
+  words drops them, another tool call replaces them, and they are forgotten
+  when the caller speaks over her or asks something new (#2671).
 - **A caller who answers a live call in digits or another alphabet is
   answered.** "42." and "Да." were taken for a sound of thinking.
 - **A scheduled job's next run, days and timezone read right.** A run ahead in

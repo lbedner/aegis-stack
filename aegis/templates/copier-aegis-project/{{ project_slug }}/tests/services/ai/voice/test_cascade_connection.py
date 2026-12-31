@@ -727,6 +727,92 @@ async def test_words_written_beside_a_tool_call_are_not_said() -> None:
     assert "Let me look that up" not in str(read[-1])
 
 
+async def test_an_answer_written_beside_her_last_tool_is_said_if_she_says_no_more() -> (
+    None
+):
+    """She wrote the answer beside her last tool call, and the reply after
+    returned nothing: held until then, it is cleaned like any answer, said,
+    and kept as what the history holds. A newer tool call's words replace
+    earlier ones."""
+    step = 0
+    read: list[list[ModelMessage]] = []
+
+    async def brain(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[Any]:
+        nonlocal step
+        step += 1
+        read.append(list(messages))
+        if step == 1:
+            yield "Let me look that up. "
+            yield {0: DeltaToolCall("balance", "{}", tool_call_id="call-1")}
+        elif step == 2:
+            yield "Your checking has **42** dollars. Want me to check savings?"
+            yield {0: DeltaToolCall("balance", "{}", tool_call_id="call-2")}
+        elif step == 3:
+            yield ""
+        else:
+            yield "Nothing else moved."
+
+    async with _agent().realtime(chain(brain)).session() as session:
+        await ask(session)
+        events = await _to_the_end(session)
+        await ask(session)
+        await _to_the_end(session)
+
+    assert _voiced(events) == [b"Your checking has 42 dollars."]
+    said = [
+        part.content
+        for message in read[-1]
+        if isinstance(message, ModelResponse)
+        for part in message.parts
+        if isinstance(part, TextPart)
+    ]
+    assert said == ["Your checking has 42 dollars."]
+
+
+@pytest.mark.parametrize("forget", ["cut_off", "asked", "next_tool", "next_words"])
+async def test_held_words_beside_a_tool_call_are_forgotten(forget: str) -> None:
+    """Words dropped beside a tool call are never said after the caller
+    speaks over her, asks something new, another tool is called without
+    words, or the next reply has words of its own."""
+    calls = 0
+
+    async def brain(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[Any]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            yield "Old answer."
+            yield {0: DeltaToolCall("balance", "{}", tool_call_id="c1")}
+        elif forget == "next_tool" and calls == 2:
+            yield {0: DeltaToolCall("balance", "{}", tool_call_id="c2")}
+        elif forget == "next_words" and calls == 2:
+            yield "Fresh answer."
+        else:
+            yield ""
+
+    conn = connection.CascadeConnection(
+        chain(brain), [], None, ModelRequestParameters()
+    )
+    first = await conn._written()
+    assert not first.text
+    if forget == "cut_off":
+        await conn._cut_off()
+    elif forget == "asked":
+        conn._asked("Something new.")
+    elif forget == "next_tool":
+        second = await conn._written()
+        assert not second.text
+    last = await conn._written()
+    if forget == "next_words":
+        assert last.text == "Fresh answer."
+    else:
+        assert not last.text
+    await conn.close()
+
+
 async def test_she_cannot_hang_up_before_the_caller_is_heard() -> None:
     """On a chain call a local model called ``end_call`` with its greeting,
     and the call hung up as the caller began to speak (2026-12-17); GPT-Live

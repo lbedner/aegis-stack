@@ -9,7 +9,6 @@
 
 ### Added
 
-- **The checkout return addresses and the reset and verification link lifetimes are on Overseer's Settings.** `PAYMENT_SUCCESS_URL` and `PAYMENT_CANCEL_URL` show on the Payment page, and `PASSWORD_RESET_EXPIRE_MINUTES` and `EMAIL_VERIFICATION_EXPIRE_HOURS` on the Auth page, where they can be saved like the other limits. Defaults are unchanged, and the two link lifetimes now refuse zero or less.
 - **An app's own users can choose the model that answers them.** List the ids
   they may pick in `AI_USER_MODELS`, and save a choice with `set_user_model`.
   A signed-in user's turns on the app's own chat page then run on it, and are
@@ -48,6 +47,7 @@
   sent, and nothing reaches GitHub until it is approved. An app with the
   tracker now has the approval queue whatever else it was built with, and the
   terminal has `changes list`, `show`, `approve` and `reject`.
+- **The checkout return addresses and the reset and verification link lifetimes are on Overseer's Settings.** `PAYMENT_SUCCESS_URL` and `PAYMENT_CANCEL_URL` show on the Payment page, and `PASSWORD_RESET_EXPIRE_MINUTES` and `EMAIL_VERIFICATION_EXPIRE_HOURS` on the Auth page, where they can be saved like the other limits. Defaults are unchanged, and the two link lifetimes now refuse zero or less.
 - **A card is decided once.** Two approvals of one card at the same moment made
   its change twice on Postgres. The second now finds it decided.
 - **With no sign-in, an operator's change is approved only on the dev build.**
@@ -154,6 +154,11 @@
 
 ### Fixed
 
+- **A generated README says where the worker, scheduler and blog are.** The
+  worker's tasks are under `app/components/worker/tasks`, the scheduler runs
+  as its own service, and posts are read at `/api/v1/blog/posts`. It named a
+  folder and a page that do not exist, and gave the worker the scheduler's
+  `tasks` commands (#2615).
 - **The health routes say which build answered.** `/health/detailed` and
   `/health/dashboard` always gave `version` "0.1.0" and the project name from
   the day it was generated. They now give the app's own name and its
@@ -209,6 +214,12 @@
 - **`init --blueprint` builds the blueprint in every terminal.** With `--quick`,
   or where the full-screen setup cannot open, it was dropped without a word and
   every question asked.
+- **`aegis add "database[postgres]"` and `"database[neon]"` honour the requested
+  database engine and provider** (#2605). `aegis add` now reads bracket options
+  on `database[...]`, sets `database_engine` (and `postgres_provider: neon` for
+  `database[neon]`), propagates the engine to a co-added `scheduler`, and
+  refuses mismatched `scheduler[...],database[...]` combinations with
+  `add.scheduler_db_engine_mismatch`.
 - **Guest sign-in's human check waits for its token and renders again after an
   htmx swap** (#2441). `humanCheck` now loads Turnstile with
   `?render=explicit` from a shared promise and renders each widget from its

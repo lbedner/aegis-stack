@@ -332,6 +332,9 @@ aegis add scheduler --backend sqlite
 # or using bracket syntax
 aegis add "scheduler[sqlite]"
 
+# Add database with PostgreSQL
+aegis add "database[postgres]"
+
 # Add worker (auto-includes redis)
 aegis add worker
 

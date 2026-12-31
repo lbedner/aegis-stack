@@ -13,7 +13,7 @@ import pytest
 from aegis.core.components import COMPONENTS
 from aegis.core.plugins.spec import PluginSpec
 from aegis.core.services import SERVICES
-from tests.core._templates import APP
+from tests.core._templates import APP, PROJECT
 
 ALL_SPECS: dict[str, PluginSpec] = {**COMPONENTS, **SERVICES}
 
@@ -22,6 +22,34 @@ ALL_SPECS: dict[str, PluginSpec] = {**COMPONENTS, **SERVICES}
 def test_it_says_where_to_reach_it(name: str) -> None:
     """A port, a path, or a CLI group, in brackets after what it is."""
     assert ALL_SPECS[name].readme.reach.strip()
+
+
+REACH_PATHS = [
+    (name, path.rstrip("."))
+    for name, spec in ALL_SPECS.items()
+    for path in re.findall(r"(?<![\w/.])app/[\w./-]+", spec.readme.reach)
+]
+
+
+@pytest.mark.parametrize(("name", "path"), REACH_PATHS)
+def test_a_path_it_names_is_one_the_template_has(name: str, path: str) -> None:
+    """As written, or rendered from a ``.jinja``."""
+    found = (PROJECT / path).exists() or (PROJECT / f"{path}.jinja").exists()
+    assert found, f"{name}: no {path} in the template"
+
+
+def test_the_tasks_commands_are_the_schedulers() -> None:
+    """``app/cli/tasks.py`` ships with the scheduler: a project with only a
+    worker does not have it."""
+    owners = [n for n, spec in ALL_SPECS.items() if "tasks" in spec.readme.cli_groups]
+    assert owners == ["scheduler"]
+    assert "`tasks`" not in COMPONENTS["worker"].readme.reach
+
+
+def test_the_scheduler_and_blog_are_reached_where_they_are() -> None:
+    """The scheduler is its own compose service, and no page is at /blog."""
+    assert "in-process" not in COMPONENTS["scheduler"].readme.reach
+    assert "posts at /blog" not in SERVICES["blog"].readme.reach
 
 
 def test_a_component_has_no_first_step() -> None:

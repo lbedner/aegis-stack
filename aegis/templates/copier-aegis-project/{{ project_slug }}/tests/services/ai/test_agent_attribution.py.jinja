@@ -222,6 +222,26 @@ def _scripting() -> AgentConfig:
     )
 
 
+async def test_a_users_own_model_is_budgeted_priced_and_reported(turn: Turn) -> None:
+    """The choice ahead of the agent's pin, everywhere the turn reads it."""
+    from app.services.ai.domains.llm import catalog
+    from app.services.ai.domains.llm.llm_service import UserModel
+
+    sized = AsyncMock(return_value=8000)
+    chosen = UserModel(model_id="claude-a", provider=AIProvider.ANTHROPIC)
+    turn.patch.setattr(catalog, "context_window_for", sized)
+    turn.patch.setattr(chat_module, "get_user_model", AsyncMock(return_value=chosen))
+    turn.runs_as(_custom_config(model_id="pin"))
+
+    final = (await turn.streams(owner_user_id=7, own_model=True))[-1]
+
+    sized.assert_awaited_once_with("claude-a")
+    assert turn.built["config"].model == "claude-a"
+    assert turn.built["config"].provider is AIProvider.ANTHROPIC
+    assert turn.recorder.await_args.kwargs["model"] == "claude-a"
+    assert final.metadata["model"] == "claude-a"
+
+
 class TestATurnIsOneTurn:
     """``chat()`` ran its own copy of the turn and kept only text and
     tokens: an announcement or an API call lost the steps it took and

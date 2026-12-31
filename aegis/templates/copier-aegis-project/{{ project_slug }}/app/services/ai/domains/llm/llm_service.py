@@ -74,6 +74,13 @@ class SetModelResult(BaseModel):
     provider: str | None = None
 
 
+class UserModel(BaseModel):
+    """The model one user chose for their own chat turns."""
+
+    model_id: str
+    provider: AIProvider | None
+
+
 class LLMDetails(BaseModel):
     """Full details for a single LLM model."""
 
@@ -357,6 +364,57 @@ async def set_active_model(model_id: str, force: bool = False) -> SetModelResult
         provider_updated=provider_updated,
         message=message,
     )
+
+
+async def set_user_model(owner_user_id: int, model_id: str | None) -> SetModelResult:
+    """Save the model ``owner_user_id``'s own chat turns answer on, or, given
+    None, remove their choice.
+
+    Only a model on ``AI_USER_MODELS`` that ``check_model`` accepts is saved;
+    a refusal says why and changes nothing. The install's model is left alone.
+    The caller says who may choose: guests share one account, so none may.
+    """
+    async with get_async_session() as session:
+        if model_id is None:
+            await active_model.clear_active_override(
+                session, settings, owner_user_id=owner_user_id
+            )
+            await session.commit()
+            return SetModelResult(
+                success=True,
+                model_id="",
+                vendor=None,
+                provider_updated=False,
+                message="Your model choice was removed.",
+            )
+        if model_id not in settings.AI_USER_MODELS:
+            return _refused(model_id, f"'{model_id}' is not one of the models on offer.")
+        checked = await check_model(session, model_id)
+        if not checked.success:
+            return checked
+        await active_model.set_active_override(
+            session,
+            model_id=model_id,
+            provider=checked.provider,
+            owner_user_id=owner_user_id,
+        )
+        await session.commit()
+    return checked.model_copy(update={"message": f"You now chat with '{model_id}'."})
+
+
+async def get_user_model(owner_user_id: int) -> UserModel | None:
+    """The model ``owner_user_id`` chose, or None: no choice, or one that has
+    since left ``AI_USER_MODELS``."""
+    if not settings.AI_USER_MODELS:
+        return None
+    async with get_async_session(read_only=True) as session:
+        chosen = await active_model.get_active_override(
+            session, owner_user_id=owner_user_id
+        )
+        if chosen is None or chosen.model_id not in settings.AI_USER_MODELS:
+            return None
+        provider = AIProvider.from_name(chosen.provider) if chosen.provider else None
+        return UserModel(model_id=chosen.model_id, provider=provider)
 
 
 async def get_model_info(model_id: str) -> LLMDetails | None:

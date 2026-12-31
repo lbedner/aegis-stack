@@ -3,7 +3,9 @@ conversation with the message added, the runnable ``_build_turn`` makes)
 and saved after, with what its reply reports (``reply_metadata``). The
 turn itself, streamed or run to its end, is ``streaming.py``'s.
 """
-
+{% if ai_backend != "memory" %}
+from dataclasses import replace
+{%- endif %}
 from datetime import UTC, datetime
 from typing import Any
 
@@ -17,6 +19,7 @@ from app.services.ai.domains.chat.attachments import (
 from app.services.ai.domains.chat.readings import Reading, merge_staged_readings
 from app.services.ai.domains.chat.titles import conversation_title
 {%- if ai_backend != "memory" %}
+from app.services.ai.domains.llm.llm_service import get_user_model
 from app.services.ai.domains.llm.timing import TurnClock, output_ms, tokens_per_second
 from app.services.ai.domains.spend.calls import handed_off_call
 from app.services.ai.domains.spend.recording import chat_action
@@ -139,6 +142,9 @@ class ChatMixin(TurnMixin):
         instructions: str | None = None,
         hand_over: bool = True,
         heard: bool = False,
+{%- if ai_backend != "memory" %}
+        own_model: bool = False,
+{%- endif %}
         lifted: LiftedTurn | None = None,
 {% if ai_rag %}
         use_rag: bool = False,
@@ -177,6 +183,15 @@ class ChatMixin(TurnMixin):
         agent_config = agent_config.led_by(instructions)
         if heard:
             agent_config = agent_config.heard()
+{%- if ai_backend != "memory" %}
+        # A person's own choice outranks the agent's model. Laid on the agent,
+        # so the history budget, the price and the reply all follow it.
+        if own_model and owner_user_id is not None:
+            if (chosen := await get_user_model(owner_user_id)) is not None:
+                agent_config = replace(
+                    agent_config, model_id=chosen.model_id, provider=chosen.provider
+                )
+{%- endif %}
 
 {% if ai_rag %}
         # Build RAG context if enabled

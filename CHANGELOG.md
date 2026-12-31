@@ -9,6 +9,11 @@
 
 ### Added
 
+- **An app's own users can choose the model that answers them.** List the ids
+  they may pick in `AI_USER_MODELS`, and save a choice with `set_user_model`.
+  A signed-in user's turns on the app's own chat page then run on it, and are
+  priced at it. The install's model, guests and Overseer's chat are unchanged.
+  See [the LLM catalog](https://docs.aegis-stack.io/services/ai/llm-catalog/).
 - **GitHub says when something changes, in place of being asked.** Add a webhook
   to a repo and the tracker reads it within seconds of an issue, milestone or
   pull request changing there, and an open Tracker page shows it. One route,

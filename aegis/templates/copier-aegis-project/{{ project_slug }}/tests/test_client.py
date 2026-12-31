@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 import pytest
 
+import app.core.client as client_module
 from app.core.client import APIClient
 from app.core.client_session import REFRESH_COOKIE, SESSION_COOKIE, cookie_name
 from app.core.config import settings
@@ -176,6 +177,43 @@ class TestRequests:
         client, _ = wire(answer)
         got = await client.request_with_status("DELETE", "/api/orgs/1")
         assert got == (status, body)
+
+    @pytest.mark.parametrize(
+        "ask",
+        [
+            pytest.param(lambda c: c.get("/api/x"), id="request"),
+            pytest.param(
+                lambda c: c.request_with_status("GET", "/api/x"),
+                id="request_with_status",
+            ),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("answer", "kind"),
+        [
+            pytest.param(httpx.ReadTimeout(""), "ReadTimeout", id="timeout"),
+            pytest.param(httpx.ReadError(""), "ReadError", id="read_error"),
+        ],
+    )
+    async def test_a_silent_httpx_error_logs_its_type(
+        self,
+        wire: Wire,
+        monkeypatch: pytest.MonkeyPatch,
+        ask: Callable[[APIClient], Any],
+        answer: Exception,
+        kind: str,
+    ) -> None:
+        """``str(ReadTimeout(''))`` is empty: logging only the message leaves
+        ``error=`` and says neither the type nor what failed."""
+        logged: list[dict[str, Any]] = []
+
+        def record(event: str, **fields: Any) -> None:
+            logged.append({"event": event, **fields})
+
+        monkeypatch.setattr(client_module.logger, "error", record)
+        client, _ = wire(answer)
+        await ask(client)
+        assert any(kind in str(entry.get("error", "")) for entry in logged)
 
 
 class TestSignedOut:

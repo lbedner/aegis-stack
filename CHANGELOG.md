@@ -139,6 +139,10 @@
 
 ### Fixed
 
+- **A failed API request says what failed even when the error has no
+  message** (#2713). `APIClient` logs `repr(e)` instead of `str(e)` on
+  failure and timeout lines, so a silent `httpx.ReadTimeout("")` always
+  names the exception type.
 - Overseer shows Valkey's name and version on the Clients tile and Version row (#2621).
 - **A cleared number on Overseer's agent or memory form saves its default.**
   Clearing Priority or Token estimate on a context module, or Temperature or

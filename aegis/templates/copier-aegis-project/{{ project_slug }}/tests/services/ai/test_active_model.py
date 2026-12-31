@@ -12,9 +12,16 @@ from typing import Any
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.services.ai.domains.llm import active_model, providers
+from app.core.config import settings as app_settings
+from app.services.ai.domains.chat.agent_loader import AgentConfig
+from app.services.ai.domains.llm import active_model, llm_service, providers
 from app.services.ai.domains.llm.config import get_ai_config
+from app.services.ai.models import AIProvider, Conversation
+from app.services.ai.service import AIService, get_user_model, set_user_model
+import app.services.ai.service.chat as chat_module
 from tests._session import opens
+from tests.services.ai._agents import agent_config
+from tests.services.ai._catalog import listed
 
 
 class _Settings:
@@ -270,4 +277,148 @@ class TestHeadlessResolution:
             expected,
             0.0,
             400,
+        )
+
+
+class TestAUsersOwnModel:
+    """An app's own users may pick the model that answers them, from the list
+    the operator allows (``AI_USER_MODELS``)."""
+
+    @pytest.fixture(autouse=True)
+    async def offered(
+        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Two models on offer, one more in the catalog, every provider keyed."""
+
+        async def usable_providers(_settings: Any) -> list[str]:
+            return [p.value for p in AIProvider]
+
+        await listed(async_db_session, "claude-a", "anthropic")
+        await listed(async_db_session, "gpt-a", "openai")
+        await listed(async_db_session, "gpt-unlisted", "openai")
+        monkeypatch.setattr(llm_service, "get_async_session", opens(async_db_session))
+        monkeypatch.setattr(llm_service, "usable_providers", usable_providers)
+        monkeypatch.setattr(app_settings, "AI_USER_MODELS", ["claude-a", "gpt-a"])
+        monkeypatch.setattr(app_settings, "AI_MODEL", "installs")
+        monkeypatch.setattr(app_settings, "AI_PROVIDER", "public")
+
+    @pytest.fixture
+    def answers_on(
+        self, mock_ai_settings: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> Any:
+        """The model and provider a turn would run on, as asked."""
+
+        async def run(pinned: str | None = None, **asked: Any) -> tuple[str, str]:
+            async def held_agent(*_: Any, **__: Any) -> AgentConfig:
+                return agent_config(model_id=pinned, provider=AIProvider.GROQ)
+
+            service = AIService(mock_ai_settings)
+            built: list[AgentConfig] = []
+
+            async def build_turn(
+                _conversation: Conversation, agent: AgentConfig, **_: Any
+            ) -> None:
+                built.append(agent)
+
+            async def conversation(*_: Any, **__: Any) -> None:
+                return None
+
+            async def prepare_turn(message: str, *_: Any, **__: Any) -> Any:
+                return message, None
+
+            monkeypatch.setattr(chat_module, "held_agent", held_agent)
+            monkeypatch.setattr(chat_module, "prepare_turn", prepare_turn)
+            monkeypatch.setattr(service, "_build_turn", build_turn)
+            monkeypatch.setattr(service, "_setup_conversation", conversation)
+            await service._assemble_turn(
+                "hello",
+                conversation_id=None,
+                user_id="7",
+                agent_slug=None,
+                surface=None,
+                attachments=None,
+                **asked,
+            )
+            config = service.config.for_agent(built[0])
+            return config.model, config.provider.value
+
+        return run
+
+    async def test_a_turn_runs_on_its_users_choice_and_nobody_elses(
+        self, async_db_session: AsyncSession, answers_on: Any
+    ) -> None:
+        assert (await set_user_model(async_db_session, 7, "claude-a")).success
+
+        assert await answers_on(owner_user_id=7, own_model=True) == (
+            "claude-a",
+            "anthropic",
+        )
+        installs = "gpt-3.5-turbo"  # ``mock_ai_settings``
+        assert (await answers_on(owner_user_id=8, own_model=True))[0] == installs
+        # Off by default: the CLI, the API, a call and a job never ask.
+        assert (await answers_on(owner_user_id=7))[0] == installs
+        assert (await answers_on(owner_user_id=None, own_model=True))[0] == installs
+
+    async def test_the_choice_outranks_the_agents_own_model(
+        self, async_db_session: AsyncSession, answers_on: Any
+    ) -> None:
+        asked = {"pinned": "pin", "owner_user_id": 7, "own_model": True}
+        assert await answers_on(**asked) == ("pin", "groq")
+
+        await set_user_model(async_db_session, 7, "gpt-a")
+
+        assert await answers_on(**asked) == ("gpt-a", "openai")
+
+    @pytest.mark.parametrize("on_offer", [[], ["gpt-a"]])
+    async def test_a_choice_that_left_the_list_is_ignored(
+        self,
+        async_db_session: AsyncSession,
+        answers_on: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        on_offer: list[str],
+    ) -> None:
+        await set_user_model(async_db_session, 7, "claude-a")
+        monkeypatch.setattr(app_settings, "AI_USER_MODELS", on_offer)
+
+        assert await get_user_model(async_db_session, 7) is None
+        assert await answers_on(pinned="pin", owner_user_id=7, own_model=True) == (
+            "pin",
+            "groq",
+        )
+
+    @pytest.mark.parametrize(
+        ("model", "said"),
+        [("gpt-unlisted", "on offer"), ("gone-from-catalog", "not found in catalog")],
+    )
+    async def test_a_refused_choice_says_why_and_changes_nothing(
+        self,
+        async_db_session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+        model: str,
+        said: str,
+    ) -> None:
+        offered = ["gpt-a", "gone-from-catalog"]
+        monkeypatch.setattr(app_settings, "AI_USER_MODELS", offered)
+        await set_user_model(async_db_session, 7, "gpt-a")
+
+        refused = await set_user_model(async_db_session, 7, model)
+
+        assert not refused.success and said in refused.message
+        assert await _picks(async_db_session) == {("gpt-a", "openai", 7)}
+
+    async def test_choosing_and_removing_leave_the_installs_model_running(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        await _pick(async_db_session, "gpt-4.1")
+        await active_model.load_into_settings(async_db_session, app_settings)
+
+        await set_user_model(async_db_session, 7, "claude-a")
+        assert app_settings.AI_MODEL == "gpt-4.1"
+        assert (await set_user_model(async_db_session, 7, None)).success
+
+        assert await get_user_model(async_db_session, 7) is None
+        assert await _picks(async_db_session) == {("gpt-4.1", "openai", None)}
+        assert (app_settings.AI_MODEL, app_settings.AI_PROVIDER) == (
+            "gpt-4.1",
+            "openai",
         )

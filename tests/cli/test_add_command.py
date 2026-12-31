@@ -13,6 +13,7 @@ from aegis import __version__
 from aegis.constants import ComponentNames
 from aegis.core.components import COMPONENTS
 from aegis.core.copier_manager import load_copier_answers
+from aegis.core.selection import TYPED_AXES
 from aegis.core.template_cleanup import project_env
 from tests._git import git, repo
 
@@ -59,7 +60,31 @@ def test_a_directory_copier_did_not_make_is_refused(
         ("scheduler,,database", ["Empty component name is not allowed"]),
         (
             "worker[dramatq]",
-            ["Invalid worker backend: 'dramatq'"],
+            [
+                "Invalid component format: Unknown value 'dramatq' in worker[...] "
+                "syntax. Valid backend: arq, dramatiq, taskiq."
+            ],
+        ),
+        (
+            "worker[bogus]",
+            [
+                "Invalid component format: Unknown value 'bogus' in worker[...] "
+                "syntax. Valid backend: arq, dramatiq, taskiq."
+            ],
+        ),
+        (
+            "scheduler[bogus]",
+            [
+                "Invalid component format: Unknown value 'bogus' in scheduler[...] "
+                "syntax. Valid backend: memory, postgres, sqlite."
+            ],
+        ),
+        (
+            "scheduler[bogus] --backend memory",
+            [
+                "Invalid component format: Unknown value 'bogus' in scheduler[...] "
+                "syntax. Valid backend: memory, postgres, sqlite."
+            ],
         ),
         # Brackets the component does not take, for the reason init gives.
         (
@@ -111,6 +136,9 @@ def test_a_request_that_is_refused(tmp_path: Path, asked: str, said: list[str]) 
     result = run_on(answers_only(tmp_path), "add", *asked.split())
     assert result.returncode == 1
     assert result.stderr.splitlines() == said
+    assert "Components to add:" not in result.stdout
+    assert "Auto-added dependencies:" not in result.stdout
+    assert "overrides --backend" not in result.stdout
     assert load_copier_answers(tmp_path) == {}
 
 
@@ -132,6 +160,29 @@ def test_a_component_already_there_is_not_added_again(
     project = answers_only(tmp_path, **{f"include_{component}": True})
     assert done_on(project, "add", asked)[-2:] == [
         f"Already enabled: {component}",
+        "All requested components are already enabled!",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("component", "choice"),
+    [
+        (component, choice)
+        for component in (ComponentNames.SCHEDULER, ComponentNames.WORKER)
+        for choice in TYPED_AXES[component].choices
+    ],
+)
+def test_add_accepts_every_typed_axis_choice(
+    tmp_path: Path, component: str, choice: str
+) -> None:
+    """Every choice in TYPED_AXES for scheduler and worker is accepted by add."""
+    answers: dict[str, bool] = {f"include_{component}": True}
+    if component == ComponentNames.WORKER:
+        answers["include_redis"] = True
+    project = answers_only(tmp_path, **answers)
+    expected = "redis, worker" if component == ComponentNames.WORKER else component
+    assert done_on(project, "add", f"{component}[{choice}]")[-2:] == [
+        f"Already enabled: {expected}",
         "All requested components are already enabled!",
     ]
 

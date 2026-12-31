@@ -9,6 +9,7 @@
 
 ### Added
 
+- **Logfire sampling, excluded routes, and auto-trace duration floor are now configurable.** Set `LOGFIRE_SAMPLE_RATE` (`0`–`1`, default `1.0`), `LOGFIRE_EXCLUDED_URLS` (default `/health/.*|/dashboard/.*`, empty excludes nothing), and `LOGFIRE_AUTO_TRACE_MIN_MS` (default `10`, `0` or more) without editing rendered middleware files.
 - **GitHub says when something changes, in place of being asked.** Add a webhook
   to a repo and the tracker reads it within seconds of an issue, milestone or
   pull request changing there, and an open Tracker page shows it. One route,

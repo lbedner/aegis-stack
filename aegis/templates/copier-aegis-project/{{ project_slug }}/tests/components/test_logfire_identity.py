@@ -2,14 +2,13 @@
 namespace (``logfire_tracing.configure_logfire``): the webserver, the
 worker and the scheduler of one stack are told apart and kept together."""
 
-from importlib.util import find_spec
 import os
 import runpy
+from importlib.util import find_spec
 from typing import Any
 
 import logfire
 import pytest
-
 from app.components.backend.middleware import logfire_tracing
 from app.core.config import settings
 
@@ -100,3 +99,55 @@ def test_with_no_token_nothing_is_set_up(
     monkeypatch.setattr(settings, "LOGFIRE_TOKEN", "")
     assert not logfire_tracing.configure_logfire()
     assert configured == {}
+
+
+def test_tracing_settings_defaults_and_overrides(
+    configured: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """LOGFIRE_SAMPLE_RATE, LOGFIRE_EXCLUDED_URLS and LOGFIRE_AUTO_TRACE_MIN_MS
+    keep existing defaults when unset and forward custom values when set."""
+    fastapi_calls: list[dict[str, Any]] = []
+    auto_trace_calls: list[dict[str, Any]] = []
+    info_messages: list[str] = []
+
+    monkeypatch.setattr(
+        logfire,
+        "instrument_fastapi",
+        lambda app, **kw: fastapi_calls.append({"app": app, **kw}),
+    )
+    monkeypatch.setattr(
+        logfire,
+        "install_auto_tracing",
+        lambda **kw: auto_trace_calls.append(kw),
+    )
+    monkeypatch.setattr(
+        logfire_tracing.logger,
+        "info",
+        lambda msg, *a, **kw: info_messages.append(str(msg)),
+    )
+
+    # Defaults match previous behaviour plus head sampling rate 1.0.
+    app = object()
+    logfire_tracing.register_middleware(app)  # type: ignore[arg-type]
+    logfire_tracing.install_auto_tracing()
+
+    assert configured["sampling"] == logfire.SamplingOptions(head=1.0)
+    assert fastapi_calls[-1]["excluded_urls"] == "/health/.*|/dashboard/.*"
+    assert auto_trace_calls[-1]["min_duration"] == pytest.approx(0.01)
+    assert any(">=10ms spans" in m for m in info_messages)
+
+    # Custom overrides: head sampling, empty excluded_urls -> None, custom min_duration.
+    configured.clear()
+    info_messages.clear()
+    monkeypatch.setattr(logfire_tracing, "_configured", None)
+    monkeypatch.setattr(settings, "LOGFIRE_SAMPLE_RATE", 0.25)
+    monkeypatch.setattr(settings, "LOGFIRE_EXCLUDED_URLS", "")
+    monkeypatch.setattr(settings, "LOGFIRE_AUTO_TRACE_MIN_MS", 0.0)
+
+    logfire_tracing.register_middleware(app)  # type: ignore[arg-type]
+    logfire_tracing.install_auto_tracing()
+
+    assert configured["sampling"] == logfire.SamplingOptions(head=0.25)
+    assert fastapi_calls[-1]["excluded_urls"] is None
+    assert auto_trace_calls[-1]["min_duration"] == pytest.approx(0.0)
+    assert any(">=0ms spans" in m for m in info_messages)

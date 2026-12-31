@@ -93,6 +93,7 @@ def configure_logfire(unit: str = WEBSERVER) -> bool:
         service_name=identity["service.name"],
         service_version=identity["service.version"],
         environment=identity["deployment.environment.name"],
+        sampling=logfire.SamplingOptions(head=settings.LOGFIRE_SAMPLE_RATE),
         send_to_logfire=True,
         console=False,
     )
@@ -203,12 +204,13 @@ def install_auto_tracing(*modules: str, unit: str = WEBSERVER) -> None:
     import logfire
 
     traced = [*SERVICE_MODULES, *modules]
+    min_ms = settings.LOGFIRE_AUTO_TRACE_MIN_MS
     logfire.install_auto_tracing(
         modules=traced,
-        min_duration=0.01,
+        min_duration=min_ms / 1000,
         check_imported_modules="warn",
     )
-    logger.info(f"Logfire: auto-tracing {' + '.join(traced)} (>=10ms spans)")
+    logger.info(f"Logfire: auto-tracing {' + '.join(traced)} (>={min_ms:g}ms spans)")
 
 
 def register_middleware(app: FastAPI) -> None:
@@ -218,5 +220,6 @@ def register_middleware(app: FastAPI) -> None:
         return
     import logfire
 
-    logfire.instrument_fastapi(app, excluded_urls="/health/.*|/dashboard/.*")
+    excluded_urls = settings.LOGFIRE_EXCLUDED_URLS or None
+    logfire.instrument_fastapi(app, excluded_urls=excluded_urls)
     logger.info("Logfire: FastAPI instrumented")

@@ -594,24 +594,24 @@ class Settings(
 {% if include_observability %}
     # Observability (Logfire)
     # Set LOGFIRE_TOKEN to enable sending traces to Logfire cloud
-    # Get a write token from https://logfire.pydantic.dev (Project Settings > Write Tokens)
+    # Write token: https://logfire.pydantic.dev (Project Settings > Write Tokens)
     LOGFIRE_TOKEN: str | None = None
-
-    # Read token for Logfire Query API (enables trace analytics in the Overseer dashboard)
-    # Get from: Project Settings > Read Tokens in Logfire
+    # Read token for Logfire Query API (trace analytics in Overseer)
     LOGFIRE_READ_TOKEN: str | None = None
-
     # Logfire project URL for linking to the dashboard
-    # e.g. "https://logfire.pydantic.dev/myorg/myproject"
     LOGFIRE_PROJECT_URL: str | None = None
 
-    # OTEL span buffer limits. The default ``BatchSpanProcessor``
-    # config (2048-span queue, no export timeout) keeps failed
-    # Logfire export batches in memory forever when the cloud is
-    # slow or unreachable — the container leaks until OOM. These
-    # caps backstop that. ``logfire_tracing.register_middleware``
-    # mirrors them into ``os.environ`` so the OTEL SDK actually
-    # sees them.
+    # Head sampling rate (0.0 to 1.0) passed to logfire.SamplingOptions(head=...)
+    LOGFIRE_SAMPLE_RATE: float = Field(default=1.0, ge=0.0, le=1.0)
+    # FastAPI routes excluded from tracing (empty string excludes nothing)
+    LOGFIRE_EXCLUDED_URLS: str = "/health/.*|/dashboard/.*"
+    # Minimum span duration in ms for logfire.install_auto_tracing (>= 0)
+    LOGFIRE_AUTO_TRACE_MIN_MS: float = Field(default=10.0, ge=0.0)
+
+    # OTEL BatchSpanProcessor caps mirrored into os.environ before configure()
+    # to keep failed export batches from growing memory when Logfire is slow.
+    # Defaults (2048-span queue, no timeout) can OOM 512 MiB containers when
+    # Logfire is unreachable; override via .env if your container has headroom.
     OTEL_BSP_MAX_QUEUE_SIZE: int = 1024
     OTEL_BSP_MAX_EXPORT_BATCH_SIZE: int = 256
     OTEL_BSP_EXPORT_TIMEOUT: int = 10000  # ms

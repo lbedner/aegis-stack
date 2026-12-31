@@ -53,6 +53,7 @@ from ..core.selection import split_services
 from ..core.service_resolver import ServiceResolver
 from ..core.services import SERVICES, get_service_dependencies
 from ..core.stack_rules import component_option_answers, rag_embedder
+from ..core.template_generator import finance_answers
 from ..core.version_compatibility import validate_version_compatibility
 from ..i18n import lazy_t, t
 from .add_service_finish import finish_add
@@ -556,6 +557,8 @@ def add_service_command(
                 service_data[AnswerKeys.INSIGHTS_PYPI] = "pypi" in sources
                 service_data[AnswerKeys.INSIGHTS_PLAUSIBLE] = "plausible" in sources
                 service_data[AnswerKeys.INSIGHTS_REDDIT] = "reddit" in sources
+            elif base_service == AnswerKeys.SERVICE_FINANCE:
+                service_data.update(finance_answers(service))
 
             # Add the service (services are added like components)
             # Use base_service for file lookup, not the full variant name

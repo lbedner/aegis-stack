@@ -54,6 +54,17 @@ from .stack_rules import (
 )
 
 
+def finance_answers(service: str) -> dict[str, bool]:
+    """The provider answers ``finance[...]`` names; both on with no brackets."""
+    providers = parse_options(service, SERVICES[AnswerKeys.SERVICE_FINANCE])[
+        "providers"
+    ]
+    return {
+        AnswerKeys.FINANCE_PLAID: "plaid" in providers,
+        AnswerKeys.FINANCE_SNAPTRADE: "snaptrade" in providers,
+    }
+
+
 class TemplateGenerator:
     """Handles template context generation for cookiecutter."""
 
@@ -301,16 +312,10 @@ class TemplateGenerator:
         Returns:
             Dictionary containing all template variables
         """
-        finance_answers: dict[str, bool] = {}
+        finance: dict[str, bool] = {}
         for service in self.selected_services:
             if extract_base_service_name(service) == AnswerKeys.SERVICE_FINANCE:
-                providers = parse_options(
-                    service, SERVICES[AnswerKeys.SERVICE_FINANCE]
-                )["providers"]
-                finance_answers = {
-                    AnswerKeys.FINANCE_PLAID: "plaid" in providers,
-                    AnswerKeys.FINANCE_SNAPTRADE: "snaptrade" in providers,
-                }
+                finance = finance_answers(service)
                 break
 
         # Store the originally selected components (without core)
@@ -321,7 +326,7 @@ class TemplateGenerator:
             # -> ``secrets_backend``); keys set explicitly below win, so the
             # inference axes keep their own resolution.
             **self.option_answers(),
-            **finance_answers,
+            **finance,
             "project_name": self.project_name,
             "project_slug": self.project_slug,
             "python_version": self.python_version,

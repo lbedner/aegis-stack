@@ -14,8 +14,8 @@
     {% call field("Description") %}{{ text_input("description", module.description) }}{% endcall %}
     <div class="grid grid-cols-3 gap-3">
       {% call field("Category") %}{{ text_input("category", module.category) }}{% endcall %}
-      {% call field("Priority") %}{{ text_input("priority", module.priority) }}{% endcall %}
-      {% call field("Token estimate") %}{{ text_input("token_estimate", module.token_estimate) }}{% endcall %}
+      {% call field("Priority") %}{{ text_input("priority", module.priority, placeholder="Default") }}{% endcall %}
+      {% call field("Token estimate") %}{{ text_input("token_estimate", module.token_estimate, placeholder="Default") }}{% endcall %}
     </div>
     {% if module.fetch_function %}
     <p class="text-xs text-aegis-muted">Content from <code class="font-mono text-aegis-teal">{{ module.fetch_function }}</code>, a registered fetcher.</p>

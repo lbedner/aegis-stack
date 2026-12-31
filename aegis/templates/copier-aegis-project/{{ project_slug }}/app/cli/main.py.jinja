@@ -143,10 +143,11 @@ def main_callback(
 
 
 async def run_command(command: Coroutine[Any, Any, T]) -> T:
-    """Run an async command, then close the process-shared cache on the same
-    loop: closed after the loop is gone, its Redis pool is torn down by the
-    garbage collector and prints "Event loop is closed" at exit. What the
-    command left that must finish (its audit rows) is written first."""
+    """Run an async command, then close the process-shared cache{% if include_worker %} and any
+    opened worker queue connections{% endif %} on the same loop: closed after
+    the loop is gone, their Redis pools are torn down by the garbage
+    collector and print "Event loop is closed" at exit. What the command left
+    that must finish (its audit rows) is written first."""
     from app.core.cache import get_cache
     from app.core.concurrency import drain
 
@@ -154,7 +155,15 @@ async def run_command(command: Coroutine[Any, Any, T]) -> T:
         return await command
     finally:
         await drain(timeout=5)
+{%- if include_worker %}
+        try:
+            await get_cache().aclose()
+        finally:
+            if (pools := sys.modules.get("app.components.worker.pools")) is not None:
+                await pools.shutdown_brokers()
+{%- else %}
         await get_cache().aclose()
+{%- endif %}
 
 
 def exit_code_of(result: object) -> int:

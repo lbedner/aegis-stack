@@ -264,6 +264,11 @@ def init_command(
         "-b",
         help=lazy_t("init.help_opt_blueprint"),
     ),
+    from_answers: str | None = typer.Option(
+        None,
+        "--from",
+        help=lazy_t("init.help_opt_from"),
+    ),
     python_version: str = typer.Option(
         DEFAULT_PYTHON_VERSION,
         "--python-version",
@@ -324,6 +329,109 @@ def init_command(
 
     # Validate project name first
     validate_project_name(project_name)
+
+    if from_answers is not None:
+        if components is not None or services is not None or blueprint is not None:
+            brand.error(t("init.from_answers_conflict"), err=True)
+            raise typer.Exit(1)
+
+        import yaml
+
+        from ..core.copier_manager import (
+            generate_with_copier_from_answers,
+            load_answers_for_init,
+        )
+
+        source_path = Path(from_answers)
+        try:
+            answers_file_path, raw_answers, plugin_names = load_answers_for_init(
+                source_path
+            )
+        except FileNotFoundError as e:
+            brand.error(t("init.from_answers_missing", path=e), err=True)
+            raise typer.Exit(1) from None
+        except (OSError, yaml.YAMLError, ValueError) as e:
+            brand.error(
+                t("init.from_answers_invalid", path=source_path, error=e), err=True
+            )
+            raise typer.Exit(1) from None
+
+        brand.accent(t("init.title"), bold=True)
+
+        base_output_dir = Path(output_dir) if output_dir else Path.cwd()
+        project_slug = project_name.lower().replace(" ", "-").replace("_", "-")
+        project_path = base_output_dir / project_slug
+
+        typer.echo(f"{brand.muted_text(t('init.location'))} {project_path.resolve()}")
+        typer.echo(
+            f"{brand.muted_text(t('init.from_answers_source'))} {answers_file_path.resolve()}"
+        )
+        if to_version:
+            typer.echo(f"{brand.muted_text(t('init.template_version'))} {to_version}")
+
+        template_path = os.getenv("AEGIS_TEMPLATE_PATH")
+        if template_path:
+            from ..core.copier_updater import get_template_root
+
+            try:
+                template_root = get_template_root(template_path)
+            except ValueError as e:
+                brand.error(str(e), err=True)
+                raise typer.Exit(1) from None
+            brand.warn(
+                t(
+                    "update.local_template_pinned",
+                    path=f"git+file://{template_root}",
+                    url=GITHUB_TEMPLATE_URL,
+                )
+            )
+
+        existing_paths = [
+            p
+            for p in dict.fromkeys([base_output_dir / project_name, project_path])
+            if p.exists()
+        ]
+        if existing_paths:
+            if not force:
+                brand.error(t("init.dir_exists", path=existing_paths[0]), err=True)
+                typer.echo(f"   {t('init.dir_exists_hint')}", err=True)
+                raise typer.Exit(1)
+            for existing in existing_paths:
+                brand.warn(t("init.overwriting", path=existing))
+
+        typer.echo()
+        if not yes and not typer.confirm(t("init.confirm_create"), default=True):
+            brand.error(t("init.cancelled"))
+            raise typer.Exit(0)
+
+        if force:
+            for existing in existing_paths:
+                if existing.exists():
+                    _remove_existing_project(existing)
+
+        typer.echo()
+        brand.accent(t("init.creating", name=project_name), bold=True)
+
+        try:
+            generate_with_copier_from_answers(
+                project_name,
+                raw_answers,
+                base_output_dir,
+                vcs_ref=to_version,
+                skip_llm_sync=skip_llm_sync,
+                dev_mode=dev,
+                template_path=template_path,
+            )
+        except Exception as e:
+            brand.error(t("init.error", error=e), err=True)
+            raise typer.Exit(1) from None
+
+        if plugin_names:
+            typer.echo()
+            brand.warn(t("init.from_answers_plugins"))
+            for plugin_name in plugin_names:
+                typer.echo(f"   aegis add {plugin_name}")
+        return
 
     if rule := python_version_rule(python_version):
         brand.error(rule, err=True)

@@ -198,6 +198,7 @@ aegis init PROJECT_NAME [OPTIONS]
 - `--components, -c TEXT` - Comma-separated list of components
 - `--services, -s TEXT` - Comma-separated list of services
 - `--blueprint, -b TEXT` - Start from a named blueprint, a preset component and service selection (see `aegis blueprints`). Interactively this opens the guided review with the stack already resolved; with `--no-interactive` it expands directly. Explicit `--components`/`--services` win where given.
+- `--from PATH` - Rebuild a new project from an existing `.copier-answers.yml` file (or a project directory containing one). Only `PROJECT_NAME` and its slug are replaced; private `_` keys and obsolete answers are ignored, newly added template questions take their defaults, and any listed plugins are printed as `aegis add <plugin>` commands. Cannot be combined with `--components`, `--services`, or `--blueprint`.
 - `--interactive / --no-interactive, -i / -ni` - Use interactive selection (default: interactive)
 - `--guided / --quick` - Interactive style: the full-screen guided setup (default) or the classic one-line prompts (`--quick`). Guided falls back to quick prompts where it cannot open (see the guided setup below).
 - `--force, -f` - Overwrite existing directory if it exists
@@ -229,6 +230,10 @@ aegis init full-app --services auth,ai --components database,scheduler
 
 # Non-interactive with custom location
 aegis init my-app --services auth --components database --no-interactive --output-dir /projects --yes
+
+# Rebuild a stack from an existing project's .copier-answers.yml
+aegis init my-copy --from ../existing-app/.copier-answers.yml --yes
+aegis init my-copy --from ../existing-app --yes
 ```
 
 **The guided setup:**

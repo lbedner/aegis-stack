@@ -139,6 +139,10 @@
 
 ### Fixed
 
+- **A failed API request says what failed even when the error has no
+  message** (#2713). `APIClient` logs `repr(e)` instead of `str(e)` on
+  failure and timeout lines, so a silent `httpx.ReadTimeout("")` always
+  names the exception type.
 - Overseer shows Valkey's name and version on the Clients tile and Version row (#2621).
 - **Guest sign-in's human check waits for its token and renders again after an
   htmx swap** (#2441). `humanCheck` now loads Turnstile with

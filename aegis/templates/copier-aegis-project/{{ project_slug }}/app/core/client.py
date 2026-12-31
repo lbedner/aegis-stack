@@ -304,12 +304,12 @@ class APIClient(SessionCookieMixin):
                 return response.status_code, response.json()
             except Exception:
                 return response.status_code, None
-        except httpx.TimeoutException:
-            logger.error("api_client.timeout", url=url, method=method)
+        except httpx.TimeoutException as e:
+            logger.error("api_client.timeout", url=url, method=method, error=repr(e))
         except httpx.ConnectError:
             logger.error("api_client.connect_error", url=url, method=method)
         except Exception as e:
-            logger.error("api_client.error", url=url, method=method, error=str(e))
+            logger.error("api_client.error", url=url, method=method, error=repr(e))
         return 0, None
 
     @asynccontextmanager
@@ -428,10 +428,10 @@ class APIClient(SessionCookieMixin):
             if response.status_code == 204:
                 return None
             return response.content if raw else response.json()
-        except httpx.TimeoutException:
+        except httpx.TimeoutException as e:
             budget = timeout if timeout is not None else self.timeout
             self.last_error = f"{method} {endpoint} timed out after {budget:g}s"
-            logger.error("api_client.timeout", url=url, method=method)
+            logger.error("api_client.timeout", url=url, method=method, error=repr(e))
         except httpx.HTTPStatusError as e:
             detail = self._response_detail(e.response)
             self.last_error = (
@@ -472,7 +472,7 @@ class APIClient(SessionCookieMixin):
             logger.error("api_client.connect_error", url=url, method=method)
         except Exception as e:
             self.last_error = f"{method} {endpoint} failed: {e}"
-            logger.error("api_client.error", url=url, method=method, error=str(e))
+            logger.error("api_client.error", url=url, method=method, error=repr(e))
         return None
 
     @staticmethod

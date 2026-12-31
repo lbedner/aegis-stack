@@ -140,6 +140,9 @@
 ### Fixed
 
 - Overseer shows Valkey's name and version on the Clients tile and Version row (#2621).
+- **A call on separate hearing, thinking and speaking models answers at the
+  agent's temperature.** Only the reply cap was sent, so the same agent answered
+  at its own temperature typed and at the model's default on a call (#2620).
 - **Guest sign-in's human check waits for its token and renders again after an
   htmx swap** (#2441). `humanCheck` now loads Turnstile with
   `?render=explicit` from a shared promise and renders each widget from its

@@ -213,7 +213,13 @@ async def realtime_for(
         # month" was read as this one (2026-12-23).
         instructions="\n\n".join(filter(None, (history, today_line()))),
         model_settings=session_settings(
-            model, voice, max_output_tokens, spoken, chained, steering
+            model,
+            voice,
+            max_output_tokens,
+            spoken,
+            chained,
+            steering,
+            config.temperature,
         ),
         toolsets=[CALL_TOOLS] if hang_up else [],
         # GPT-Live's voice: its thread as past turns (``_seeded``). Every

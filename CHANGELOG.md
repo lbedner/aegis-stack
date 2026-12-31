@@ -139,6 +139,9 @@
 
 ### Fixed
 
+- **`aegis add` refuses an option a component does not take.** `redis[foo]` and
+  `database[bogus]` added the component as if the brackets were not there. They
+  are now refused with the reason `aegis init` gives.
 - **A finance import says how many rows it read, added, edited and skipped.**
   The import used to finish with nothing in the log. It now logs
   `finance.import.started`, `finance.import.planned` and

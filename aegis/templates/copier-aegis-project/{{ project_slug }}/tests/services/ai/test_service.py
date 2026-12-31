@@ -116,6 +116,54 @@ class TestProviderErrorFor:
         assert "Max Tokens" in str(error)
 
     @pytest.mark.parametrize(
+        ("provider", "setting"),
+        [
+            ("anthropic", "AI_EFFORT"),
+            ("llamacpp", "LLAMACPP_THINKING_TOKENS"),
+            ("splash", "SPLASH_THINKING_TOKENS"),
+        ],
+    )
+    def test_provider_with_thinking_setting_names_it(
+        self, provider: str, setting: str
+    ) -> None:
+        from app.services.ai.service.base import (
+            TokenLimitExhaustedError,
+            provider_error_for,
+        )
+
+        error = provider_error_for(
+            Exception(
+                "Model token limit (4906) exceeded before any response was generated."
+            ),
+            "AI provider streaming error",
+            provider=provider,
+        )
+
+        assert isinstance(error, TokenLimitExhaustedError)
+        assert f"Raise Max Tokens or lower {setting} and try again." in str(error)
+
+    @pytest.mark.parametrize("provider", ["ollama", "openai", None])
+    def test_provider_without_thinking_setting_says_only_max_tokens(
+        self, provider: str | None
+    ) -> None:
+        from app.services.ai.service.base import (
+            TokenLimitExhaustedError,
+            provider_error_for,
+        )
+
+        error = provider_error_for(
+            Exception(
+                "Model token limit (4906) exceeded before any response was generated."
+            ),
+            "AI provider streaming error",
+            provider=provider,
+        )
+
+        assert isinstance(error, TokenLimitExhaustedError)
+        assert "Raise Max Tokens and try again." in str(error)
+        assert "lower" not in str(error)
+
+    @pytest.mark.parametrize(
         "text",
         [
             "bad tool call",

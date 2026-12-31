@@ -640,6 +640,12 @@
   reviews under it; a comment already in that state is put right on the next
   push. A long earlier review, or a change that touches a great many parts,
   could take the comment past GitHub's limit, so nothing was posted.
+- **The "used its whole output budget" error names only settings the provider
+  actually has.** When a model spent its output budget thinking before writing
+  an answer, `TokenLimitExhaustedError` told every provider to lower "thinking
+  effort". It now names `AI_EFFORT` for Anthropic, `LLAMACPP_THINKING_TOKENS`
+  for llama.cpp, and `SPLASH_THINKING_TOKENS` for Splash, and tells every other
+  provider (or when none is known) only to raise Max Tokens (#2609).
 - **A missing AI key is asked for by the name the app reads.** With OpenRouter
   picked and no key, the message said to set `OPENROUTER_API_KEY`. The app
   reads `OPEN_ROUTER_API_KEY`, and did not start with the other in `.env`. The

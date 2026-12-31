@@ -145,6 +145,11 @@
 
 ### Fixed
 
+- **The microphone says why it could not hear you.** A hearing server still
+  downloading its model, or one whose address is not set, answered only
+  "Transcription failed", though the app knew. `/ai/transcribe` now says so, and
+  so do the microphone in chat and Overseer's Voice page, which use it. Any other
+  failure's text still goes only to the log (#2619).
 - **The health routes say which build answered.** `/health/detailed` and
   `/health/dashboard` always gave `version` "0.1.0" and the project name from
   the day it was generated. They now give the app's own name and its

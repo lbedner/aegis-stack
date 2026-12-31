@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.core.config import settings
+from app.core.speech_server import SpeechServerError
 from app.services.ai.domains.voice import (
     AudioFormat,
     OpenAIVoice,
@@ -20,6 +21,7 @@ from app.services.ai.domains.voice import (
     get_tts_voices,
 )
 from app.services.ai.domains.voice.models import (
+    CannotRunError,
     TranscriptionResult,
     VoiceChatResponse,
 )
@@ -279,6 +281,42 @@ class TestFailuresKeepTheirTextInTheLog:
         assert response.status_code == 503
         assert "busy" in response.json()["detail"]
         assert SECRET not in response.text
+
+
+def _wrapped(cause: BaseException) -> RuntimeError:
+    """``cause`` as a provider raises it: under its own text."""
+    failed = RuntimeError(SECRET)
+    failed.__cause__ = cause
+    return failed
+
+
+class TestTranscribeSaysWhyItCouldNot:
+    """The app's own refusal is the answer, itself or as the cause; any
+    other failure is only said to have happened."""
+
+    @pytest.mark.parametrize(
+        ("failure", "detail"),
+        [
+            (SpeechServerError("downloading its model"), "downloading its model"),
+            (CannotRunError("HEARING_BASE_URL missing"), "HEARING_BASE_URL missing"),
+            (_wrapped(SpeechServerError("not running")), "not running"),
+            (_wrapped(CannotRunError("no address")), "no address"),
+            (RuntimeError(SECRET), "Transcription failed"),
+            (_wrapped(AnsweredError(503, SECRET)), "Transcription failed"),
+        ],
+    )
+    def test_only_the_apps_own_words_are_the_answer(
+        self, client: TestClient, failure: Exception, detail: str
+    ) -> None:
+        service = MagicMock()
+        service.stt.transcribe = AsyncMock(side_effect=failure)
+        with patch("app.components.backend.api.ai.speech.ai_service", service):
+            response = client.post(
+                "/api/v1/ai/transcribe", files={"audio": ("a.wav", b"x")}
+            )
+
+        assert response.status_code == 503
+        assert response.json() == {"detail": detail}
 
 
 class TestAPreviewHeardOncePlaysAtOnce:

@@ -11,15 +11,14 @@ import logging
 import time
 from typing import Any, NamedTuple
 
-from app.core.speech_server import SpeechServerError
-
 from ..models import (
     MEDIA_TYPES,
-    CannotRunError,
+    REFUSALS,
     SpeechRequest,
     SpeechResult,
     SpeechTokens,
     TTSProvider,
+    causes,
     server_url,
     speech_format,
 )
@@ -77,11 +76,8 @@ def unsaid(exc: BaseException) -> str:
     (a server of yours that is not running too),
     or what the provider's answer means (``UNSAID``), found down the chain
     of causes; never the provider's text, which the log has."""
-    seen: set[int] = set()
-    cause: BaseException | None = exc
-    while cause is not None and id(cause) not in seen:
-        seen.add(id(cause))
-        if isinstance(cause, CannotRunError | SpeechServerError):
+    for cause in causes(exc):
+        if isinstance(cause, REFUSALS):
             return str(cause)
         if said := UNSAID.get(getattr(cause, "status_code", None) or 0):
             return said
@@ -89,7 +85,6 @@ def unsaid(exc: BaseException) -> str:
             return "The voice's provider did not answer in time."
         if isinstance(cause, ConnectionError):  # a speech server not running
             return "The voice's provider could not be reached."
-        cause = cause.__cause__
     return "The voice could not be made. The log says why."
 
 

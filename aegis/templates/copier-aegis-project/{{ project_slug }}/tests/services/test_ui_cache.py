@@ -95,7 +95,7 @@ async def test_the_cache_is_shown_or_why_it_cannot_be(
         entries=AsyncMock(**answer),
         stats=lambda: {"a": CacheStats(hits=9, misses=1, sets=2)},
     )
-    monkeypatch.setattr(ui_cache, "cache", kept)
+    monkeypatch.setattr(ui_cache, "get_cache", lambda: kept)
 
     view = await ui_cache.load()
 

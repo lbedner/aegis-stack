@@ -10,7 +10,7 @@ counted in the process that serves the page.
 
 from collections.abc import Iterable
 
-from app.core.cache import CacheEntry, CacheStats, cache, family
+from app.core.cache import CacheEntry, CacheStats, family, get_cache
 from app.core.formatting import format_bytes
 from app.core.key_family import KeyFamily
 from app.services.system import redis_keys
@@ -126,6 +126,7 @@ def summarize(
 
 async def load() -> CacheView:
     """The shared cache's view, or why it could not be read."""
+    cache = get_cache()
     try:
         entries, truncated = await cache.entries()
     except Exception as exc:  # noqa: BLE001 - shown on the page, logged by caller

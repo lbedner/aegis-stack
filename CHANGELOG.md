@@ -147,15 +147,17 @@
   again on every database stack. The `everything`
   stack also carries object storage and voice now: some queries repeat only
   where those meet other services, and no stack built the two together.
+- **A generated README credits Aegis Stack with a badge.** One "Powered by Aegis
+  Stack" badge, linked to https://aegis-stack.io, replaces the "Generated with"
+  line at the end. Delete the line if you do not want it (#2599).
 
 ### Fixed
 
-- **An answer written beside the last tool call on a call is no longer lost
-  when the next reply says nothing.** Words dropped beside a tool call are
-  held until the next reply; if that reply has no words and calls no tool,
-  they are cleaned like any answer, said, and kept in history. A reply with
-  words drops them, another tool call replaces them, and they are forgotten
-  when the caller speaks over her or asks something new (#2671).
+- **A generated README says where the worker, scheduler and blog are.** The
+  worker's tasks are under `app/components/worker/tasks`, the scheduler runs
+  as its own service, and posts are read at `/api/v1/blog/posts`. It named a
+  folder and a page that do not exist, and gave the worker the scheduler's
+  `tasks` commands (#2615).
 - **The health routes say which build answered.** `/health/detailed` and
   `/health/dashboard` always gave `version` "0.1.0" and the project name from
   the day it was generated. They now give the app's own name and its
@@ -616,6 +618,12 @@
   project does not have.
 - **The terminal chat opens in a LangChain project.** It asked for the
   Pydantic AI agent, which that project does not have.
+- **An answer written beside the last tool call on a call is no longer lost
+  when the next reply says nothing.** Words dropped beside a tool call are
+  held until the next reply; if that reply has no words and calls no tool,
+  they are cleaned like any answer, said, and kept in history. A reply with
+  words drops them, another tool call replaces them, and they are forgotten
+  when the caller speaks over her or asks something new (#2671).
 - **A caller who answers a live call in digits or another alphabet is
   answered.** "42." and "Да." were taken for a sound of thinking.
 - **A scheduled job's next run, days and timezone read right.** A run ahead in

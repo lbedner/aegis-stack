@@ -245,8 +245,8 @@ class Settings(
     # ``.env`` if 4x isn't enough — e.g. ``DEV_TOKEN_EXPIRE_MULTIPLIER=16``.
     DEV_TOKEN_EXPIRE_MULTIPLIER: int = 4
     REFRESH_TOKEN_EXPIRE_DAYS: Annotated[int, Configurable("service_auth", "Days before a session has to sign in again")] = 14
-    PASSWORD_RESET_EXPIRE_MINUTES: int = 60
-    EMAIL_VERIFICATION_EXPIRE_HOURS: int = 24
+    PASSWORD_RESET_EXPIRE_MINUTES: Annotated[int, Field(gt=0), Configurable("service_auth", "Minutes a password reset link lasts")] = 60
+    EMAIL_VERIFICATION_EXPIRE_HOURS: Annotated[int, Field(gt=0), Configurable("service_auth", "Hours an email verification link lasts")] = 24
 
     RATE_LIMIT_LOGIN_MAX: Annotated[int, Configurable("service_auth", "Sign-in attempts one address may make per window")] = 5
     RATE_LIMIT_LOGIN_WINDOW: Annotated[int, Configurable("service_auth", "Seconds the sign-in limit counts over")] = 60
@@ -526,10 +526,10 @@ class Settings(
     # POST /api/v1/payment/checkout request body does not provide success_url
     # or cancel_url. The built-in defaults point at the bundled HTML pages
     # served at /payment/success and /payment/cancel. Override for production.
-    PAYMENT_SUCCESS_URL: str = (
+    PAYMENT_SUCCESS_URL: Annotated[str, Configurable("service_payment", "Where Stripe sends the buyer after a successful checkout")] = (
         "http://localhost:8000/payment/success?session_id={CHECKOUT_SESSION_ID}"
     )
-    PAYMENT_CANCEL_URL: str = "http://localhost:8000/payment/cancel"
+    PAYMENT_CANCEL_URL: Annotated[str, Configurable("service_payment", "Where Stripe sends the buyer who cancels checkout")] = "http://localhost:8000/payment/cancel"
 {% endif %}
 {% if include_finance %}
     # Finance Service Configuration

@@ -188,6 +188,14 @@ class TestSections:
         ]
 
 
+class TestSettingsSection:
+    def test_the_settings_name_the_link_lifetimes(self, signed_in: TestClient) -> None:
+        """The reset and verification link lifetimes sit with the other limits."""
+        section = text(one(_get(signed_in, "settings"), "#settings"))
+        assert "PASSWORD_RESET_EXPIRE_MINUTES" in section
+        assert "EMAIL_VERIFICATION_EXPIRE_HOURS" in section
+
+
 class TestOverview:
     def test_figures_configuration_and_security(self, signed_in: TestClient) -> None:
         html = _get(signed_in)

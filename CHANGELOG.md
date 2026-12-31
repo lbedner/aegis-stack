@@ -48,6 +48,7 @@
   sent, and nothing reaches GitHub until it is approved. An app with the
   tracker now has the approval queue whatever else it was built with, and the
   terminal has `changes list`, `show`, `approve` and `reject`.
+- **The checkout return addresses and the reset and verification link lifetimes are on Overseer's Settings.** `PAYMENT_SUCCESS_URL` and `PAYMENT_CANCEL_URL` show on the Payment page, and `PASSWORD_RESET_EXPIRE_MINUTES` and `EMAIL_VERIFICATION_EXPIRE_HOURS` on the Auth page, where they can be saved like the other limits. Defaults are unchanged, and the two link lifetimes now refuse zero or less.
 - **A card is decided once.** Two approvals of one card at the same moment made
   its change twice on Postgres. The second now finds it decided.
 - **With no sign-in, an operator's change is approved only on the dev build.**

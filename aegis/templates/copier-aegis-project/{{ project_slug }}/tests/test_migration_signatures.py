@@ -283,17 +283,43 @@ class TestSchemaReflection:
         (("no_column", "absent", "locale"), False),
         (("foreign_key", "user", "org_id"), True),
         (("foreign_key", "user", "locale"), False),
+        (("index", "user", "ix_user_locale"), True),
+        (("index", "user", "ix_missing"), False),
+        (("column_type", "public.user", "locale", "VARCHAR"), True),
+        (("column_type", "public.user", "locale", "integer"), False),
+        (("no_table", "gone"), True),
+        (("no_table", "user"), False),
+        (("any", ("table", "absent"), ("column", "user", "locale")), True),
+        (("any", ("table", "absent"), ("column", "user", "nope")), False),
     ],
     ids=str,
 )
 def test_every_signature_form_is_decided_from_reflected_facts(
-    signature: tuple[str, ...], satisfied: bool
+    signature: tuple[object, ...], satisfied: bool
 ) -> None:
     facts, conn = _reflected(
         'CREATE TABLE "user" (id INTEGER PRIMARY KEY, '
-        "org_id INTEGER REFERENCES org(id), locale TEXT)"
+        "org_id INTEGER REFERENCES org(id), locale VARCHAR(20))",
+        'CREATE INDEX ix_user_locale ON "user" (locale)',
     )
     assert _recovery()._signature_satisfied(signature, facts, conn) is satisfied
+
+
+def test_a_column_type_ignores_case_and_length_but_not_the_name() -> None:
+    facts, conn = _reflected(
+        'CREATE TABLE "user" (id INTEGER PRIMARY KEY, locale VARCHAR(20), payload JSON)'
+    )
+    satisfied = _recovery()._signature_satisfied
+    assert satisfied(("column_type", "user", "locale", "varchar(40)"), facts, conn)
+    assert not satisfied(("column_type", "user", "payload", "jsonb"), facts, conn)
+
+
+def test_no_table_is_unproven_when_the_database_is_empty() -> None:
+    facts, conn = _reflected()
+    assert facts.tables == set()
+    assert (
+        _recovery()._signature_satisfied(("no_table", "gone"), facts, conn) is False
+    )
 
 
 class TestRevisionOrder:

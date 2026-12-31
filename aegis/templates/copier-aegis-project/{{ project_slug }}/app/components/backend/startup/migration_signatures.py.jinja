@@ -30,6 +30,13 @@ Forms:
   row (data-only migrations, e.g. finance_auth_link's user 0). Schema
   objects cannot prove a data revision ran; stamping one on a persisted
   volume would skip its INSERT.
+- ``("index", table, name)`` - the table has an index of that name.
+- ``("column_type", table, column, type)`` - the column's reflected type
+  has that name, compared without case or length. ``jsonb`` does not
+  satisfy ``json``.
+- ``("no_table", table)`` - the table is gone and the database has other
+  tables. An empty database proves nothing.
+- ``("any", sig, sig, ...)`` - one of the listed signatures holds.
 """
 
 SERVICE_MIGRATION_SIGNATURES: dict[str, tuple[str, ...]] = {

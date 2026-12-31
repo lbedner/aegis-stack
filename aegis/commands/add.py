@@ -22,13 +22,11 @@ from ..constants import (
     ComponentNames,
     Messages,
     StorageBackends,
-    WorkerBackends,
 )
 from ..core import project_deps
 from ..core.component_utils import (
     extract_base_component_name,
     extract_base_service_name,
-    extract_engine_info,
     split_bracket_list,
 )
 from ..core.components import COMPONENTS, CORE_COMPONENTS
@@ -42,12 +40,13 @@ from ..core.option_spec import (
     is_spec_with_options,
     multi_values,
     parse_options,
+    variant_answers,
 )
 from ..core.plugins.discovery import discover_plugins
 from ..core.plugins.naming import dist_name
 from ..core.plugins.spec import PluginSpec
 from ..core.project_map import render_project_map
-from ..core.selection import typed
+from ..core.selection import TYPED_AXES, typed
 from ..core.services import SERVICES
 from ..core.stack_rules import component_option_answers, idle_inference_rule
 from ..core.version_compatibility import validate_version_compatibility
@@ -460,29 +459,6 @@ def add_command(
     selected_components = parse_comma_separated_list(components, "component")
     components_raw = selected_components  # Keep for bracket syntax parsing
 
-    # Parse bracket syntax for the scheduler backend (e.g. "scheduler[sqlite]")
-    # and the worker backend (e.g. "worker[dramatiq]"). Bracket syntax takes
-    # precedence over the --backend flag.
-    worker_backend: str | None = None
-    for comp in components_raw:
-        try:
-            base_name = extract_base_component_name(comp)
-            if base_name == ComponentNames.SCHEDULER:
-                engine = extract_engine_info(comp)
-                if engine:
-                    if backend and backend != engine:
-                        brand.warn(
-                            t("add.bracket_override", engine=engine, backend=backend)
-                        )
-                    backend = engine
-            elif base_name == ComponentNames.WORKER:
-                engine = extract_engine_info(comp)
-                if engine:
-                    worker_backend = engine
-        except ValueError as e:
-            brand.error(t("add.invalid_format", error=e), err=True)
-            raise typer.Exit(1)
-
     # Extract base component names for validation (removes bracket syntax)
     base_components = []
     for comp in selected_components:
@@ -504,11 +480,7 @@ def add_command(
 
         # Resolve dependencies
         resolved_components = DependencyResolver.resolve_dependencies(base_components)
-
-        # Show dependency resolution
         auto_added = DependencyResolver.get_missing_dependencies(base_components)
-        if auto_added:
-            typer.echo(t("add.auto_added_deps", deps=", ".join(auto_added)))
 
     except typer.Exit:
         raise
@@ -525,22 +497,40 @@ def add_command(
 
     # A component that declares options (``inference[docker]``) records each
     # option's answer; a bare name records the defaults (the engine: the
-    # project's local AI provider's).
+    # project's local AI provider's). Scheduler and worker brackets are read
+    # through ``typed`` like the rest; an explicit bracket wins over
+    # ``--backend`` for the scheduler.
     providers = multi_values(existing_answers.get(AnswerKeys.AI_PROVIDERS))
     option_answers: dict[str, dict[str, str]] = {}
     requested: dict[str, str] = {}
+    worker_backend: str | None = None
     for comp in components_raw:
         base = extract_base_component_name(comp)
         requested[base] = comp
         try:
-            # The scheduler's and the worker's brackets are checked where
-            # their backends are.
-            if base not in (ComponentNames.SCHEDULER, ComponentNames.WORKER):
-                parse_options(comp, typed(COMPONENTS[base]))
+            typed_spec = typed(COMPONENTS[base])
+            parse_options(comp, typed_spec)
+            explicit = variant_answers(comp, typed_spec)
+            if base == ComponentNames.SCHEDULER and (
+                engine := explicit.get(AnswerKeys.SCHEDULER_BACKEND)
+            ):
+                if backend and backend != engine:
+                    brand.warn(
+                        t("add.bracket_override", engine=engine, backend=backend)
+                    )
+                backend = engine
+            elif base == ComponentNames.WORKER and (
+                chosen := explicit.get(AnswerKeys.WORKER_BACKEND)
+            ):
+                worker_backend = chosen
             option_answers[base] = component_option_answers(comp, providers)
         except ValueError as e:
             brand.error(t("add.invalid_format", error=e), err=True)
             raise typer.Exit(1) from e
+
+    # Show dependency resolution only after every bracket option validates.
+    if auto_added:
+        typer.echo(t("add.auto_added_deps", deps=", ".join(auto_added)))
 
     # Check which components are already enabled. A bracket request on one
     # that changes an answer (``inference[llamacpp]`` on an Ollama project)
@@ -589,18 +579,14 @@ def add_command(
         # Use explicit backend flag/bracket syntax if provided, otherwise detect
         scheduler_backend = backend or detect_scheduler_backend(components_to_add)
 
-        # Validate backend (memory, sqlite, postgres)
-        valid_backends = [
-            StorageBackends.MEMORY,
-            StorageBackends.SQLITE,
-            StorageBackends.POSTGRES,
-        ]
-        if scheduler_backend not in valid_backends:
+        # Validate backend against the scheduler's typed axis choices
+        scheduler_backends = TYPED_AXES[ComponentNames.SCHEDULER].choices
+        if scheduler_backend not in scheduler_backends:
             brand.error(
                 t("add.invalid_scheduler_backend", backend=scheduler_backend), err=True
             )
             typer.echo(
-                f"   {t('add.valid_backends', options=', '.join(valid_backends))}",
+                f"   {t('add.valid_backends', options=', '.join(scheduler_backends))}",
                 err=True,
             )
             raise typer.Exit(1)
@@ -681,11 +667,6 @@ def add_command(
     # (e.g. "worker[dramatiq]"); without this the add path falls back to the
     # copier default (arq) and silently ignores the chosen backend.
     if ComponentNames.WORKER in components_to_add and worker_backend:
-        if worker_backend not in WorkerBackends.ALL:
-            brand.error(
-                t("add.invalid_worker_backend", backend=worker_backend), err=True
-            )
-            raise typer.Exit(1)
         update_data[AnswerKeys.WORKER_BACKEND] = worker_backend
 
     def tables_new_in(answers: dict[str, Any]) -> bool:

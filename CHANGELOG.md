@@ -9,6 +9,11 @@
 
 ### Added
 
+- **An app's own users can choose the model that answers them.** List the ids
+  they may pick in `AI_USER_MODELS`, and save a choice with `set_user_model`.
+  A signed-in user's turns on the app's own chat page then run on it, and are
+  priced at it. The install's model, guests and Overseer's chat are unchanged.
+  See [the LLM catalog](https://docs.aegis-stack.io/services/ai/llm-catalog/).
 - **GitHub says when something changes, in place of being asked.** Add a webhook
   to a repo and the tracker reads it within seconds of an issue, milestone or
   pull request changing there, and an open Tracker page shows it. One route,
@@ -142,15 +147,17 @@
   again on every database stack. The `everything`
   stack also carries object storage and voice now: some queries repeat only
   where those meet other services, and no stack built the two together.
+- **A generated README credits Aegis Stack with a badge.** One "Powered by Aegis
+  Stack" badge, linked to https://aegis-stack.io, replaces the "Generated with"
+  line at the end. Delete the line if you do not want it (#2599).
 
 ### Fixed
 
-- **A hearing server error says why instead of only "speaches stopped".**
-  `ServerSTTProvider.transcribe` now raises `SpeechServerError` naming the
-  hearing server and a one-line reason from the response body (capped at 200
-  characters, falling back to the HTTP status code) whenever the server answers
-  with an error status, while keeping model-download notices ahead of the body
-  and leaving unreachable servers as `RuntimeError` (#2665).
+- **A generated README says where the worker, scheduler and blog are.** The
+  worker's tasks are under `app/components/worker/tasks`, the scheduler runs
+  as its own service, and posts are read at `/api/v1/blog/posts`. It named a
+  folder and a page that do not exist, and gave the worker the scheduler's
+  `tasks` commands (#2615).
 - **The health routes say which build answered.** `/health/detailed` and
   `/health/dashboard` always gave `version` "0.1.0" and the project name from
   the day it was generated. They now give the app's own name and its
@@ -163,6 +170,11 @@
 - **The Meetings page no longer puts its list below a whole month.** Under the
   send form, the calendar and the meetings the bot was sent to are now a tab
   each: Calendar, shown first, and Activity (#2674).
+- **`aegis add` checks `scheduler[...]` and `worker[...]` against the same
+  backend choices as `aegis init`.** Invalid backends like `scheduler[bogus]`
+  and `worker[bogus]` are now refused with `aegis init`'s message before
+  anything is printed as added or written, and `--backend` is checked against
+  the same choices (#2707).
 - **`aegis add` refuses an option a component does not take.** `redis[foo]` and
   `database[bogus]` added the component as if the brackets were not there. They
   are now refused with the reason `aegis init` gives.
@@ -182,6 +194,12 @@
   failure and timeout lines, so a silent `httpx.ReadTimeout("")` always
   names the exception type.
 - Overseer shows Valkey's name and version on the Clients tile and Version row (#2621).
+- **A hearing server error says why instead of only "speaches stopped".**
+  `ServerSTTProvider.transcribe` now raises `SpeechServerError` naming the
+  hearing server and a one-line reason from the response body (capped at 200
+  characters, falling back to the HTTP status code) whenever the server answers
+  with an error status, while keeping model-download notices ahead of the body
+  and leaving unreachable servers as `RuntimeError` (#2665).
 - **A call on separate hearing, thinking and speaking models answers at the
   agent's temperature.** Only the reply cap was sent, so the same agent answered
   at its own temperature typed and at the model's default on a call (#2620).

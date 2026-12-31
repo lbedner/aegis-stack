@@ -177,8 +177,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
     ),
     "worker": ComponentSpec(
         readme=ReadmeWiring(
-            reach="`make logs-worker`; tasks under app/worker, CLI group `tasks`",
-            cli_groups=["tasks"],
+            reach="`make logs-worker`; tasks under app/components/worker/tasks",
             env_groups=["WORKER SETTINGS"],
         ),
         name="worker",
@@ -283,7 +282,8 @@ COMPONENTS: dict[str, ComponentSpec] = {
     ),
     "scheduler": ComponentSpec(
         readme=ReadmeWiring(
-            reach="Runs in-process; jobs listed on the dashboard",
+            reach="Runs as its own service; jobs listed on the dashboard",
+            cli_groups=["tasks"],
             env_groups=["COMPONENT SETTINGS"],
         ),
         name="scheduler",

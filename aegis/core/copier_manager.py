@@ -242,6 +242,10 @@ def generate_with_copier(
             AnswerKeys.PAYMENT_PROVIDER, PaymentProviders.DEFAULT
         ),
     }
+    for key in (AnswerKeys.FINANCE_PLAID, AnswerKeys.FINANCE_SNAPTRADE):
+        if key in template_context:
+            copier_data[key] = template_context[key]
+
     # Any other component option (``secrets[database]`` -> secrets_backend);
     # the keys resolved explicitly above keep their values.
     for key, value in template_gen.option_answers().items():

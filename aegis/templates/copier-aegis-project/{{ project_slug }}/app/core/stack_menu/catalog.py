@@ -252,6 +252,14 @@ SERVICES: dict[str, Spec] = {
         name="finance",
         required_components=["backend", "database", "scheduler"],
         recommended_components=["worker"],
+        options=[
+            OptionSpec(
+                name="providers",
+                mode=OptionMode.MULTI,
+                choices=["plaid", "snaptrade"],
+                default=["plaid", "snaptrade"],
+            ),
+        ],
     ),
     "documents": Spec(
         name="documents",

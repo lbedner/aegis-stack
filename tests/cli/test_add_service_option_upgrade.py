@@ -208,12 +208,14 @@ def _asked(
     answers: dict[str, Any],
 ) -> tuple[str, list[dict[str, Any]]]:
     """``add-service services`` on a project of ``answers`` alone, its updater
-    stood in for: what was said, and what each ``ai`` add was given."""
+    stood in for: what was said, and what each add of the (first) one was
+    given."""
     updater = MagicMock()
     monkeypatch.setattr("aegis.commands.add_service.ManualUpdater", updater)
     result = run_on(repo(answers_only(tmp_path, **answers)), "add-service", services)
     adds = updater.return_value.add_component.call_args_list
-    given = [call.args[1] for call in adds if call.args[0] == "ai"]
+    asked = services.partition("[")[0]
+    given = [call.args[1] for call in adds if call.args[0] == asked]
     return result.stdout + result.stderr, given
 
 
@@ -275,6 +277,9 @@ def test_what_the_project_cannot_do_is_refused(
             "ai[embed_in_process,rag],ai[voice]",
             [{"ai_rag": True, "ai_voice": None}, {"ai_rag": None, "ai_voice": True}],
         ),
+        # The providers its brackets name; both with none.
+        ({}, "finance[plaid]", [{"finance_plaid": True, "finance_snaptrade": False}]),
+        ({}, "finance", [{"finance_plaid": True, "finance_snaptrade": True}]),
     ],
 )
 def test_what_the_project_can_do_is_added(

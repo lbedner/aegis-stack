@@ -93,6 +93,9 @@
   a commit: on SQLite every other write waits as long. Work started as a task,
   and objects with no type hint, are not followed. `patterns check --strict`
   refuses a new one; those a project already has are known debt.
+- Choose a single finance provider with `aegis init my-app --services "finance[plaid]"`
+  or `"finance[snaptrade]"`; `aegis add-service` takes the same brackets. Plain
+  `finance` still enables both.
 - **Every CLI command is tested to answer `--help`,** a new one as it is added.
 - **A project's own tests are written that way too,** a fifth fewer of them with
   none flagged as weak: repeats became one table, routes and reads come from

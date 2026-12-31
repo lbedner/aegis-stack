@@ -145,6 +145,10 @@
 
 ### Fixed
 
+- **The health routes say which build answered.** `/health/detailed` and
+  `/health/dashboard` always gave `version` "0.1.0" and the project name from
+  the day it was generated. They now give the app's own name and its
+  `BUILD_ID`, "dev" where nothing was deployed (#2611).
 - **A revision that adds an index or changes a column type can be recognized
   as already applied.** Startup could prove a table, a column, a missing
   column, a foreign key, or a row. An index, a column type, or a dropped

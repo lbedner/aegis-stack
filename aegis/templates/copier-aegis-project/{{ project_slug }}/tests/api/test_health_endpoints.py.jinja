@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.components.backend.api import health
+from app.core.config import settings
 from app.services.system import ComponentStatus, ComponentStatusType, SystemStatus
 {%- if include_worker %}
 from tests._fake_redis import FakeRedis
@@ -54,13 +55,20 @@ def walked(monkeypatch: pytest.MonkeyPatch) -> SystemStatus:
     return status
 
 
+@pytest.fixture
+def named(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deployed app: its settings name it and the build it runs."""
+    monkeypatch.setattr(settings, "PROJECT_NAME", "shop")
+    monkeypatch.setattr(settings, "BUILD_ID", "4f2a9c1")
+
+
 def test_detailed_health_tells_the_whole_tree_and_counts_it(
-    client: TestClient, walked: SystemStatus
+    client: TestClient, walked: SystemStatus, named: None
 ) -> None:
     """A warning is not healthy, and not "unhealthy" either."""
     told = client.get("/health/detailed").json()
 
-    assert told.pop("service") and told.pop("version")
+    assert (told.pop("service"), told.pop("version")) == ("shop", "4f2a9c1")
     assert told.pop("components")["aegis"] == walked.components["aegis"].model_dump(
         mode="json"
     )
@@ -80,11 +88,11 @@ def test_detailed_health_tells_the_whole_tree_and_counts_it(
 
 
 def test_the_dashboard_is_told_the_status_its_parts_and_their_counts(
-    client: TestClient, walked: SystemStatus
+    client: TestClient, walked: SystemStatus, named: None
 ) -> None:
     told = client.get("/health/dashboard").json()
 
-    assert told["service"] and told["version"]
+    assert (told["service"], told["version"]) == ("shop", "4f2a9c1")
     assert told["status"] == "warning"
     assert told["dashboard_data"] == {
         "overall_status": {

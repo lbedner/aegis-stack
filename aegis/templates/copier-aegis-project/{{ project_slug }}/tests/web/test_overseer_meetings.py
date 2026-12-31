@@ -11,12 +11,13 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.components.web_frontend import overseer_meetings
 from app.core.discovery import present
 from app.services.meetings.domains.people.participants import keep_heard
-from app.services.meetings.models import MeetingStatus, Notes
-from app.services.meetings.service import MeetingsService
+from app.services.meetings.models import NOT_DONE, MeetingStatus, Notes
+from app.services.meetings.service import MeetingsService, transition
 from tests._meetings import (
     MEET,
     OTHER,
     THEIRS,
+    a_meeting,
     docs_meeting,
     ended,
     hold_the_bot,
@@ -135,6 +136,34 @@ async def test_a_long_call_is_read_a_tab_at_a_time(
         ["notes"],
     )
     assert _tabs(at_hit)[1] == ["transcript"]
+
+
+@pytest.mark.parametrize(
+    ("status", "said", "tone"),
+    [
+        (MeetingStatus.MISSED, "Missed", "warn"),
+        (MeetingStatus.CUT_OFF, "Cut off", "warn"),
+        (MeetingStatus.FAILED, "Failed", "error"),
+    ],
+)
+async def test_only_a_meeting_that_broke_is_red(
+    overseer: TestClient,
+    async_db_session: AsyncSession,
+    status: MeetingStatus,
+    said: str,
+    tone: str,
+) -> None:
+    meeting_id = await a_meeting(async_db_session)
+    await transition(
+        async_db_session, meeting_id, status, from_=NOT_DONE, reason="Why it ended"
+    )
+
+    html = page_html(overseer, f"{PARTIALS}/{meeting_id}/drawer")
+
+    badge = one(html, "[data-status] [data-tone]")
+    assert (text(badge), badge.get("data-tone")) == (said, tone)
+    why = one(html, "#meeting-body [role=alert]")
+    assert (text(why), why.get("data-tone")) == ("Why it ended", tone)
 
 
 async def test_a_meeting_the_bot_left_reads_as_done_not_greyed_out(

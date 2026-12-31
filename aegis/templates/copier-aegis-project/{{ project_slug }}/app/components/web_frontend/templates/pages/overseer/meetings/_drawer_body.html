@@ -21,7 +21,7 @@
       {% if can_delete %}{{ action("Delete", hx_dialog(base ~ "/confirm-delete", "data-write"), "danger") }}{% endif %}
     </span>
   </div>
-  {{ failure(meeting) }}
+  {{ failure(meeting, status.tone) }}
   {{ facts([
     ("On Meet", steps and bot_steps(steps)),
     ("Bot", meeting.bot_name),

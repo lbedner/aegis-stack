@@ -1,10 +1,10 @@
 """The bot's run as kept on its meeting row: every status change, the
-heartbeat that tells a live run from a stopped one, failing the runs that
+heartbeat that tells a live run from a stopped one, ending the runs that
 stopped, the captions as transcript lines, and what it did on the page.
 Each commits (a run holds no session across a slow browser step), then
 announces the meeting (``domains.changes``) where a page shows it."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -17,7 +17,6 @@ from app.services.meetings.domains.moments import service as moments
 from app.services.meetings.domains.moments.detectors import Before
 from app.services.meetings.domains.people import participants
 from app.services.meetings.models import (
-    IN_PROGRESS,
     Caption,
     Meeting,
     MeetingBotStep,
@@ -38,20 +37,25 @@ async def transition(
     *,
     from_: tuple[MeetingStatus, ...],
     reason: str | None = None,
+    left_at: datetime | None = None,
 ) -> bool:
     """Move a meeting to ``to`` only from one of ``from_``, in one statement,
     and say whether it moved. Every status change goes through here, so a
     leave request or a failure written by one process is never overwritten
     by a run in another. A move is a heartbeat too (``seen_at``): a run's
-    slow browser steps each sit between two moves or beats."""
+    slow browser steps each sit between two moves or beats. ``left_at`` is
+    when it was last in the call, where that is not now. One asked to leave
+    ends as left, never missed or cut off; a failure stays one."""
     now = utcnow()
     values: dict[str, Any] = {"status": to, "seen_at": now}
     if to == MeetingStatus.IN_CALL:
         values["joined_at"] = now
-    if to == MeetingStatus.LEFT:
-        values["left_at"] = now
-    if to == MeetingStatus.FAILED:
-        values["failure_reason"] = None if reason is None else fitted(reason)
+    if to in (MeetingStatus.LEFT, MeetingStatus.CUT_OFF):
+        values["left_at"] = left_at or now
+    if reason is not None:
+        values["failure_reason"] = fitted(reason)
+    if to in (MeetingStatus.MISSED, MeetingStatus.CUT_OFF):
+        values |= queries.unless_leaving(to.value, values.get("failure_reason"))
     moved = await queries.move(db, meeting_id, from_, values)
     await db.commit()
     if moved:
@@ -67,16 +71,26 @@ async def heartbeat(db: AsyncSession, meeting_id: int) -> str | None:
     return status
 
 
-async def fail_interrupted(db: AsyncSession) -> int:
+async def end_interrupted(db: AsyncSession) -> int:
     """A meeting whose run stopped beating (its process stopped) is over,
     and says why. A run another process is still in keeps beating, so it is
     left alone. Returns how many there were."""
     stale = utcnow() - timedelta(seconds=STALE_SECONDS)
-    failed = await queries.fail_stale(db, IN_PROGRESS, stale)
+    return await _announce(db, await queries.end_stopped(db, stale))
+
+
+async def stopped(db: AsyncSession, meeting_id: int, left_at: datetime | None) -> None:
+    """This run was stopped from outside: its meeting is over, at
+    ``left_at`` where that is not its last beat."""
+    ended = await queries.end_stopped(db, utcnow(), meeting_id, left_at)
+    await _announce(db, ended)
+
+
+async def _announce(db: AsyncSession, ended: list[int]) -> int:
     await db.commit()
-    if failed:
-        await changes.moved(*failed)
-    return len(failed)
+    if ended:
+        await changes.moved(*ended)
+    return len(ended)
 
 
 async def write_captions(

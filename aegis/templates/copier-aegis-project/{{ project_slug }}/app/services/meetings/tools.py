@@ -122,6 +122,8 @@ class MeetingBrief(BaseModel):
     # The day it was asked for (ISO).
     day: str
     status: str
+    # Why it ended so, where not by the call ending.
+    reason: str | None = absent()
     link: str
 
 
@@ -259,6 +261,7 @@ def _meeting_brief(meeting: Meeting, admin: bool) -> MeetingBrief:
         title=meeting.title or None,
         day=meeting.created_at.date().isoformat(),
         status=status_label(meeting.status),
+        reason=meeting.failure_reason,
         link=meeting_link(meeting.id, None, admin),  # type: ignore[arg-type]
     )
 

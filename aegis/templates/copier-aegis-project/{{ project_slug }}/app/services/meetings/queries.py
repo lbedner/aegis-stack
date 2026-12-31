@@ -7,12 +7,13 @@ from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, or_, update
+from sqlalchemy import case, func, or_, update
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.meetings.domains.notes import queries as notes_queries
 from app.services.meetings.models import (
+    IN_PROGRESS,
     CalendarEvent,
     Meeting,
     MeetingBotStep,
@@ -140,20 +141,49 @@ async def status_of(db: AsyncSession, meeting_id: int) -> str | None:
     return (await db.exec(query)).one_or_none()
 
 
-async def fail_stale(
-    db: AsyncSession, statuses: Iterable[MeetingStatus], seen_before: datetime
+def unless_leaving(status: Any, reason: Any) -> dict[str, Any]:
+    """A meeting ending as ``status``, for ``reason``; one asked to leave
+    left, whatever its run saw."""
+    leaving = col(Meeting.status) == MeetingStatus.LEAVING
+    return {
+        "status": case((leaving, MeetingStatus.LEFT.value), else_=status),
+        "failure_reason": case((leaving, None), else_=reason),
+    }
+
+
+async def end_stopped(
+    db: AsyncSession,
+    seen_before: datetime,
+    meeting_id: int | None = None,
+    left_at: datetime | None = None,
 ) -> list[int]:
-    """Fail every meeting in one of ``statuses`` whose run last beat before
-    ``seen_before`` (or never): their ids."""
+    """End every meeting in progress (or ``meeting_id`` alone) whose run last
+    beat before ``seen_before`` (or never): it stopped. Each ends as how far
+    it got (``MeetingStatus``), at ``left_at``, else its last beat. No run
+    beats for it now (``seen_at``), so none writes its notes. Their ids."""
+    never_in = col(Meeting.joined_at).is_(None)
+    seen_at = col(Meeting.seen_at)
+    stopped = "The app stopped, or the computer slept,"
     result = await db.exec(  # type: ignore[call-overload]
         update(Meeting)
         .where(
-            col(Meeting.status).in_(statuses),
-            or_(col(Meeting.seen_at).is_(None), col(Meeting.seen_at) < seen_before),
+            col(Meeting.status).in_(IN_PROGRESS),
+            or_(seen_at.is_(None), seen_at < seen_before),
+            *([] if meeting_id is None else [col(Meeting.id) == meeting_id]),
         )
         .values(
-            status=MeetingStatus.FAILED,
-            failure_reason="The app stopped during the meeting",
+            **unless_leaving(
+                case(
+                    (never_in, MeetingStatus.MISSED.value),
+                    else_=MeetingStatus.CUT_OFF.value,
+                ),
+                case(
+                    (never_in, f"{stopped} before the bot was in the call"),
+                    else_=f"{stopped} during the call",
+                ),
+            ),
+            left_at=case((never_in, None), else_=left_at or seen_at),
+            seen_at=None,
         )
         .returning(col(Meeting.id))
     )

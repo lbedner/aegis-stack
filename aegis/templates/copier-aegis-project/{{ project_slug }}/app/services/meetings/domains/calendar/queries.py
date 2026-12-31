@@ -99,6 +99,13 @@ async def one(
     return (await db.exec(query)).first()
 
 
+async def ends_at(db: AsyncSession, meeting_id: int) -> datetime | None:
+    """When the calendar the bot was sent from says this meeting ends; None
+    for one on no calendar."""
+    query = select(CalendarEvent.ends_at).where(CalendarEvent.meeting_id == meeting_id)
+    return (await db.exec(query)).first()
+
+
 async def speakers_on(db: AsyncSession, url: str) -> list[str]:
     """Everyone who spoke in a meeting on ``url``, by the name the call gave
     them."""

@@ -120,6 +120,12 @@
 
 ### Changed
 
+- **A meeting that did not go to plan says how.** One the bot never got into is
+  Missed, one the app stopped or the computer slept through is Cut off, and
+  Failed, in red, is only for something that broke. The reason says how long it
+  was held up, where it was, and a call cut off by a sleep no longer counts the
+  sleep in its length. Held up past the meeting's end on its calendar, the bot
+  does not knock.
 - **Open pages are told when something changes.** A meeting under way, a guide
   or a series being written, and the new-server form asked again every few
   seconds from the browser; a run's drawer and the meetings list were read
@@ -144,6 +150,11 @@
 
 ### Fixed
 
+- **A revision that adds an index or changes a column type can be recognized
+  as already applied.** Startup could prove a table, a column, a missing
+  column, a foreign key, or a row. An index, a column type, or a dropped
+  table stayed unproven, so the revision replayed over a schema that already
+  had it (#2714).
 - **The Meetings page no longer puts its list below a whole month.** Under the
   send form, the calendar and the meetings the bot was sent to are now a tab
   each: Calendar, shown first, and Activity (#2674).

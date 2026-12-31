@@ -17,7 +17,6 @@ from app.services.meetings.domains.bot.login import CALENDAR
 from app.services.meetings.domains.calendar.entries import (
     CANCELLED,
     CANNOT_JOIN,
-    MISSED,
     NO_LINK,
     UPCOMING,
     EventNotFoundError,
@@ -305,7 +304,7 @@ async def test_every_agents_calendar_between_two_days(
     assert [(e.starts_at.day, e.starts_at.hour, e.state) for e in week] == [
         (19, 9, MeetingStatus.REQUESTED),
         (20, 10, CANCELLED),
-        (21, 9, MISSED),
+        (21, 9, MeetingStatus.MISSED),
         (22, 13, NO_LINK),
         (23, 11, CANNOT_JOIN),
     ]

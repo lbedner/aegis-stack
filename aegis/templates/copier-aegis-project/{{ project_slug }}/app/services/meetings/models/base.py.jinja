@@ -33,7 +33,11 @@ class MeetingStatus(StrEnum):
     WAITING = "waiting"  # in the lobby, waiting to be admitted
     IN_CALL = "in_call"
     LEAVING = "leaving"  # asked to leave; the bot goes on its next look
+    # How it ended: in the call until it was over; never in it; in it when
+    # the app stopped or the computer slept; something broke.
     LEFT = "left"
+    MISSED = "missed"
+    CUT_OFF = "cut_off"
     FAILED = "failed"
 
 

@@ -55,12 +55,12 @@ def frame_html(frame: str) -> str:
 def on_session(app: FastAPI, session: Any) -> None:
     """Every route on ``session``, the test's own: what a route writes is
     what the test reads."""
-    from app.core.db import get_async_db
+    from app.components.web_frontend.overseer_access import overseer_db
 
     async def same_session() -> AsyncIterator[Any]:
         yield session
 
-    app.dependency_overrides[get_async_db] = same_session
+    app.dependency_overrides[overseer_db] = same_session
 
 
 def page_html(

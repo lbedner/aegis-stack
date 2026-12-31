@@ -2,6 +2,7 @@
 
 from collections.abc import Generator
 from datetime import UTC, datetime, timedelta
+from importlib.util import find_spec
 from typing import Any
 
 from fastapi import FastAPI
@@ -18,6 +19,12 @@ PAST = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
 # History must read on the request's own session: on SQLite a second one
 # waits on its write lock and fails "database is locked" (seen live).
 REQUEST_SESSION = object()
+
+# A scheduler that keeps its jobs in memory has no store to pause one in, nor
+# a run's log to open.
+needs_job_store = pytest.mark.skipif(
+    find_spec("app.services.scheduler") is None, reason="jobs are kept in memory"
+)
 
 METADATA: dict[str, Any] = {
     "total_tasks": 2,
@@ -88,6 +95,13 @@ def signed_in(
         yield client
 
 
+@pytest.fixture
+def stored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A scheduler that keeps its jobs and history, whatever this stack's does."""
+    monkeypatch.setattr(overseer_scheduler, "persistent", lambda: True)
+    monkeypatch.setattr(overseer_scheduler, "store_label", lambda: "SQLite store")
+
+
 def _get(client: TestClient, section: str = "", query: str = "") -> str:
     return page_html(client, "/overseer/components/scheduler", section, query)
 
@@ -156,6 +170,7 @@ class TestClock:
         row = one(html, "#scheduler-legend [data-job-id]")
         assert row.get("data-job-id") == slot.get("data-job-id")
 
+    @pytest.mark.usefixtures("stored")
     def test_history_draws_coloured_arcs_on_the_request_session(
         self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -171,7 +186,6 @@ class TestClock:
             }
 
         monkeypatch.setattr(overseer_scheduler, "load_job_stats", stats)
-        monkeypatch.setattr(overseer_scheduler, "persistent", lambda: True)
         html = _get(signed_in)
         arc = one(html, "#scheduler-clock path.clock__arc")
         assert "clock__arc--red" in arc.get("class")
@@ -252,18 +266,14 @@ class TestJobs:
             == "/overseer/components/scheduler/history?job=database_backup"
         )
 
+    @needs_job_store
     async def test_a_paused_job_shows_as_paused_and_can_be_run(
         self, app: FastAPI, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from datetime import datetime
-
+        from app.services.scheduler.models import ScheduledTask
         from app.services.scheduler.task_monitor import TaskHealthMonitor
 
         monitor = TaskHealthMonitor()
-        if not hasattr(monitor, "task_manager"):
-            pytest.skip("stored jobs exist only with a persistent scheduler")
-
-        from app.services.scheduler.models import ScheduledTask
 
         async def listed() -> list[ScheduledTask]:
             return [
@@ -321,6 +331,7 @@ class TestJobs:
 class TestJobDetail:
     """Each job's run stats and a way to its history, beyond the Flet modal."""
 
+    @pytest.mark.usefixtures("stored")
     def test_shows_run_stats_from_the_request_session(
         self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -338,7 +349,6 @@ class TestJobDetail:
             }
 
         monkeypatch.setattr(overseer_scheduler, "load_job_stats", stats)
-        monkeypatch.setattr(overseer_scheduler, "persistent", lambda: True)
         backup, heartbeat = select(_get(signed_in, "jobs"), "tr[data-detail]")
         facts = text(one(backup, "[data-stats]"))
         assert "12" in facts and "91.7%" in facts and "1.5s" in facts
@@ -365,6 +375,7 @@ class TestRunNow:
         )
 
 
+@pytest.mark.usefixtures("stored")
 class TestHistory:
     def test_rows_and_failed_detail(self, signed_in: TestClient) -> None:
         html = _get(signed_in, "history")
@@ -379,6 +390,7 @@ class TestHistory:
         assert "whitespace-normal" in job.get("class")
         assert "whitespace-nowrap" in status.get("class")
 
+    @needs_job_store
     def test_a_run_opens_into_what_it_logged(
         self, signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:

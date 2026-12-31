@@ -133,6 +133,7 @@ def test_only_the_detailed_report_has_what_each_part_measured() -> None:
     due = [
         {"name": "Backup", "next_run": "2026-01-02T03:04:00Z"},
         {"id": "sync", "next_run": None},
+        {"name": "Nightly", "next_run": "", "status": "paused"},
     ]
     counts = {"total_tasks": 3, "active_tasks": 2, "paused_tasks": 1}
     cache, scheduler = _part("cache"), _part("scheduler")
@@ -150,6 +151,7 @@ def test_only_the_detailed_report_has_what_each_part_measured() -> None:
         "Total: 3, Active: 2, Paused: 1",
         "Backup - Next: 2026-01-02 03:04 UTC",
         "sync - Next: Unknown",
+        "Nightly - Paused",
         "3.13.1",
     ]
     assert [text for text in measured if text not in detailed] == []

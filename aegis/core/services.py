@@ -1341,7 +1341,7 @@ SERVICES: dict[str, ServiceSpec] = {
     ),
     "blog": ServiceSpec(
         readme=ReadmeWiring(
-            reach="/api/v1/blog, posts at /blog, CLI group `blog`",
+            reach="/api/v1/blog, posts at /api/v1/blog/posts, CLI group `blog`",
             cli_groups=["blog"],
             first_steps=[
                 "Import Markdown posts: `uv run <project_slug> blog import <path>`"

@@ -9,9 +9,6 @@
 
 ### Added
 
-- Choose a single finance provider with `aegis init my-app --services "finance[plaid]"`
-  or `"finance[snaptrade]"`; `aegis add-service` takes the same brackets. Plain
-  `finance` still enables both.
 - **An app's own users can choose the model that answers them.** List the ids
   they may pick in `AI_USER_MODELS`, and save a choice with `set_user_model`.
   A signed-in user's turns on the app's own chat page then run on it, and are
@@ -95,6 +92,9 @@
   a commit: on SQLite every other write waits as long. Work started as a task,
   and objects with no type hint, are not followed. `patterns check --strict`
   refuses a new one; those a project already has are known debt.
+- Choose a single finance provider with `aegis init my-app --services "finance[plaid]"`
+  or `"finance[snaptrade]"`; `aegis add-service` takes the same brackets. Plain
+  `finance` still enables both.
 - **Every CLI command is tested to answer `--help`,** a new one as it is added.
 - **A project's own tests are written that way too,** a fifth fewer of them with
   none flagged as weak: repeats became one table, routes and reads come from
@@ -156,6 +156,11 @@
 
 ### Fixed
 
+- **A generated README says where the worker, scheduler and blog are.** The
+  worker's tasks are under `app/components/worker/tasks`, the scheduler runs
+  as its own service, and posts are read at `/api/v1/blog/posts`. It named a
+  folder and a page that do not exist, and gave the worker the scheduler's
+  `tasks` commands (#2615).
 - **The health routes say which build answered.** `/health/detailed` and
   `/health/dashboard` always gave `version` "0.1.0" and the project name from
   the day it was generated. They now give the app's own name and its

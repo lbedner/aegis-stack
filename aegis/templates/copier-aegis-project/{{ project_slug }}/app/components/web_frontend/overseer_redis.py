@@ -58,6 +58,10 @@ def keyspace_events(max_frames: int | None = None) -> AsyncIterator[str]:
     )
 
 
+def _server_version(meta: dict[str, Any]) -> str:
+    return f"{meta.get('server', 'Redis')} {meta.get('version', '')}".strip()
+
+
 def _figures(meta: dict[str, Any]) -> list[dict[str, Any]]:
     rate = float(meta.get("hit_rate_percent") or 0)
     return [
@@ -80,7 +84,7 @@ def _figures(meta: dict[str, Any]) -> list[dict[str, Any]]:
         {
             "label": "Clients",
             "value": meta.get("connected_clients", 0),
-            "caption": f"Redis {meta.get('version', '')}".strip(),
+            "caption": _server_version(meta),
         },
     ]
 
@@ -102,7 +106,7 @@ def _connection(meta: dict[str, Any]) -> list[tuple[str, Any]]:
     return [
         ("URL", display_url(str(meta.get("url", "Not configured")))),
         ("Database", meta.get("db")),
-        ("Version", meta.get("version")),
+        ("Version", _server_version(meta)),
         ("Connected", meta.get("connected_clients", 0)),
         ("Blocked", meta.get("blocked_clients", 0)),
         ("Total connections", meta.get("total_connections_received", 0)),

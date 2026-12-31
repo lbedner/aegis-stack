@@ -16,6 +16,7 @@ from aegis.core.selection import build_replay_command
         # In every project, so not named.
         (["backend", "frontend", "redis"], [], '--components "redis" '),
         (["backend"], ["blog"], '--services "blog" '),
+        ([], ["finance[plaid]"], '--services "finance[plaid]" '),
         (
             ["redis", "worker[taskiq]", "scheduler[postgres]", "database[postgres]"],
             ["auth[rbac]", "ai[memory,pydantic-ai,public,rag]"],

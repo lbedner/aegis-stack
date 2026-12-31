@@ -1449,6 +1449,14 @@ SERVICES: dict[str, ServiceSpec] = {
         name="finance",
         category=PartCategory.APP,
         order=80,
+        options=[
+            OptionSpec(
+                name="providers",
+                mode=OptionMode.MULTI,
+                choices=["plaid", "snaptrade"],
+                default=["plaid", "snaptrade"],
+            ),
+        ],
         docs_path="services/finance",
         marker_path="app/services/finance",
         description="Personal finance aggregation (accounts, transactions, net worth, import)",

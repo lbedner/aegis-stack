@@ -288,3 +288,27 @@ def test_an_engine_moves_when_the_user_asks(
 ) -> None:
     """Its models live outside the project."""
     assert variant_delta(asked, INFERENCE, holds, deliberate=True) == changes
+
+
+@pytest.mark.parametrize(
+    ("service", "plaid", "snaptrade"),
+    [
+        ("finance", True, True),
+        ("finance[plaid]", True, False),
+        ("finance[snaptrade]", False, True),
+        ("finance[plaid,snaptrade]", True, True),
+    ],
+)
+def test_finance_providers(service: str, plaid: bool, snaptrade: bool) -> None:
+    from aegis.core.template_generator import TemplateGenerator
+
+    context = TemplateGenerator(
+        "demo", [], selected_services=[service]
+    ).get_template_context()
+    assert context[AnswerKeys.FINANCE_PLAID] is plaid
+    assert context[AnswerKeys.FINANCE_SNAPTRADE] is snaptrade
+
+
+def test_unknown_finance_provider() -> None:
+    with pytest.raises(ValueError, match="bogus"):
+        parse_options("finance[bogus]", SERVICES["finance"])

@@ -290,6 +290,14 @@ PARTS: dict[str, Part] = {
         order=80,
         description="Personal finance aggregation (accounts, transactions, net worth, import)",
         experimental=True,
+        options=(
+            Option(
+                name="providers",
+                mode="multi",
+                choices=("plaid", "snaptrade"),
+                default=("plaid", "snaptrade"),
+            ),
+        ),
     ),
     "frontend": Part(
         kind="component",

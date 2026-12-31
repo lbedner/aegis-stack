@@ -9,6 +9,8 @@
 
 ### Added
 
+- Choose a single finance provider with `aegis init my-app --services "finance[plaid]"`
+  or `"finance[snaptrade]"`. Plain `finance` still enables both.
 - **GitHub says when something changes, in place of being asked.** Add a webhook
   to a repo and the tracker reads it within seconds of an issue, milestone or
   pull request changing there, and an open Tracker page shows it. One route,

@@ -502,7 +502,14 @@ MENU: dict[str, Any] = {
             "recommends": ["worker"],
             "requires_services": [],
             "conflicts": [],
-            "options": [],
+            "options": [
+                {
+                    "name": "providers",
+                    "mode": "multi",
+                    "choices": ["plaid", "snaptrade"],
+                    "default": ["plaid", "snaptrade"],
+                }
+            ],
             "docs": "https://docs.aegis-stack.io/services/finance/",
         },
         {

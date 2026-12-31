@@ -15,6 +15,10 @@ A personal finance ledger: accounts and their balances, transactions and what th
     make serve
     ```
 
+    To enable only one provider, use `--services "finance[plaid]"` or
+    `--services "finance[snaptrade]"`. Both `--services finance` and
+    `--services "finance[plaid,snaptrade]"` enable both providers.
+
     Finance requires the `backend`, `database` and `scheduler` components, and recommends `worker`. File import and manual accounts work with no third-party service at all; provider connections ride behind their own flags.
 
 ## What You Get

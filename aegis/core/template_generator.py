@@ -301,6 +301,18 @@ class TemplateGenerator:
         Returns:
             Dictionary containing all template variables
         """
+        finance_answers: dict[str, bool] = {}
+        for service in self.selected_services:
+            if extract_base_service_name(service) == AnswerKeys.SERVICE_FINANCE:
+                providers = parse_options(
+                    service, SERVICES[AnswerKeys.SERVICE_FINANCE]
+                )["providers"]
+                finance_answers = {
+                    AnswerKeys.FINANCE_PLAID: "plaid" in providers,
+                    AnswerKeys.FINANCE_SNAPTRADE: "snaptrade" in providers,
+                }
+                break
+
         # Store the originally selected components (without core)
         selected_only = [c for c in self.components if c not in CORE_COMPONENTS]
 
@@ -309,6 +321,7 @@ class TemplateGenerator:
             # -> ``secrets_backend``); keys set explicitly below win, so the
             # inference axes keep their own resolution.
             **self.option_answers(),
+            **finance_answers,
             "project_name": self.project_name,
             "project_slug": self.project_slug,
             "python_version": self.python_version,

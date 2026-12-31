@@ -32,6 +32,7 @@ from app.components.web_frontend.rendering import (
     templates,
     with_toast,
 )
+from app.core.visitor import is_guest_visitor
 from app.services.shared.deps import get_optional_owner_user_id
 
 NOTHING_HEARD = "Didn't catch anything. Try again, a little closer."
@@ -51,6 +52,14 @@ def _fragment(request: Request, name: str, **context: Any) -> HTMLResponse:
 
 def _audio(said: Any) -> Response:
     return Response(content=said.audio, media_type=said.media_type)
+
+
+def chooses_model(bound: ChatSurface, owner_user_id: int | None) -> bool:
+    """Whether this caller's turns answer on a model of their own choosing
+    (``AI_USER_MODELS``): a signed-in user of the app. A guest shares one
+    account with every other, and an operator picks the install's model."""
+    signed_in = owner_user_id is not None and not is_guest_visitor(bound.user)
+    return signed_in and not bound.operator_controls
 
 
 def live_sockets(
@@ -187,6 +196,7 @@ def chat_router(mount: ChatSurface, guard: Callable[..., Any]) -> APIRouter:
                 subject=bound.subject,
                 heard=turn.heard,
                 shown=True,  # the page draws a card under the answer it plays
+                own_model=chooses_model(bound, owner_user_id),
                 lifted=lifted,
             ),
             page=bound.page_at(turn.page),

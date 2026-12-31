@@ -195,6 +195,37 @@ my-app llm use llama3.1                  # → AI_PROVIDER=ollama
 my-app llm use my-custom-model --force
 ```
 
+### A model of a user's own
+
+By default everyone chats on the install's model, or on the one their agent
+pins. To let the app's own users choose, list the model ids they may pick in
+`.env`:
+
+```bash
+AI_USER_MODELS=["gpt-4o","claude-sonnet-4-20250514"]
+```
+
+Empty (the default), nobody picks. `set_user_model` saves a user's choice and
+`get_user_model` reads it, both from `app.services.ai.service`. Each takes your
+route's session (`db`), and you commit:
+
+```python
+result = await set_user_model(db, user.id, "gpt-4o")
+if not result.success:
+    print(result.message)  # not on the list, or its provider has no key
+
+await set_user_model(db, user.id, None)  # back to the agent's or the install's
+```
+
+- It applies to a signed-in user's turns on a chat page of the app's own (a
+  mount with `operator_controls=False`), ahead of the agent's own model. The
+  turn is priced at it, and the reply names it.
+- Guests have no choice: they all share one account, so do not call
+  `set_user_model` for one.
+- Overseer's chat, the API, the CLI, live calls and background jobs answer as
+  before.
+- A choice that has since left the list is ignored until it is back.
+
 ### llm info
 
 Show detailed model information:

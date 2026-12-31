@@ -418,6 +418,7 @@ class Settings(
     AI_EFFORT: str | None = None
     AI_TIMEOUT_SECONDS: Annotated[float, Field(gt=0), Configurable("service_ai", "Seconds the model has to answer")] = 120.0
     AI_CHAT_SHOW_CALLS: Annotated[bool, Configurable("service_ai", "Show each step's call in chat, not only what it is doing")] = True
+    AI_USER_MODELS: list[str] = []  # ids an app's own users may pick (llm-catalog.md)
     AI_CODE_MODE_MAX_SECONDS: float = 10.0  # run_code's sandbox (code-mode.md)
     AI_CODE_MODE_MAX_MEMORY_BYTES: int = 64 * 1024 * 1024
 {% if ai_backend != "memory" %}

@@ -98,6 +98,9 @@ When `LOGFIRE_TOKEN` is set, traces are sent to Logfire cloud. Without a token, 
 | `LOGFIRE_TOKEN` | - | Enables sending traces to Logfire cloud |
 | `LOGFIRE_READ_TOKEN` | - | Enables Query API analytics in the Overseer dashboard |
 | `LOGFIRE_PROJECT_URL` | - | Link to your Logfire project dashboard |
+| `LOGFIRE_SAMPLE_RATE` | `1.0` | Head sampling rate (`0.0` to `1.0`) passed to `logfire.SamplingOptions(head=...)` |
+| `LOGFIRE_EXCLUDED_URLS` | `/health/.*\|/dashboard/.*` | Regex of FastAPI routes excluded from tracing; set empty (`""`) to trace every route |
+| `LOGFIRE_AUTO_TRACE_MIN_MS` | `10` | Minimum span duration in milliseconds for `logfire.install_auto_tracing` (`0` traces every call) |
 
 Set these in your `.env` file:
 
@@ -106,7 +109,13 @@ Set these in your `.env` file:
 LOGFIRE_TOKEN=your-write-token
 LOGFIRE_READ_TOKEN=your-read-token
 LOGFIRE_PROJECT_URL=https://logfire.pydantic.dev/myorg/myproject
+# Optional tracing controls (e.g. for traced benchmarks or busy production stacks):
+# LOGFIRE_SAMPLE_RATE=0.1
+# LOGFIRE_EXCLUDED_URLS=
+# LOGFIRE_AUTO_TRACE_MIN_MS=0
 ```
+
+When running a traced benchmark (such as comparing ASGI engines under load), you typically lower `LOGFIRE_SAMPLE_RATE` to avoid saturating the span exporter, clear `LOGFIRE_EXCLUDED_URLS=` so `/health/*` endpoints are captured, and set `LOGFIRE_AUTO_TRACE_MIN_MS=0` so sub-10 ms handlers still emit spans.
 
 ## Component Integrations
 

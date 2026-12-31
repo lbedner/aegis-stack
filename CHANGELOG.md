@@ -9,6 +9,7 @@
 
 ### Added
 
+- **Logfire sampling, excluded routes, and auto-trace duration floor are now configurable.** Set `LOGFIRE_SAMPLE_RATE` (`0`–`1`, default `1.0`), `LOGFIRE_EXCLUDED_URLS` (default `/health/.*|/dashboard/.*`, empty excludes nothing), and `LOGFIRE_AUTO_TRACE_MIN_MS` (default `10`, `0` or more) without editing rendered middleware files.
 - **An app's own users can choose the model that answers them.** List the ids
   they may pick in `AI_USER_MODELS`, and save a choice with `set_user_model`.
   A signed-in user's turns on the app's own chat page then run on it, and are

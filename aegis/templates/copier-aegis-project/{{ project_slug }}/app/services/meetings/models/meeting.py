@@ -69,6 +69,11 @@ class Meeting(SQLModel, table=True):
         description="Seconds of audio the bot heard that no caption named",
     )
 
+    @property
+    def held_at(self) -> datetime:
+        """When the bot joined, or when it was asked to if it never joined."""
+        return self.joined_at or self.created_at
+
 
 class MeetingParticipant(SQLModel, table=True):
     """A person as one call named them while the bot was in it."""

@@ -5,6 +5,7 @@ meetings on one link, each theme citing every line it was said in, and
 metered. The model is pydantic-ai's ``TestModel``: what is under test is
 the plumbing, not the read of the series."""
 
+from datetime import datetime
 from typing import Any
 
 from pydantic_ai import capture_run_messages
@@ -14,7 +15,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.services.meetings.domains import changes
 from app.services.meetings.domains.series import themes
 from app.services.meetings.domains.series.service import THEMING, SeriesService
-from app.services.meetings.models import NoteItem, Notes, SeriesRecord
+from app.services.meetings.models import Meeting, NoteItem, Notes, SeriesRecord
 from tests._changes import announced
 from tests._meetings import OTHER, answering, ended, metering, prompt_of
 
@@ -51,10 +52,18 @@ async def test_read_from_the_notes_of_the_owners_meetings_on_the_link(
 ) -> None:
     """Each meeting's notes with the lines they cite, oldest first; another
     owner's meetings and another link's are not read."""
-    _, first = await _asked(async_db_session, 1, "Can I get the usage report?")
+    first_meeting, first = await _asked(
+        async_db_session, 1, "Can I get the usage report?"
+    )
     last, second = await _asked(async_db_session, 1, "Still no usage report.")
     await _asked(async_db_session, 2, "Another owner's call.")
     await _asked(async_db_session, 1, "Another call.", url=OTHER)
+    meeting = await async_db_session.get_one(Meeting, first_meeting)
+    meeting.created_at = datetime(2026, 12, 10)
+    meeting.joined_at = datetime(2026, 12, 16)
+    last_meeting = await async_db_session.get_one(Meeting, last)
+    last_meeting.created_at = datetime(2026, 12, 12)
+    await async_db_session.commit()
     answering(
         monkeypatch,
         {
@@ -67,6 +76,7 @@ async def test_read_from_the_notes_of_the_owners_meetings_on_the_link(
         assert await announced(themes.write_themes(last)) == {changes.MEETINGS}
 
     prompt = prompt_of(messages)
+    assert f"Meeting {first_meeting}, 16 Dec 2026" in prompt
     assert prompt.index("usage report?") < prompt.index("Still no usage report.")
     assert f"[{first}] Dana: Can I get the usage report?" in prompt
     assert "Another owner's call." not in prompt and "Another call." not in prompt

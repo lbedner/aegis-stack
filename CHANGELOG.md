@@ -158,6 +158,9 @@
 
 ### Fixed
 
+- Meeting briefs and series themes now use the day the bot joined, as Runner
+  does. If the bot never joined, they keep the day it was asked to join.
+
 - **A generated README says where the worker, scheduler and blog are.** The
   worker's tasks are under `app/components/worker/tasks`, the scheduler runs
   as its own service, and posts are read at `/api/v1/blog/posts`. It named a

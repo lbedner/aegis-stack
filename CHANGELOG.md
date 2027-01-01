@@ -7,6 +7,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **An import can change more than 32,000 transactions.** On SQLite, a CSV or QIF
+  file that changed more than that many already in the ledger failed with "too
+  many SQL variables", and nothing was imported (#2783).
+
 ## [0.24.0] - 2027-01-01
 
 ### Added

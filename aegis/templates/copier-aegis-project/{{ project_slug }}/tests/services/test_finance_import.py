@@ -38,6 +38,7 @@ from app.services.finance.adapters.importers.csv_profiles import UnknownCsvLayou
 from app.services.finance.adapters.importers.ofx import parse_ofx
 from app.services.finance.adapters.importers.plan import ImportPlan
 from app.services.finance.adapters.importers.qif import _parse_qif_date, parse_qif
+from app.services.finance.adapters.importers.queries import transactions_by_id
 from app.services.finance.models import (
     FinanceAccount,
     FinanceCategory,
@@ -1220,3 +1221,31 @@ async def test_a_file_is_parsed_off_the_event_loop(
     await entry(async_db_session, account, b"x", "a.qfx")
 
     assert seen and seen[0] is not threading.main_thread()
+
+
+async def test_any_number_of_edited_transactions_is_read(
+    svc: FinanceService, async_db_session: AsyncSession
+) -> None:
+    """More ids than a statement takes, with a row among the first, the middle
+    and the last of them."""
+    account = await seed_account(svc)
+    stored = {1, 20_000, 40_000}
+    async_db_session.add_all(
+        FinanceTransaction(
+            id=txn_id,
+            owner_user_id=1,
+            account_id=account.id,
+            source="manual",
+            amount=-100,
+            date_=date(2026, 1, 1),
+        )
+        for txn_id in stored
+    )
+    await async_db_session.flush()
+
+    with statements("SELECT") as selects:
+        found = await transactions_by_id(async_db_session, set(range(1, 40_001)))
+
+    assert set(found) == stored
+    # SQLite's own default: some builds of it take more and would not complain.
+    assert max(sql.count("?") for sql in selects) <= 32_766

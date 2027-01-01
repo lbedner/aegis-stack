@@ -111,18 +111,31 @@ async def transactions_by_id(
     return {row.id: row for row in (await db.exec(query)).all()}
 
 
+class DeletedTransactionKey(NamedTuple):
+    account_id: int
+    source: str
+    external_id: str | None
+    import_hash: str | None
+
+
 async def deleted_transactions_for_accounts(
     db: AsyncSession, account_ids: list[int] | set[int]
-) -> list[FinanceTransaction]:
-    """Soft-deleted rows on the touched accounts - their lane keys refuse
+) -> list[DeletedTransactionKey]:
+    """Keys of soft-deleted rows on the touched accounts - their lane keys refuse
     resurrection on re-import."""
     if not account_ids:
         return []
-    query = live(FinanceTransaction, None, with_deleted=True).where(
+    query = select(
+        FinanceTransaction.account_id,
+        FinanceTransaction.source,
+        FinanceTransaction.external_id,
+        FinanceTransaction.import_hash,
+    ).where(
+        *live_filters(FinanceTransaction, None, with_deleted=True),
         FinanceTransaction.account_id.in_(account_ids),
         FinanceTransaction.deleted_at.is_not(None),
     )
-    return list((await db.exec(query)).all())
+    return [DeletedTransactionKey(*row) for row in await db.exec(query)]
 
 
 async def tag_links_for_transaction(

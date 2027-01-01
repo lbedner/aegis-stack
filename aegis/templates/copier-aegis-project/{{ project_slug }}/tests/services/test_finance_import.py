@@ -1087,6 +1087,42 @@ class TestImportPreviewAndCategoryGuard:
         assert plan.rows_total == 8
 
 
+async def test_planning_does_not_load_deleted_transactions(
+    svc: FinanceService, async_db_session: AsyncSession
+) -> None:
+    await seed_account(svc, name="TOTAL CHECKING")
+    rows = [
+        _row(name="Coffee", account_key="TOTAL CHECKING"),
+        _row(name="Lunch", amount=-1200, account_key="TOTAL CHECKING"),
+    ]
+    await _ingest(async_db_session, rows, None)
+    ids = [txn.id for txn in await _ledger(svc)]
+    assert len(ids) == 2
+    await svc.soft_delete_transactions(ids, owner_user_id=1)
+    async_db_session.expunge_all()
+    loaded: list[FinanceTransaction] = []
+
+    def track_load(_session: Session, instance: object) -> None:
+        if isinstance(instance, FinanceTransaction) and instance.deleted_at is not None:
+            loaded.append(instance)
+
+    session = async_db_session.sync_session
+    event.listen(session, "loaded_as_persistent", track_load)
+    try:
+        plan = await imports.plan_transactions(
+            async_db_session,
+            owner_user_id=1,
+            parsed=rows[:1],
+            auto_create_accounts=True,
+        )
+    finally:
+        event.remove(session, "loaded_as_persistent", track_load)
+
+    assert [row.status for row in plan.rows] == ["skipped"]
+    assert "deleted" in (plan.rows[0].reason or "")
+    assert not loaded
+
+
 class TestWhatWasDeletedStaysDeleted:
     """Deleting is a standing decision: a later import of the same rows must
     not bring them back. Both dedup lanes are partial indexes on ``deleted_at

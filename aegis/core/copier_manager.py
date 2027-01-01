@@ -112,6 +112,461 @@ def is_git_repo(path: Path) -> bool:
     return (path / ".git").exists()
 
 
+def _render_copier_project(
+    copier_data: dict[str, Any],
+    output_dir: Path,
+    vcs_ref: str | None = None,
+    skip_llm_sync: bool = False,
+    dev_mode: bool = False,
+    reporter: "BuildReporter | None" = None,
+    template_path: str | None = None,
+) -> Path:
+    """Render a Copier project from prepared *copier_data* and run post-gen tasks."""
+    import shutil
+    import tempfile
+
+    project_slug = str(copier_data["project_slug"])
+
+    # Detect dev vs production mode for template sourcing
+    # - Dev mode (--dev flag): Use plain file path to read from working tree
+    # - Development: Use git+file:// URL to access local git repo at HEAD
+    # - Production (pip/uvx install): Use GitHub URL (no local git repo)
+    from .copier_updater import get_template_root, resolve_version_to_ref
+
+    template_root = get_template_root(template_path)
+
+    dev_template_dir: tempfile.TemporaryDirectory[str] | None = None
+
+    if dev_mode:
+        # Dev mode: read directly from working tree (uncommitted changes)
+        # WARNING: Projects generated in dev mode cannot be updated with aegis update
+        dev_template_dir = tempfile.TemporaryDirectory(prefix="aegis-template-dev-")
+        dev_template_root = Path(dev_template_dir.name)
+        shutil.copy2(template_root / "copier.yml", dev_template_root / "copier.yml")
+        template_subdir = Path("aegis") / "templates" / "copier-aegis-project"
+        shutil.copytree(
+            template_root / template_subdir,
+            dev_template_root / template_subdir,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"),
+        )
+        template_source = str(dev_template_root)
+        resolved_ref = None  # No version pinning in dev mode
+    elif is_git_repo(template_root):
+        # Development mode: local git repository available
+        # Always use git+file:// URL so projects are updatable
+        template_source = f"git+file://{template_root}"
+        if vcs_ref:
+            # Specific version requested - resolve to git reference
+            resolved_ref = resolve_version_to_ref(vcs_ref, template_root)
+        else:
+            # No version specified - use HEAD so project has valid _commit
+            # This is CRITICAL for aegis update to work properly
+            resolved_ref = "HEAD"
+    else:
+        # Production mode: installed via pip/uvx (no .git directory)
+        # Use GitHub URL for template source with CLI version as default ref
+        # This ensures CLI v0.4.1 uses template v0.4.1, not HEAD
+        template_source = GITHUB_TEMPLATE_URL
+        resolved_ref = vcs_ref if vcs_ref else version_to_git_tag(__version__)
+
+    # Store template version in answers for future reference
+    # This allows aegis update to show "v0.4.1" instead of commit hash
+    if resolved_ref is None:
+        # Dev mode - no version tracking
+        template_version = "dev"
+    elif resolved_ref.startswith("v"):
+        # Version tag (e.g., "v0.4.1") -> strip 'v' prefix
+        template_version = resolved_ref[1:]
+    else:
+        # Branch or commit hash - store as-is
+        template_version = resolved_ref
+
+    # Never pass private ``_`` keys to Copier.
+    render_data = {k: v for k, v in copier_data.items() if not str(k).startswith("_")}
+
+    # Generate project - Copier creates output_dir/project_slug via {{ project_slug }}/ wrapper
+    # NOTE: _tasks removed from copier.yml - we run them ourselves below
+    # Suppress Copier output unless --verbose flag is passed
+    if reporter is not None:
+        reporter.step("render", t("build.step.render"))
+    try:
+        run_copy(
+            template_source,
+            output_dir,  # Copier creates project_slug subdirectory from template
+            data=render_data,
+            answers_file=AnswerKeys.answers_path(project_slug),
+            defaults=True,  # Use template defaults, overridden by our explicit data
+            unsafe=False,  # No tasks in copier.yml anymore - we run them ourselves
+            vcs_ref=resolved_ref,  # Use specified version if provided
+            quiet=not is_verbose(),  # Silent unless --verbose
+        )
+    finally:
+        if dev_template_dir is not None:
+            dev_template_dir.cleanup()
+
+    # Copier creates the project in output_dir/project_slug
+    project_path = output_dir / project_slug
+
+    # Store template version in answers file for future reference
+    # Copier only writes fields defined in copier.yml, so we add this manually
+    # This allows 'aegis update' to show "v0.4.1" instead of commit hash
+    # Copier intermittently omits answers it considers "non-prompted" or
+    # otherwise computed (observed for ``include_insights``, conditional
+    # fields like ``worker_backend`` / ``scheduler_backend`` /
+    # ``auth_oauth``, etc.). Patch any ``copier_data`` key Copier dropped
+    # so downstream tooling (``aegis update``, ``aegis add-service``,
+    # shared-file re-rendering) sees the project's real state.
+    effective_data = dict(render_data)
+    answers_file = project_path / AnswerKeys.ANSWERS_FILENAME
+    if answers_file.exists():
+        answers = yaml.safe_load(answers_file.read_text(encoding="utf-8")) or {}
+
+        if template_version:
+            answers["_template_version"] = template_version
+
+        # Backfill any key Copier failed to persist. Specifically guards
+        # against ``add-service`` regenerating shared files like
+        # ``app/core/config.py`` with stale service flags (issue #686 —
+        # Failure B).
+        for key, value in render_data.items():
+            if key not in answers:
+                answers[key] = value
+
+        answers_file.write_text(
+            yaml.safe_dump(answers, default_flow_style=False), encoding="utf-8"
+        )
+        effective_data = answers
+
+    # Clean up unwanted component files based on selection
+    # This must happen BEFORE post-generation tasks (which run linting on the remaining files)
+    cleanup_components(project_path, effective_data)
+
+    # Sweep any empty .py stubs produced by whole-file Jinja gates
+    # (``{% if include_X %}...{% endif %}`` templates render as
+    # whitespace when the gate is False). Must precede the lint pass
+    # below; ``make fix`` chokes on modules referenced from
+    # ``__init__.py`` that are empty. See issue #686 — Failure A.
+    from .manual_updater import sweep_empty_stubs
+
+    swept = sweep_empty_stubs(project_path)
+    if swept:
+        verbose_print(f"   Swept {len(swept)} empty stub file(s)")
+
+    # Run post-generation tasks with explicit working directory control
+    # This ensures consistent behavior with Cookiecutter
+    include_ai = effective_data.get(AnswerKeys.AI, False)
+    database_engine = effective_data.get(
+        AnswerKeys.DATABASE_ENGINE, StorageBackends.SQLITE
+    )
+    ai_needs_migrations = include_ai is True and group_on(
+        AI_PERSISTENCE, effective_data
+    )
+    # Only run migrations automatically for SQLite (file-based, no server needed)
+    # PostgreSQL requires a running server, so skip auto-migration
+    is_sqlite = database_engine == StorageBackends.SQLITE
+    # One source of truth for "which services ship a migration": the same
+    # function that picks them, reading the same answers Copier rendered with.
+    # A hand-kept copy of those answers drifted twice (documents shipped no
+    # migration; RAG's knowledge tables folded into another service's).
+    services = get_services_needing_migrations(effective_data)
+    needs_migration_files = bool(services)
+    run_migrations = needs_migration_files and is_sqlite
+
+    # AI needs seeding when using persistence backend AND sqlite (postgres needs running server)
+    ai_needs_seeding = ai_needs_migrations and is_sqlite
+
+    # Type narrowing: python_version may be loaded as str or float (e.g. 3.13 from YAML)
+    python_version_value = effective_data.get("python_version")
+    python_version_str: str | None = (
+        str(python_version_value)
+        if isinstance(python_version_value, str | float | int)
+        and not isinstance(python_version_value, bool)
+        else None
+    )
+
+    # Skip LLM sync for postgres (requires running database server)
+    should_skip_llm_sync = skip_llm_sync or not is_sqlite
+
+    if reporter is not None:
+        reporter.done("render")
+
+    run_post_generation_tasks(
+        project_path,
+        include_migrations=run_migrations,
+        python_version=python_version_str,
+        seed_ai=ai_needs_seeding,
+        skip_llm_sync=should_skip_llm_sync,
+        project_slug=project_slug,
+        reporter=reporter,
+        migration_services=services,
+    )
+
+    # Initialize git repository for Copier updates
+    # Copier requires a git-tracked project to perform updates
+
+    try:
+        subprocess.run(
+            ["git", "init"],
+            cwd=project_path,
+            check=True,
+            capture_output=True,
+        )
+        ensure_commit_identity(project_path)
+        subprocess.run(
+            ["git", "add", "."],
+            cwd=project_path,
+            check=True,
+            capture_output=True,
+        )
+        # gc.auto=0: a plain commit may spawn a DETACHED background
+        # ``git gc --auto`` that keeps repacking .git/objects after this
+        # call returns — anything copying the fresh project (the test
+        # cache, user scripts) then races loose-object deletion. The
+        # user's own later git activity will gc normally.
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "gc.auto=0",
+                "commit",
+                "-m",
+                "Initial commit from Aegis Stack",
+            ],
+            cwd=project_path,
+            check=True,
+            capture_output=True,
+        )
+        verbose_print("Git repository initialized")
+    except subprocess.CalledProcessError as e:
+        print(f"Warning: Failed to initialize git repository: {e}")
+        print("Run 'git init && git add . && git commit' manually")
+
+    # Show docs/star links
+    typer.echo()
+    brand.muted(t("postgen.docs_link"))
+    typer.echo()
+    star = brand.accent_text("\u2605", bold=True)
+    typer.echo(
+        f"{star} {t('postgen.star_prompt')}\n  https://github.com/lbedner/aegis-stack"
+    )
+
+    # CRITICAL: Fix _src_path in .copier-answers.yml for future updates to work
+    try:
+        answers_file = project_path / AnswerKeys.ANSWERS_FILENAME
+        if answers_file.exists():
+            with open(answers_file, encoding="utf-8") as f:
+                answers = yaml.safe_load(f)
+
+            # Fix _src_path based on dev vs production mode
+            if is_git_repo(template_root):
+                answers["_src_path"] = f"git+file://{template_root}"
+            else:
+                answers["_src_path"] = GITHUB_TEMPLATE_URL
+
+            # Persist conditional auth fields (Copier may omit conditional
+            # questions from answers file when values are provided via data)
+            if effective_data.get(AnswerKeys.AUTH):
+                answers[AnswerKeys.AUTH_LEVEL] = effective_data.get(
+                    AnswerKeys.AUTH_LEVEL, "basic"
+                )
+                answers[AnswerKeys.AUTH_RBAC] = effective_data.get(
+                    AnswerKeys.AUTH_RBAC, False
+                )
+                answers[AnswerKeys.AUTH_ORG] = effective_data.get(
+                    AnswerKeys.AUTH_ORG, False
+                )
+
+            with open(answers_file, "w", encoding="utf-8") as f:
+                yaml.safe_dump(answers, f, default_flow_style=False, sort_keys=False)
+
+            # Commit the updated .copier-answers.yml
+            try:
+                subprocess.run(
+                    ["git", "add", AnswerKeys.ANSWERS_FILENAME],
+                    cwd=project_path,
+                    check=True,
+                    capture_output=True,
+                )
+                subprocess.run(
+                    [
+                        "git",
+                        "commit",
+                        "-m",
+                        "Fix .copier-answers.yml _src_path for template updates",
+                    ],
+                    cwd=project_path,
+                    check=True,
+                    capture_output=True,
+                )
+            except subprocess.CalledProcessError:
+                pass
+
+    except Exception:
+        pass
+
+    return project_path
+
+
+def _normalize_plugin_name(raw_name: str) -> str:
+    """Return the bare package name from a plugin name or PEP 508 requirement."""
+    import re
+
+    text = raw_name.strip()
+    if not text:
+        return ""
+    try:
+        from packaging.requirements import InvalidRequirement, Requirement
+
+        return Requirement(text).name
+    except (InvalidRequirement, ImportError):
+        return re.split(r"[\s;@\[<>=!~]", text, maxsplit=1)[0].strip()
+
+
+def extract_plugin_names(answers: dict[str, Any]) -> list[str]:
+    """Return ordered, deduplicated plugin names recorded under ``_plugins``."""
+    raw = answers.get("_plugins") or []
+    if not isinstance(raw, list):
+        return []
+    seen: set[str] = set()
+    names: list[str] = []
+    for item in raw:
+        name: str | None = None
+        if isinstance(item, dict):
+            raw_name = item.get("name")
+            if isinstance(raw_name, str) and raw_name.strip():
+                name = _normalize_plugin_name(raw_name)
+        elif isinstance(item, str) and item.strip():
+            name = _normalize_plugin_name(item)
+        if name and name not in seen:
+            seen.add(name)
+            names.append(name)
+    return names
+
+
+def load_answers_for_init(source: Path) -> tuple[Path, dict[str, Any], list[str]]:
+    """Resolve and load a saved ``.copier-answers.yml`` file or project directory.
+
+    Returns ``(answers_file_path, raw_answers_dict, plugin_names)``.
+    Raises ``FileNotFoundError`` when missing, ``OSError`` when unreadable,
+    ``yaml.YAMLError`` when malformed YAML, or ``ValueError`` when not a mapping.
+    """
+    answers_file = source / AnswerKeys.ANSWERS_FILENAME if source.is_dir() else source
+    if not answers_file.exists() or not answers_file.is_file():
+        raise FileNotFoundError(str(answers_file))
+
+    content = answers_file.read_text(encoding="utf-8")
+    raw = yaml.safe_load(content)
+    if not isinstance(raw, dict):
+        raise ValueError("Answers file must contain a YAML mapping")
+
+    return answers_file, raw, extract_plugin_names(raw)
+
+
+def _copier_question_types(
+    template_root: Path,
+    *,
+    vcs_ref: str | None = None,
+    dev_mode: bool = False,
+) -> dict[str, str | None] | None:
+    """Return ``{question_name: type_str}`` for non-private keys in ``copier.yml``.
+
+    Reads the schema from the same source Copier will render: working tree in
+    ``dev_mode``, git ref (``vcs_ref`` or ``HEAD``) for a local git repo, or
+    the installed ``copier.yml`` when no remote ``vcs_ref`` override is given.
+    """
+    raw_yaml: str | None = None
+    if dev_mode:
+        copier_yml = template_root / "copier.yml"
+        if copier_yml.is_file():
+            raw_yaml = copier_yml.read_text(encoding="utf-8")
+    elif is_git_repo(template_root):
+        from .copier_updater import resolve_version_to_ref
+
+        resolved_ref = (
+            resolve_version_to_ref(vcs_ref, template_root) if vcs_ref else "HEAD"
+        )
+        result = subprocess.run(
+            ["git", "show", f"{resolved_ref}:copier.yml"],
+            cwd=template_root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        if result.returncode == 0:
+            raw_yaml = result.stdout
+    elif vcs_ref is None:
+        copier_yml = template_root / "copier.yml"
+        if copier_yml.is_file():
+            raw_yaml = copier_yml.read_text(encoding="utf-8")
+
+    if raw_yaml is None:
+        return None
+    schema = yaml.safe_load(raw_yaml)
+    if not isinstance(schema, dict):
+        return None
+    return {
+        str(k): (v.get("type") if isinstance(v, dict) else None)
+        for k, v in schema.items()
+        if not str(k).startswith("_")
+    }
+
+
+def generate_with_copier_from_answers(
+    project_name: str,
+    raw_answers: dict[str, Any],
+    output_dir: Path,
+    vcs_ref: str | None = None,
+    skip_llm_sync: bool = False,
+    dev_mode: bool = False,
+    reporter: "BuildReporter | None" = None,
+    template_path: str | None = None,
+) -> Path:
+    """Generate a new project directly from a saved Copier answers mapping.
+
+    Only ``project_name``, ``project_slug``, and ``aegis_version`` are replaced;
+    keys starting with ``_`` and answers this template version no longer defines
+    are omitted, while newly added template questions take their defaults.
+    """
+    from .copier_updater import get_template_root
+
+    template_root = get_template_root(template_path)
+    question_types = _copier_question_types(
+        template_root, vcs_ref=vcs_ref, dev_mode=dev_mode
+    )
+
+    copier_data: dict[str, Any] = {}
+    for raw_key, value in raw_answers.items():
+        key = str(raw_key)
+        if key.startswith("_"):
+            continue
+        if question_types is not None and key not in question_types:
+            continue
+        if (
+            question_types is not None
+            and question_types[key] == "str"
+            and isinstance(value, int | float)
+            and not isinstance(value, bool)
+        ):
+            value = str(value)
+        copier_data[key] = value
+
+    project_slug = project_name.lower().replace(" ", "-").replace("_", "-")
+    copier_data["project_name"] = project_name
+    copier_data["project_slug"] = project_slug
+    copier_data["aegis_version"] = __version__
+
+    return _render_copier_project(
+        copier_data,
+        output_dir,
+        vcs_ref=vcs_ref,
+        skip_llm_sync=skip_llm_sync,
+        dev_mode=dev_mode,
+        reporter=reporter,
+        template_path=template_path,
+    )
+
+
 def generate_with_copier(
     template_gen: TemplateGenerator,
     output_dir: Path,
@@ -134,16 +589,7 @@ def generate_with_copier(
 
     Returns:
         Path to the generated project
-
-    Note:
-        This function uses the Copier template which is currently incomplete
-        (missing conditional _exclude patterns). Projects will include all
-        components regardless of selection until template is fixed.
     """
-    import shutil
-    import subprocess
-    import tempfile
-
     # Get template context from template generator
     template_context = template_gen.get_template_context()
 
@@ -251,292 +697,15 @@ def generate_with_copier(
     for key, value in template_gen.option_answers().items():
         copier_data.setdefault(key, value)
 
-    # Detect dev vs production mode for template sourcing
-    # - Dev mode (--dev flag): Use plain file path to read from working tree
-    # - Development: Use git+file:// URL to access local git repo at HEAD
-    # - Production (pip/uvx install): Use GitHub URL (no local git repo)
-    from .copier_updater import get_template_root, resolve_version_to_ref
-
-    template_root = get_template_root(template_path)
-
-    dev_template_dir: tempfile.TemporaryDirectory[str] | None = None
-
-    if dev_mode:
-        # Dev mode: read directly from working tree (uncommitted changes)
-        # WARNING: Projects generated in dev mode cannot be updated with aegis update
-        dev_template_dir = tempfile.TemporaryDirectory(prefix="aegis-template-dev-")
-        dev_template_root = Path(dev_template_dir.name)
-        shutil.copy2(template_root / "copier.yml", dev_template_root / "copier.yml")
-        template_subdir = Path("aegis") / "templates" / "copier-aegis-project"
-        shutil.copytree(
-            template_root / template_subdir,
-            dev_template_root / template_subdir,
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"),
-        )
-        template_source = str(dev_template_root)
-        resolved_ref = None  # No version pinning in dev mode
-    elif is_git_repo(template_root):
-        # Development mode: local git repository available
-        # Always use git+file:// URL so projects are updatable
-        template_source = f"git+file://{template_root}"
-        if vcs_ref:
-            # Specific version requested - resolve to git reference
-            resolved_ref = resolve_version_to_ref(vcs_ref, template_root)
-        else:
-            # No version specified - use HEAD so project has valid _commit
-            # This is CRITICAL for aegis update to work properly
-            resolved_ref = "HEAD"
-    else:
-        # Production mode: installed via pip/uvx (no .git directory)
-        # Use GitHub URL for template source with CLI version as default ref
-        # This ensures CLI v0.4.1 uses template v0.4.1, not HEAD
-        template_source = GITHUB_TEMPLATE_URL
-        resolved_ref = vcs_ref if vcs_ref else version_to_git_tag(__version__)
-
-    # Store template version in answers for future reference
-    # This allows aegis update to show "v0.4.1" instead of commit hash
-    if resolved_ref is None:
-        # Dev mode - no version tracking
-        copier_data["_template_version"] = "dev"
-    elif resolved_ref.startswith("v"):
-        # Version tag (e.g., "v0.4.1") -> strip 'v' prefix
-        copier_data["_template_version"] = resolved_ref[1:]
-    else:
-        # Branch or commit hash - store as-is
-        copier_data["_template_version"] = resolved_ref
-
-    # Generate project - Copier creates output_dir/project_slug via {{ project_slug }}/ wrapper
-    # NOTE: _tasks removed from copier.yml - we run them ourselves below
-    # Suppress Copier output unless --verbose flag is passed
-    if reporter is not None:
-        reporter.step("render", t("build.step.render"))
-    try:
-        run_copy(
-            template_source,
-            output_dir,  # Copier creates project_slug subdirectory from template
-            data=copier_data,
-            answers_file=AnswerKeys.answers_path(template_context["project_slug"]),
-            defaults=True,  # Use template defaults, overridden by our explicit data
-            unsafe=False,  # No tasks in copier.yml anymore - we run them ourselves
-            vcs_ref=resolved_ref,  # Use specified version if provided
-            quiet=not is_verbose(),  # Silent unless --verbose
-        )
-    finally:
-        if dev_template_dir is not None:
-            dev_template_dir.cleanup()
-
-    # Copier creates the project in output_dir/project_slug
-    project_path = output_dir / template_context["project_slug"]
-
-    # Store template version in answers file for future reference
-    # Copier only writes fields defined in copier.yml, so we add this manually
-    # This allows 'aegis update' to show "v0.4.1" instead of commit hash
-    # Copier intermittently omits answers it considers "non-prompted" or
-    # otherwise computed (observed for ``include_insights``, conditional
-    # fields like ``worker_backend`` / ``scheduler_backend`` /
-    # ``auth_oauth``, etc.). Patch any ``copier_data`` key Copier dropped
-    # so downstream tooling (``aegis update``, ``aegis add-service``,
-    # shared-file re-rendering) sees the project's real state.
-    answers_file = project_path / AnswerKeys.ANSWERS_FILENAME
-    if answers_file.exists():
-        answers = yaml.safe_load(answers_file.read_text()) or {}
-
-        template_version = copier_data.get("_template_version")
-        if template_version:
-            answers["_template_version"] = template_version
-
-        # Backfill any key Copier failed to persist. Specifically guards
-        # against ``add-service`` regenerating shared files like
-        # ``app/core/config.py`` with stale service flags (issue #686 —
-        # Failure B).
-        for key, value in copier_data.items():
-            if key.startswith("_"):
-                continue
-            if key not in answers:
-                answers[key] = value
-
-        answers_file.write_text(yaml.safe_dump(answers, default_flow_style=False))
-
-    # Clean up unwanted component files based on selection
-    # This must happen BEFORE post-generation tasks (which run linting on the remaining files)
-    cleanup_components(project_path, copier_data)
-
-    # Sweep any empty .py stubs produced by whole-file Jinja gates
-    # (``{% if include_X %}...{% endif %}`` templates render as
-    # whitespace when the gate is False). Must precede the lint pass
-    # below; ``make fix`` chokes on modules referenced from
-    # ``__init__.py`` that are empty. See issue #686 — Failure A.
-    from .manual_updater import sweep_empty_stubs
-
-    swept = sweep_empty_stubs(project_path)
-    if swept:
-        verbose_print(f"   Swept {len(swept)} empty stub file(s)")
-
-    # Run post-generation tasks with explicit working directory control
-    # This ensures consistent behavior with Cookiecutter
-    include_ai = copier_data.get(AnswerKeys.AI, False)
-    database_engine = copier_data.get(
-        AnswerKeys.DATABASE_ENGINE, StorageBackends.SQLITE
-    )
-    ai_needs_migrations = include_ai is True and group_on(AI_PERSISTENCE, copier_data)
-    # Only run migrations automatically for SQLite (file-based, no server needed)
-    # PostgreSQL requires a running server, so skip auto-migration
-    is_sqlite = database_engine == StorageBackends.SQLITE
-    # One source of truth for "which services ship a migration": the same
-    # function that picks them, reading the same answers Copier rendered with.
-    # A hand-kept copy of those answers drifted twice (documents shipped no
-    # migration; RAG's knowledge tables folded into another service's).
-    services = get_services_needing_migrations(copier_data)
-    needs_migration_files = bool(services)
-    run_migrations = needs_migration_files and is_sqlite
-
-    # AI needs seeding when using persistence backend AND sqlite (postgres needs running server)
-    ai_needs_seeding = ai_needs_migrations and is_sqlite
-
-    # Type narrowing: python_version from copier_data can be Any, so narrow to str | None
-    python_version_value = copier_data.get("python_version")
-    python_version_str: str | None = (
-        python_version_value if isinstance(python_version_value, str) else None
-    )
-
-    # Skip LLM sync for postgres (requires running database server)
-    should_skip_llm_sync = skip_llm_sync or not is_sqlite
-
-    if reporter is not None:
-        reporter.done("render")
-
-    run_post_generation_tasks(
-        project_path,
-        include_migrations=run_migrations,
-        python_version=python_version_str,
-        seed_ai=ai_needs_seeding,
-        skip_llm_sync=should_skip_llm_sync,
-        project_slug=template_context["project_slug"],
+    return _render_copier_project(
+        copier_data,
+        output_dir,
+        vcs_ref=vcs_ref,
+        skip_llm_sync=skip_llm_sync,
+        dev_mode=dev_mode,
         reporter=reporter,
-        migration_services=services,
+        template_path=template_path,
     )
-
-    # Initialize git repository for Copier updates
-    # Copier requires a git-tracked project to perform updates
-
-    try:
-        subprocess.run(
-            ["git", "init"],
-            cwd=project_path,
-            check=True,
-            capture_output=True,
-        )
-        ensure_commit_identity(project_path)
-        subprocess.run(
-            ["git", "add", "."],
-            cwd=project_path,
-            check=True,
-            capture_output=True,
-        )
-        # gc.auto=0: a plain commit may spawn a DETACHED background
-        # ``git gc --auto`` that keeps repacking .git/objects after this
-        # call returns — anything copying the fresh project (the test
-        # cache, user scripts) then races loose-object deletion. The
-        # user's own later git activity will gc normally.
-        subprocess.run(
-            [
-                "git",
-                "-c",
-                "gc.auto=0",
-                "commit",
-                "-m",
-                "Initial commit from Aegis Stack",
-            ],
-            cwd=project_path,
-            check=True,
-            capture_output=True,
-        )
-        verbose_print("Git repository initialized")
-    except subprocess.CalledProcessError as e:
-        print(f"Warning: Failed to initialize git repository: {e}")
-        print("Run 'git init && git add . && git commit' manually")
-
-    # Show docs/star links
-    typer.echo()
-    brand.muted(t("postgen.docs_link"))
-    typer.echo()
-    star = brand.accent_text("\u2605", bold=True)
-    typer.echo(
-        f"{star} {t('postgen.star_prompt')}\n  https://github.com/lbedner/aegis-stack"
-    )
-
-    # CRITICAL: Fix _src_path in .copier-answers.yml for future updates to work
-    #
-    # Problem: Copier stores a temp directory path during generation (e.g.,
-    # /private/var/folders/...) which won't exist later when running updates.
-    #
-    # Solution: Update _src_path to point to the actual template repository:
-    # - Development: git+file:// URL for local git repo
-    # - Production: GitHub URL for remote repo
-    #
-    # IMPORTANT: We do NOT modify _commit - Copier sets this correctly when using
-    # git+file:// URL. Manually overwriting _commit breaks Copier's 3-way merge
-    # algorithm for updates. See: https://copier.readthedocs.io/en/stable/updating/
-    try:
-        answers_file = project_path / AnswerKeys.ANSWERS_FILENAME
-        if answers_file.exists():
-            with open(answers_file) as f:
-                answers = yaml.safe_load(f)
-
-            # Fix _src_path based on dev vs production mode
-            # We already determined template_root above
-            if is_git_repo(template_root):
-                # Development mode: use local git repo
-                answers["_src_path"] = f"git+file://{template_root}"
-            else:
-                # Production mode: use GitHub URL
-                answers["_src_path"] = GITHUB_TEMPLATE_URL
-
-            # Persist conditional auth fields (Copier may omit conditional
-            # questions from answers file when values are provided via data)
-            if copier_data.get(AnswerKeys.AUTH):
-                answers[AnswerKeys.AUTH_LEVEL] = copier_data.get(
-                    AnswerKeys.AUTH_LEVEL, "basic"
-                )
-                answers[AnswerKeys.AUTH_RBAC] = copier_data.get(
-                    AnswerKeys.AUTH_RBAC, False
-                )
-                answers[AnswerKeys.AUTH_ORG] = copier_data.get(
-                    AnswerKeys.AUTH_ORG, False
-                )
-
-            with open(answers_file, "w") as f:
-                yaml.safe_dump(answers, f, default_flow_style=False, sort_keys=False)
-
-            # Commit the updated .copier-answers.yml
-            try:
-                subprocess.run(
-                    ["git", "add", AnswerKeys.ANSWERS_FILENAME],
-                    cwd=project_path,
-                    check=True,
-                    capture_output=True,
-                )
-                subprocess.run(
-                    [
-                        "git",
-                        "commit",
-                        "-m",
-                        "Fix .copier-answers.yml _src_path for template updates",
-                    ],
-                    cwd=project_path,
-                    check=True,
-                    capture_output=True,
-                )
-            except subprocess.CalledProcessError:
-                # If commit fails (e.g., no changes), that's OK
-                pass
-
-    except Exception:
-        # If we can't fix _src_path, that's OK - project generation succeeded
-        # but updates won't work. This can happen in non-git environments.
-        pass
-
-    return project_path
 
 
 def is_copier_project(project_path: Path) -> bool:

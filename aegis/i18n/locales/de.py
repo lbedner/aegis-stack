@@ -995,6 +995,22 @@ MESSAGES: dict[str, str] = {
     "blueprints.none_available": "No blueprints available.",
     "blueprints.includes": "Includes: {names}",
     "blueprints.usage_hint": "Start a project from one:",
+    "init.help_opt_from": (
+        "Initialize from an existing .copier-answers.yml file or project directory"
+    ),
+    "init.from_answers_conflict": (
+        "Cannot combine --from with --components, --services, or --blueprint"
+    ),
+    "init.from_answers_inside_target": (
+        "Choose a different destination. Overwriting this folder would delete the source answers."
+    ),
+    "init.from_answers_missing": "Answers file not found: {path}",
+    "init.from_answers_invalid": "Could not read answers file '{path}': {error}",
+    "init.from_answers_source": "Answers File:",
+    "init.from_answers_plugins": (
+        "The source answers file listed plugins that are not installed automatically. "
+        "Add them afterwards with:"
+    ),
     "init.help_opt_blueprint": (
         "Start from a named blueprint (a preset component/service selection)"
     ),

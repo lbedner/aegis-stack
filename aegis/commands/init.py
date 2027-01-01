@@ -71,6 +71,20 @@ _SERVICES_HELP = lazy_t(
 )
 
 
+def _is_reparse_point(path: Path) -> bool:
+    """Return True if *path* is a symlink or Windows directory junction."""
+    if path.is_symlink():
+        return True
+    if sys.platform == "win32":
+        try:
+            return bool(
+                os.lstat(path).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            )
+        except OSError:
+            return False
+    return False
+
+
 def _remove_existing_project(project_path: Path) -> None:
     """Remove an existing project dir, tolerating git background races."""
     import errno
@@ -243,6 +257,7 @@ def _show_config_and_confirm(
 
 
 def init_command(
+    ctx: typer.Context,
     project_name: str = typer.Argument(..., help=lazy_t("init.help_arg_name")),
     components: str | None = typer.Option(
         None,
@@ -263,6 +278,11 @@ def init_command(
         "--blueprint",
         "-b",
         help=lazy_t("init.help_opt_blueprint"),
+    ),
+    from_answers: str | None = typer.Option(
+        None,
+        "--from",
+        help=lazy_t("init.help_opt_from"),
     ),
     python_version: str = typer.Option(
         DEFAULT_PYTHON_VERSION,
@@ -328,6 +348,151 @@ def init_command(
     if rule := python_version_rule(python_version):
         brand.error(rule, err=True)
         raise typer.Exit(1)
+
+    if from_answers is not None:
+        if (
+            components is not None
+            or services is not None
+            or blueprint is not None
+            or any(
+                getattr(ctx.get_parameter_source(opt), "name", None) == "COMMANDLINE"
+                for opt in ("components", "services", "blueprint")
+            )
+        ):
+            brand.error(t("init.from_answers_conflict"), err=True)
+            raise typer.Exit(1)
+
+        if not from_answers.strip():
+            brand.error(t("init.from_answers_missing", path=from_answers), err=True)
+            raise typer.Exit(1)
+
+        import uuid
+
+        import yaml
+
+        from ..core.copier_manager import (
+            generate_with_copier_from_answers,
+            load_answers_for_init,
+        )
+
+        source_path = Path(from_answers)
+        try:
+            answers_file_path, raw_answers, plugin_names = load_answers_for_init(
+                source_path
+            )
+        except FileNotFoundError as e:
+            brand.error(t("init.from_answers_missing", path=e), err=True)
+            raise typer.Exit(1) from None
+        except (OSError, yaml.YAMLError, ValueError) as e:
+            brand.error(
+                t("init.from_answers_invalid", path=source_path, error=e), err=True
+            )
+            raise typer.Exit(1) from None
+
+        brand.accent(t("init.title"), bold=True)
+
+        base_output_dir = Path(output_dir) if output_dir else Path.cwd()
+        project_slug = project_name.lower().replace(" ", "-").replace("_", "-")
+        project_path = base_output_dir / project_slug
+
+        typer.echo(f"{brand.muted_text(t('init.location'))} {project_path.resolve()}")
+        typer.echo(
+            f"{brand.muted_text(t('init.from_answers_source'))} {answers_file_path.resolve()}"
+        )
+        if to_version:
+            typer.echo(f"{brand.muted_text(t('init.template_version'))} {to_version}")
+
+        template_path = os.getenv("AEGIS_TEMPLATE_PATH")
+        if template_path:
+            from ..core.copier_updater import get_template_root
+
+            try:
+                template_root = get_template_root(template_path)
+            except ValueError as e:
+                brand.error(str(e), err=True)
+                raise typer.Exit(1) from None
+            brand.warn(
+                t(
+                    "update.local_template_pinned",
+                    path=f"git+file://{template_root}",
+                    url=GITHUB_TEMPLATE_URL,
+                )
+            )
+
+        target_exists = project_path.exists() or _is_reparse_point(project_path)
+        if target_exists:
+            if _is_reparse_point(project_path) or not project_path.is_dir():
+                brand.error(
+                    t(
+                        "init.error",
+                        error=f"Target path is not a regular directory: {project_path}",
+                    ),
+                    err=True,
+                )
+                raise typer.Exit(1)
+            if not force:
+                brand.error(t("init.dir_exists", path=project_path), err=True)
+                typer.echo(f"   {t('init.dir_exists_hint')}", err=True)
+                raise typer.Exit(1)
+            if answers_file_path.resolve().is_relative_to(project_path.resolve()):
+                brand.error(t("init.from_answers_inside_target"), err=True)
+                raise typer.Exit(1)
+            brand.warn(t("init.overwriting", path=project_path))
+
+        typer.echo()
+        if not yes and not typer.confirm(t("init.confirm_create"), default=True):
+            brand.error(t("init.cancelled"))
+            raise typer.Exit(0)
+
+        backup_path: Path | None = None
+        if force and target_exists:
+            backup_path = (
+                base_output_dir / f".{project_slug}.aegis-backup-{uuid.uuid4().hex[:8]}"
+            )
+            try:
+                project_path.rename(backup_path)
+            except OSError as e:
+                brand.error(t("init.error", error=e), err=True)
+                raise typer.Exit(1) from None
+
+        typer.echo()
+        brand.accent(t("init.creating", name=project_name), bold=True)
+
+        try:
+            generate_with_copier_from_answers(
+                project_name,
+                raw_answers,
+                base_output_dir,
+                vcs_ref=to_version,
+                skip_llm_sync=skip_llm_sync,
+                dev_mode=dev,
+                template_path=template_path,
+            )
+        except Exception as e:
+            if backup_path is not None and backup_path.exists():
+                if project_path.exists() or _is_reparse_point(project_path):
+                    if _is_reparse_point(project_path):
+                        try:
+                            project_path.unlink()
+                        except OSError:
+                            project_path.rmdir()
+                    elif project_path.is_dir():
+                        _remove_existing_project(project_path)
+                    else:
+                        project_path.unlink()
+                backup_path.rename(project_path)
+            brand.error(t("init.error", error=e), err=True)
+            raise typer.Exit(1) from None
+
+        if backup_path is not None and backup_path.exists():
+            _remove_existing_project(backup_path)
+
+        if plugin_names:
+            typer.echo()
+            brand.warn(t("init.from_answers_plugins"))
+            for plugin_name in plugin_names:
+                typer.echo(f"   aegis add {plugin_name}")
+        return
 
     brand.accent(t("init.title"), bold=True)
 

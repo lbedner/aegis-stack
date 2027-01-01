@@ -9,11 +9,16 @@
 
 ### Fixed
 
+- **Recording in Overseer's voice settings now sends the audio field the transcription route expects.** `AgentRoundTripMixin._transcribe_audio` now uploads `files={"audio": ...}` instead of `files={"file": ...}` to `/api/v1/ai/transcribe`, matching `transcribe_audio`.
+- **Generated README project trees no longer list git-ignored folders.** `project_tree` in `aegis/core/catalog_docs.py` now checks `git check-ignore` against the project's `.gitignore` (while still rendering non-git directories).
 - **The tracker finds a label however its words are joined.** Asked for "needs
   decision", the assistant's `tracker` tool, the items API and `tracker items
   --label` now find `needs-decision`: a space, a hyphen and an underscore count
   as the same. A label no item has is refused by the tool with the labels there
   are, in place of an empty list (#2793).
+- **An import can change more than 32,000 transactions.** On SQLite, a CSV or QIF
+  file that changed more than that many already in the ledger failed with "too
+  many SQL variables", and nothing was imported (#2783).
 
 ## [0.24.0] - 2027-01-01
 

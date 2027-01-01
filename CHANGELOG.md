@@ -211,7 +211,7 @@
   hearing server and a one-line reason from the response body (capped at 200
   characters, falling back to the HTTP status code) whenever the server answers
   with an error status, while keeping model-download notices ahead of the body
-  and leaving unreachable servers as `RuntimeError` (#2665).
+  (#2665).
 - **A call on separate hearing, thinking and speaking models answers at the
   agent's temperature.** Only the reply cap was sent, so the same agent answered
   at its own temperature typed and at the model's default on a call (#2620).
@@ -646,6 +646,10 @@
   "Transcription failed", though the app knew. `/ai/transcribe` now says so, and
   so do the microphone in chat and Overseer's Voice page, which use it. Any other
   failure's text still goes only to the log (#2619).
+- **A hearing server that is not running says so.** The microphone answered
+  "Transcription failed", and a call said it had stopped. Both now say where no
+  hearing server answered and to check `HEARING_BASE_URL`, as the speaking side
+  does.
 - **The voice dialog links to the microphone's settings where a chat takes no
   calls.** How a reply is heard and what plays while it works were behind Call
   settings, shown only with calls.

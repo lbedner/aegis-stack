@@ -212,6 +212,10 @@ class TrackerService:
             bodies=bodies,
         )
 
+    async def labels(self, source_id: int | None = None) -> list[str]:
+        """The labels that items have, by name; pull requests are left out."""
+        return await queries.labels(self.db, source_id)
+
     async def open_items(self) -> list[TrackerItem]:
         """Every open item, the last changed first, for what must miss none;
         without its body."""

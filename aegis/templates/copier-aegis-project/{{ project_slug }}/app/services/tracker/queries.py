@@ -68,11 +68,30 @@ async def titles(
     return {(source, key): title for source, key, title in found}
 
 
-def _names(column: ColumnElement, name: str) -> ColumnElement[bool]:
-    """Whether a JSON list of names holds ``name``, whatever its case, read
-    as its text so SQLite and Postgres ask alike."""
+# What joins a label's words in place of a space: nobody says which it is.
+JOINTS = "-_"
+
+
+def _names(column: ColumnElement, name: str, joints: str = "") -> ColumnElement[bool]:
+    """Whether a JSON list of names holds ``name``, whatever its case and with
+    each of ``joints`` as good as a space, read as its text so SQLite and
+    Postgres ask alike."""
     held = func.lower(cast(column, String))
-    return held.contains(json.dumps(name).lower(), autoescape=True)
+    said = json.dumps(name).lower()
+    for joint in joints:
+        held = func.replace(held, joint, " ", type_=String)
+        said = said.replace(joint, " ")
+    return held.contains(said, autoescape=True)
+
+
+async def labels(db: AsyncSession, source_id: int | None = None) -> list[str]:
+    """The labels that items have, by name; pull requests are left out."""
+    held = cast(col(TrackerItem.labels), String)
+    query = select(held).where(col(TrackerItem.pull_request).is_(False)).distinct()
+    if source_id is not None:
+        query = query.where(TrackerItem.source_id == source_id)
+    lists = (await db.exec(query)).all()
+    return sorted({name for names in lists for name in json.loads(names)}, key=str.lower)
 
 
 async def items(
@@ -92,8 +111,9 @@ async def items(
 ) -> list[TrackerItem]:
     """Items, the last changed first, past the first ``offset`` (all of them
     where ``limit`` is None);
-    ``milestone`` by its key, ``text`` in a title or a body. Without
-    ``bodies`` the long columns are left behind."""
+    ``milestone`` by its key, ``label`` whole but however its words are joined,
+    ``text`` in a title or a body. Without ``bodies`` the long columns are left
+    behind."""
     query = select(TrackerItem)
     if not bodies:
         long = col(TrackerItem.body), col(TrackerItem.extra)
@@ -109,7 +129,7 @@ async def items(
     if number is not None:
         query = query.where(TrackerItem.key == str(number))
     if label is not None:
-        query = query.where(_names(col(TrackerItem.labels), label))
+        query = query.where(_names(col(TrackerItem.labels), label, JOINTS))
     if assignee is not None:
         query = query.where(_names(col(TrackerItem.assignees), assignee))
     if text:

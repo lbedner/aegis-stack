@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from aegis.commands import update as upd
+from aegis.config.defaults import version_to_git_tag
 from aegis.constants import AnswerKeys
 from aegis.core.component_files import TEMPLATE_PROJECT_TREE
 from aegis.core.copier_manager import load_copier_answers
@@ -214,7 +215,11 @@ def test_a_project_ahead_of_its_target_is_left_there(
 @pytest.mark.parametrize(
     ("asked", "ref", "shown"),
     [
-        (None, f"v{get_cli_version()}", f"{get_cli_version()} (current CLI)"),
+        (
+            None,
+            version_to_git_tag(get_cli_version()),
+            f"{get_cli_version()} (current CLI)",
+        ),
         ("0.1.5", "v0.1.5", "0.1.5"),
         # A preview of one that is not there has no changelog, and ends well.
         ("999.999.999", "v999.999.999", "999.999.999"),

@@ -11,7 +11,7 @@ from app.core.constants import ComponentName
 from app.services.system.models import ComponentStatus
 
 from .card_container import CardContainer
-from .card_metadata import metadata_number, metadata_text
+from .card_metadata import metadata_list, metadata_number, metadata_text
 from .card_utils import (
     create_header_row,
     create_metric_container,
@@ -38,11 +38,13 @@ class InferenceCard:
 
     def _get_model_display(self) -> str:
         """Get the primary running model name for display."""
-        running_models = self.metadata.get("running_models", [])
-        if isinstance(running_models, list) and running_models:
+        running_models = metadata_list(self.metadata, "running_models")
+        if running_models:
             first = running_models[0]
             model_name = (
-                first.get("name", "Unknown") if isinstance(first, dict) else "Unknown"
+                metadata_text(first, "name", "Unknown")
+                if isinstance(first, dict)
+                else "Unknown"
             )
             # Truncate long model names
             if len(model_name) > 18:
@@ -69,10 +71,7 @@ class InferenceCard:
         """Get status indicator for display."""
         if not self.metadata.get("available", False):
             return "Offline"
-        running_models = self.metadata.get("running_models", [])
-        if isinstance(running_models, list) and running_models:
-            return "Warm"
-        return "Cold"
+        return "Warm" if metadata_list(self.metadata, "running_models") else "Cold"
 
     def _create_servers_section(self) -> ft.Container:
         """With no chat model server: each server it can run beside one,

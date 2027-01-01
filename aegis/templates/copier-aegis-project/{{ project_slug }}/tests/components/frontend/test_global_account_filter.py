@@ -30,6 +30,28 @@ PANELS = [
 ]
 
 
+@pytest.mark.parametrize(
+    ("chosen", "account_id", "shown"),
+    [
+        (None, 1, True),
+        (None, None, True),
+        ({1, 2}, 1, True),
+        ({1, 2}, 3, False),
+        (set(), 1, False),
+        # A bill typed in by hand belongs to no account, so no choice of
+        # accounts hides it: hidden, it was on no tab at all.
+        ({1, 2}, None, True),
+        (set(), None, True),
+    ],
+)
+def test_the_filter_shows_the_chosen_accounts_and_what_has_none(
+    chosen: set[int] | None, account_id: int | None, shown: bool
+) -> None:
+    accounts = finance_modal.AccountFilter()
+    accounts.selected = chosen
+    assert accounts.allows(account_id) is shown
+
+
 class TestEveryPanelListens:
     @pytest.mark.parametrize("panel_class", PANELS)
     def test_each_panel_reads_the_filter_and_hears_it_change(

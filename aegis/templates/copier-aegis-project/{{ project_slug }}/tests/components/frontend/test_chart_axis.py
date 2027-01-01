@@ -5,134 +5,79 @@ a solid block: where the y-axis floor sits, how coarse the tick interval is,
 and which x-positions get a label.
 """
 
+import flet as ft
 import pytest
 
 from app.components.frontend.dashboard.modals.modal_sections import (
     LineChartCard,
+    LineSeries,
     axis_label_positions,
     chart_floor,
 )
+from tests.components.frontend._tree import found
 
 
-class TestChartFloor:
-    """A floor pinned to zero squashes a real series into the top few percent."""
-
-    def test_a_tight_band_high_above_zero_does_not_start_at_zero(self) -> None:
-        """Eight months of net worth moving 287k to 300k is a 4% band. Anchored
-        at zero it draws as a flat line on top of a filled slab."""
-        values = [287_324.27, 293_000.0, 299_789.66]
-
-        floor = chart_floor(values)
-
-        assert floor > 280_000, "the floor has to sit near the data, not at zero"
-        assert floor < min(values), "the low point must stay inside the plot"
-
-    def test_the_series_never_touches_the_axis(self) -> None:
-        values = [100.0, 150.0, 200.0]
-        assert chart_floor(values) < min(values)
-
-    def test_a_flat_series_still_gets_a_band(self) -> None:
-        """Every point identical means zero span; without a pad the line lands
-        exactly on the axis and disappears."""
-        values = [500.0, 500.0, 500.0]
-
-        floor = chart_floor(values)
-
-        assert floor < 500.0
-
-    def test_an_all_positive_series_never_implies_it_went_negative(self) -> None:
-        """Padding below a small low would draw a chart suggesting the account
-        was overdrawn when it never was."""
-        values = [1.0, 100.0]
-
-        assert chart_floor(values) == 0.0
-
-    def test_a_negative_series_is_allowed_below_zero(self) -> None:
-        values = [-5_000.0, -1_000.0]
-
-        assert chart_floor(values) < -5_000.0
-
-    def test_a_single_point_is_handled(self) -> None:
-        assert chart_floor([42.0]) < 42.0
-
-    def test_no_points_falls_back_to_zero(self) -> None:
-        assert chart_floor([]) == 0.0
+@pytest.mark.parametrize(
+    ("values", "floor"),
+    [
+        # Eight months of net worth in a 4% band: anchored at zero it draws
+        # as a flat line on top of a filled slab.
+        ([287_000.0, 293_000.0, 300_000.0], 285_700.0),
+        # Zero span: without a pad the line lies on the axis and disappears.
+        ([500.0, 500.0, 500.0], 475.0),
+        ([42.0], 39.9),
+        ([0.0, 0.0], 0.0),
+        # Padding below a small low would say the account was overdrawn.
+        ([1.0, 100.0], 0.0),
+        ([-5_000.0, -1_000.0], -5_400.0),
+        ([], 0.0),
+    ],
+    ids=["a tight band", "flat", "one point", "all zero", "low", "negative", "none"],
+)
+def test_the_floor_sits_just_under_the_low_point(
+    values: list[float], floor: float
+) -> None:
+    assert chart_floor(values) == pytest.approx(floor)
 
 
-class TestSmartStep:
-    """The tick interval has to scale with the data, at any magnitude."""
-
-    def test_a_large_money_range_gets_a_proportionate_interval(self) -> None:
-        """A fixed ceiling turned a 300k range into a 100-unit step, which is
-        3,000 tick labels and a nonsense top value."""
-        step = LineChartCard._smart_step(300_000)
-
-        assert step >= 10_000
-        assert 300_000 / step <= 12, "too many ticks to read"
-
-    def test_tick_counts_stay_sane_across_magnitudes(self) -> None:
-        for value_range in (50, 500, 5_000, 50_000, 500_000, 5_000_000):
-            step = LineChartCard._smart_step(value_range)
-            ticks = value_range / step
-            assert 1 <= ticks <= 12, f"{value_range} produced {ticks:.1f} ticks"
-
-    def test_steps_are_round_numbers(self) -> None:
-        """Axis labels people read should end in zeros."""
-        for value_range in (5_000, 14_089, 250_000):
-            step = LineChartCard._smart_step(value_range)
-            leading = step / 10 ** (len(str(step)) - 1)
-            assert leading in (1.0, 2.0, 5.0), f"{step} is not a round interval"
-
-    def test_a_zero_range_does_not_divide_by_zero(self) -> None:
-        assert LineChartCard._smart_step(0) >= 1
+@pytest.mark.parametrize(
+    ("value_range", "step"),
+    [
+        (0, 5),
+        (20, 5),
+        (50, 10),
+        (500, 50),
+        (5_000, 1_000),
+        (14_089, 5_000),
+        (50_000, 10_000),
+        (250_000, 50_000),
+        # A fixed ceiling made this 100: 3,000 tick labels, nonsense on top.
+        (300_000, 100_000),
+        (5_000_000, 1_000_000),
+    ],
+)
+def test_the_interval_is_round_and_grows_with_the_data(
+    value_range: float, step: int
+) -> None:
+    assert LineChartCard._smart_step(value_range) == step
 
 
-class TestAxisLabelPositions:
-    """The final date is the one people look for, and it must be legible."""
-
-    def test_the_last_position_is_always_labelled(self) -> None:
-        assert axis_label_positions(90)[-1] == 89
-
-    def test_the_final_label_never_collides_with_the_one_before_it(self) -> None:
-        """90 days on an 8-tick grid puts a tick at 88 and the forced last at
-        89: two labels one day apart, rendered on top of each other."""
-        for count in range(2, 400):
-            positions = axis_label_positions(count)
-            step = max(1, count // 8)
-            gap = positions[-1] - positions[-2]
-            assert gap >= step, f"count={count} produced a {gap}-wide final gap"
-
-    def test_positions_are_sorted_and_unique(self) -> None:
-        for count in (1, 2, 7, 8, 9, 90, 365):
-            positions = axis_label_positions(count)
-            assert positions == sorted(set(positions))
-            assert all(0 <= p < count for p in positions)
-
-    @pytest.mark.parametrize("count", [0, 1, 3])
-    def test_a_short_series_labels_every_point(self, count: int) -> None:
-        assert axis_label_positions(count) == list(range(count))
-
-    def test_the_label_count_stays_readable(self) -> None:
-        for count in (30, 90, 365, 1000):
-            assert len(axis_label_positions(count)) <= 12
-
-
-def _find_chart(control: object) -> object | None:
-    """Depth-first search for the ft.LineChart inside a card's tree."""
-    import flet as ft
-
-    if isinstance(control, ft.LineChart):
-        return control
-    for child_attr in ("content", "controls"):
-        child = getattr(control, child_attr, None)
-        if child is None:
-            continue
-        children = child if isinstance(child, list) else [child]
-        for c in children:
-            found = _find_chart(c)
-            if found is not None:
-                return found
-    return None
+@pytest.mark.parametrize(
+    ("count", "labelled"),
+    [
+        (0, []),
+        (1, [0]),
+        (3, [0, 1, 2]),
+        (9, [0, 1, 2, 3, 4, 5, 6, 7, 8]),
+        (17, [0, 2, 4, 6, 8, 10, 12, 14, 16]),
+        # A tick at 88 and the forced last at 89 drew one on the other.
+        (90, [0, 11, 22, 33, 44, 55, 66, 77, 89]),
+    ],
+)
+def test_the_last_date_is_labelled_and_collides_with_none(
+    count: int, labelled: list[int]
+) -> None:
+    assert axis_label_positions(count) == labelled
 
 
 class TestSplitChartAnimation:
@@ -145,12 +90,9 @@ class TestSplitChartAnimation:
     has nothing to mis-blend, so it keeps the default animation.
     """
 
-    def _card(self, split: bool) -> LineChartCard:
-        from app.components.frontend.dashboard.modals.modal_sections import (
-            LineSeries,
-        )
-
-        return LineChartCard(
+    @pytest.mark.parametrize("split", [True, False])
+    def test_only_a_split_chart_stands_still(self, split: bool) -> None:
+        card = LineChartCard(
             title="t",
             x_labels=["2026-01-01", "2026-01-02"],
             series=[
@@ -165,12 +107,8 @@ class TestSplitChartAnimation:
             min_y=-10.0,
         )
 
-    def test_split_series_disables_the_data_animation(self) -> None:
-        chart = _find_chart(self._card(split=True))
-        assert chart is not None
-        assert chart.animate is not None and chart.animate.duration == 0
-
-    def test_plain_series_keeps_the_default_animation(self) -> None:
-        chart = _find_chart(self._card(split=False))
-        assert chart is not None
-        assert chart.animate is None
+        (chart,) = found(card, ft.LineChart)
+        if split:
+            assert chart.animate.duration == 0
+        else:
+            assert chart.animate is None

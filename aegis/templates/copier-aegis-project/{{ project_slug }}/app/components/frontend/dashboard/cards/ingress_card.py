@@ -15,7 +15,7 @@ from .card_utils import (
     create_metric_container,
     get_status_colors,
 )
-from .card_metadata import metadata_number, metadata_text
+from .card_metadata import metadata_list, metadata_number, metadata_text
 
 
 class IngressCard:
@@ -52,8 +52,8 @@ class IngressCard:
 
     def _get_entrypoints_display(self) -> str:
         """Get formatted entrypoints for display."""
-        raw = self.metadata.get("entrypoints", [])
-        entrypoints = [ep for ep in raw if isinstance(ep, dict)] if isinstance(raw, list) else []
+        raw = metadata_list(self.metadata, "entrypoints")
+        entrypoints = [ep for ep in raw if isinstance(ep, dict)]
         if not entrypoints:
             return "0"
         # Show count and common ports

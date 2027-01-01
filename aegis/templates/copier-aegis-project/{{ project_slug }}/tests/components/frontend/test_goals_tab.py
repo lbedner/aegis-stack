@@ -1,9 +1,13 @@
-"""The Goals sub-tab's pure pieces (GL-07..09, tracker #939).
+"""The Goals sub-tab's pure pieces.
 
 Card copy (amounts line, ETA caption), the Close-the-gap row copy for
 both row kinds, the linkable-account options, and the dollars parser -
 everything the tab renders that can be tested without a page.
 """
+
+from typing import Any
+
+import pytest
 
 from app.components.frontend.dashboard.modals.finance_modal import (
     close_gap_row_copy,
@@ -21,7 +25,7 @@ from app.components.frontend.dashboard.modals.finance_modal.budget_panel.goal_ed
     _months_or_zero,
 )
 from app.components.frontend.theme import AegisTheme as Theme
-from tests.components.frontend._tree import texts as _texts
+from tests.components.frontend._tree import accent_texts, rendered
 
 GOAL = {
     "account_id": 71,
@@ -38,269 +42,230 @@ GOAL = {
 }
 
 
-class TestCardCopy:
-    def test_amounts_line(self) -> None:
-        assert goal_amounts_line(GOAL) == "$1,200.00 of $3,000.00"
+ENVELOPE = {
+    "account_id": 91,
+    "name": "Allowance",
+    "balance": 2_750,
+    "monthly_credit": 4_000,
+    "auto_credit": True,
+}
 
-    def test_eta_caption_lands(self) -> None:
-        assert goal_eta_caption(GOAL) == "$250.00/mo · lands Jun 1, 2027"
 
-    def test_eta_caption_never(self) -> None:
-        goal = {**GOAL, "eta": None, "monthly_need": 0}
-        assert goal_eta_caption(goal) == "$0.00/mo · at this rate: never"
+def _goal_card(**fields: Any) -> Any:
+    return savings_goal_card(
+        {**GOAL, **fields},
+        on_contribute=lambda: None,
+        on_toggle_pause=lambda: None,
+        on_edit=lambda: None,
+        on_remove=lambda: None,
+    )
 
-    def test_paused_and_reached_say_so(self) -> None:
-        assert goal_eta_caption({**GOAL, "status": "paused"}) == "Paused"
-        assert goal_eta_caption({**GOAL, "status": "reached"}) == "Reached"
+
+def _envelope_card(**fields: Any) -> Any:
+    return envelope_card(
+        {**ENVELOPE, **fields},
+        on_spend=lambda: None,
+        on_credit=lambda: None,
+        on_edit=lambda: None,
+        on_remove=lambda: None,
+    )
+
+
+def test_amounts_line() -> None:
+    assert goal_amounts_line(GOAL) == "$1,200.00 of $3,000.00"
+
+
+@pytest.mark.parametrize(
+    ("fields", "caption"),
+    [
+        ({}, "$250.00/mo · lands Jun 1, 2027"),
+        ({"eta": None, "monthly_need": 0}, "$0.00/mo · at this rate: never"),
+        ({"status": "paused"}, "Paused"),
+        ({"status": "reached"}, "Reached"),
         # A full balance reads as reached even before the status flips.
-        assert goal_eta_caption({**GOAL, "progress": 1.0}) == "Reached"
+        ({"progress": 1.0}, "Reached"),
+        (
+            {
+                "contribution_kind": "percent_income",
+                "contribution_pct_bps": 1_000,
+                "monthly_need": 82_000,
+            },
+            "$820.00/mo (10% of income) · lands Jun 1, 2027",
+        ),
+        (
+            {"contribution_kind": "surplus", "monthly_need": 40_000, "eta": None},
+            "$400.00/mo (surplus) · at this rate: never",
+        ),
+    ],
+)
+def test_a_goals_caption_is_its_rule_and_where_it_lands(
+    fields: dict[str, Any], caption: str
+) -> None:
+    assert goal_eta_caption({**GOAL, **fields}) == caption
 
 
-class TestCard:
-    def _noop(self) -> None:
-        return None
-
-    def _card(self, goal):
-        return savings_goal_card(
-            goal,
-            on_contribute=self._noop,
-            on_toggle_pause=self._noop,
-            on_edit=self._noop,
-            on_remove=self._noop,
-        )
-
-    def test_the_card_carries_the_facts(self) -> None:
-        rendered = " ".join(_texts(self._card(GOAL)))
-        assert "Vacation" in rendered
-        assert "$1,200.00 of $3,000.00" in rendered
-        assert "lands Jun 1, 2027" in rendered
-        # Budget-line geometry: the percent sits top-right, like a limit.
-        assert "40%" in rendered
-
-    def test_a_linked_goal_is_labelled(self) -> None:
-        rendered = " ".join(_texts(self._card({**GOAL, "funding": "linked"})))
-        assert "linked" in rendered.lower()
-
-    def test_pause_resume_follows_status(self) -> None:
-        active = " ".join(_texts(self._card(GOAL)))
-        paused = " ".join(_texts(self._card({**GOAL, "status": "paused"})))
-        assert "Pause" in active
-        assert "Resume" in paused
+@pytest.mark.parametrize(
+    ("kind", "value", "income", "preview"),
+    [
+        ("percent_income", "10", 820_000, "10% of $8,200.00/mo = $820.00/mo"),
+        ("percent_income", "12.5%", 820_000, "12.5% of $8,200.00/mo = $1,025.00/mo"),
+        ("percent_income", "ten", 820_000, "Enter a percent, e.g. 10"),
+        (
+            "percent_income",
+            "10",
+            0,
+            "10% of no confirmed income = $0.00/mo - confirm a paycheck "
+            "under Bills & Income first.",
+        ),
+        (
+            "surplus",
+            "",
+            820_000,
+            "Sweeps whatever the month has left after bills, budgets, and higher goals.",
+        ),
+        ("fixed", "250", 820_000, ""),
+    ],
+)
+def test_the_dialog_previews_the_rule_with_its_base(
+    kind: str, value: str, income: int, preview: str
+) -> None:
+    """The support question a percent rule gets is always '10% of WHAT'."""
+    assert contribution_preview(kind, value, income_total=income) == preview
 
 
-class TestCloseGapRows:
-    def test_a_pause_row_speaks_recovery(self) -> None:
-        title, delta, sub = close_gap_row_copy(
-            {"kind": "pause_goal", "label": "Vacation", "recovered": 25_000}
-        )
-        assert title == "Pause Vacation"
-        assert delta == "+$250.00"
-        assert "resume" in sub.lower()
+def test_the_card_carries_the_facts() -> None:
+    shown = rendered(_goal_card())
+    # Budget-line geometry: the percent sits top-right, like a limit.
+    for fact in ("Vacation", "$1,200.00 of $3,000.00", "lands Jun 1, 2027", "40%"):
+        assert fact in shown
+    assert "linked" not in shown.lower()
+    assert "linked" in rendered(_goal_card(funding="linked")).lower()
 
-    def test_a_cut_row_is_unchanged_in_spirit(self) -> None:
-        title, delta, sub = close_gap_row_copy(
+
+def test_the_card_offers_to_pause_or_to_resume() -> None:
+    assert "Resume" not in rendered(_goal_card())
+    assert "Pause" in rendered(_goal_card())
+    assert "Resume" in rendered(_goal_card(status="paused"))
+
+
+@pytest.mark.parametrize(
+    ("trim", "copy"),
+    [
+        (
+            {"kind": "pause_goal", "label": "Vacation", "recovered": 25_000},
+            ("Pause Vacation", "+$250.00", "on hold until you resume it"),
+        ),
+        (
             {
                 "kind": "cut_budget",
                 "label": "Dining out",
                 "cut": 4_500,
                 "allocated_amount": 30_000,
                 "suggested_amount": 25_500,
-            }
-        )
-        assert title == "Dining out"
-        assert delta == "-$45.00"
-        assert "$300.00 -> $255.00" == sub
+            },
+            ("Dining out", "-$45.00", "$300.00 -> $255.00"),
+        ),
+    ],
+)
+def test_closing_the_gap_says_what_each_row_gives_back(
+    trim: dict[str, Any], copy: tuple[str, str, str]
+) -> None:
+    assert close_gap_row_copy(trim) == copy
 
 
-class TestLinkableAccounts:
-    ACCOUNTS = [
-        {
+def test_only_a_visible_asset_account_can_be_linked() -> None:
+    """A debt is not a dream, and goals don't nest."""
+
+    def account(**fields: Any) -> dict[str, Any]:
+        return {
             "id": 1,
-            "name": "Checking",
-            "account_type": "checking",
-            "classification": "asset",
-        },
-        {
-            "id": 2,
             "name": "Savings",
             "account_type": "savings",
             "classification": "asset",
-        },
-        {
-            "id": 3,
-            "name": "AMEX",
-            "account_type": "credit_card",
-            "classification": "liability",
-        },
-        {
-            "id": 4,
-            "name": "Old goal",
-            "account_type": "goal",
-            "classification": "asset",
-        },
-    ]
-
-    def test_only_real_asset_accounts_are_linkable(self) -> None:
-        options = linkable_account_options(self.ACCOUNTS)
-        labels = [label for _key, label in options]
-        assert "Savings" in labels and "Checking" in labels
-        assert "AMEX" not in labels  # a debt is not a dream
-        assert "Old goal" not in labels  # goals don't nest
-
-
-class TestDollarsToCents:
-    def test_parses_money_shapes(self) -> None:
-        assert dollars_to_cents("3,000") == 300_000
-        assert dollars_to_cents("$1,200.50") == 120_050
-        assert dollars_to_cents(" 12 ") == 1_200
-
-    def test_junk_is_none(self) -> None:
-        assert dollars_to_cents("") is None
-        assert dollars_to_cents("a lot") is None
-        assert dollars_to_cents(None) is None
-
-
-class TestRuleCopy:
-    """GL-15: cards name their rule, and the dialog's live preview names
-    the base - the support question is always '10% of WHAT'."""
-
-    def test_percent_goal_caption_names_the_rule(self) -> None:
-        goal = {
-            **GOAL,
-            "contribution_kind": "percent_income",
-            "contribution_pct_bps": 1_000,
-            "monthly_need": 82_000,
-            "eta": "2027-06-01",
+            **fields,
         }
-        caption = goal_eta_caption(goal)
-        assert caption == "$820.00/mo (10% of income) · lands Jun 1, 2027"
 
-    def test_surplus_goal_caption_names_the_sweep(self) -> None:
-        goal = {
-            **GOAL,
-            "contribution_kind": "surplus",
-            "monthly_need": 40_000,
-            "eta": None,
-        }
-        assert goal_eta_caption(goal) == "$400.00/mo (surplus) · at this rate: never"
-
-    def test_percent_preview_names_the_base(self) -> None:
-        assert (
-            contribution_preview("percent_income", "10", income_total=820_000)
-            == "10% of $8,200.00/mo = $820.00/mo"
-        )
-
-    def test_percent_preview_with_no_income_warns(self) -> None:
-        line = contribution_preview("percent_income", "10", income_total=0)
-        assert "no confirmed income" in line
-
-    def test_surplus_preview_says_what_it_does(self) -> None:
-        line = contribution_preview("surplus", "", income_total=820_000)
-        assert "left" in line.lower()
-
-    def test_fixed_preview_is_empty(self) -> None:
-        assert contribution_preview("fixed", "250", income_total=820_000) == ""
-
-
-class TestEnvelopeCards:
-    """The Envelopes sub-tab: balance is the headline, negative reads in
-    error red, the standing credit captions itself."""
-
-    ENVELOPE = {
-        "account_id": 91,
-        "name": "Allowance",
-        "balance": 2_750,
-        "monthly_credit": 4_000,
-        "auto_credit": True,
-    }
-
-    def _noop(self) -> None:
-        return None
-
-    def _card(self, env):
-        return envelope_card(
-            env,
-            on_spend=self._noop,
-            on_credit=self._noop,
-            on_edit=self._noop,
-            on_remove=self._noop,
-        )
-
-    def test_the_card_carries_the_facts(self) -> None:
-        rendered = " ".join(_texts(self._card(self.ENVELOPE)))
-        assert "Allowance" in rendered
-        assert "$27.50" in rendered
-        assert "+$40.00/mo" in rendered
-
-    def test_manual_credit_has_no_monthly_caption(self) -> None:
-        rendered = " ".join(_texts(self._card({**self.ENVELOPE, "auto_credit": False})))
-        assert "+$40.00/mo" not in rendered
-
-    def test_a_negative_balance_reads_red(self) -> None:
-        card = self._card({**self.ENVELOPE, "balance": -1_250})
-        texts = [
-            t for t in _walk_controls(card) if getattr(t, "value", None) == "-$12.50"
+    options = linkable_account_options(
+        [
+            account(),
+            account(id=2, account_type="credit_card", classification="liability"),
+            account(id=3, account_type="goal"),
+            account(id=4, is_hidden=True),
         ]
-        assert texts and texts[0].color == Theme.Colors.ERROR
+    )
+    assert options == [("1", "Savings")]
 
 
-def _walk_controls(control):
-    if control is None:
-        return
-    yield control
-    for child in getattr(control, "controls", None) or []:
-        yield from _walk_controls(child)
-    content = getattr(control, "content", None)
-    if content is not None:
-        yield from _walk_controls(content)
+@pytest.mark.parametrize(
+    ("raw", "cents"),
+    [
+        ("3,000", 300_000),
+        ("$1,200.50", 120_050),
+        (" 12 ", 1_200),
+        ("", None),
+        ("a lot", None),
+        (None, None),
+    ],
+)
+def test_dollars_are_read_as_people_type_them(
+    raw: str | None, cents: int | None
+) -> None:
+    assert dollars_to_cents(raw) == cents
 
 
-class TestTargetNoteCopy:
-    """GL-16: the goal dialog's line under a relative target. The number
-    comes from the server; this only decides how to say it."""
-
-    def test_a_fixed_target_says_nothing(self) -> None:
-        assert target_note_copy("fixed", "", 300_000) == ""
-
-    def test_it_renders_the_servers_answer(self) -> None:
-        assert (
-            target_note_copy("months_of_expenses", "3", 900_000)
-            == "3 months of expenses = $9,000.00"
-        )
-
-    def test_nothing_to_size_against_says_why_instead_of_zero(self) -> None:
-        line = target_note_copy("months_of_expenses", "3", 0)
-        assert "Nothing to size against" in line
-        assert "$0.00" not in line
-
-    def test_junk_months_ask_for_a_number(self) -> None:
-        for raw in ("", "soon", "0", "-3"):
-            assert target_note_copy("months_of_expenses", raw, 900_000) == (
-                "Enter a number of months, e.g. 3"
-            )
+def test_an_envelope_card_shows_what_is_in_it_and_its_standing_credit() -> None:
+    shown = rendered(_envelope_card())
+    for fact in ("Allowance", "$27.50", "+$40.00/mo"):
+        assert fact in shown
+    assert "+$40.00/mo" not in rendered(_envelope_card(auto_credit=False))
 
 
-class TestGoalShortfallCaption:
-    """#961: what the Goals tab says when the plan outruns the month."""
-
-    def test_a_plan_that_fits_says_nothing(self) -> None:
-        assert goal_shortfall_caption(0) == ""
-        assert goal_shortfall_caption(-500) == ""
-
-    def test_it_names_the_gap(self) -> None:
-        assert goal_shortfall_caption(140_500) == (
-            "Goals ask $1,405.00 more than this month has."
-        )
+def test_an_overdrawn_envelope_reads_red() -> None:
+    red = accent_texts(_envelope_card(balance=-1_250), Theme.Colors.ERROR)
+    assert red == ["-$12.50"]
 
 
-class TestMonthsParser:
-    """The months field, parsed once for both the preview and the save."""
+@pytest.mark.parametrize(
+    ("kind", "months", "target", "note"),
+    [
+        ("fixed", "", 300_000, ""),
+        ("months_of_expenses", "3", 900_000, "3 months of expenses = $9,000.00"),
+        *(
+            ("months_of_expenses", raw, 900_000, "Enter a number of months, e.g. 3")
+            for raw in ("", "soon", "0", "-3")
+        ),
+    ],
+)
+def test_a_relative_target_says_what_it_comes_to(
+    kind: str, months: str, target: int, note: str
+) -> None:
+    """The number is the server's; this only decides how to say it."""
+    assert target_note_copy(kind, months, target) == note
 
-    def test_plain_and_decimal_forms_agree(self) -> None:
-        assert _months_or_zero("3") == 3
-        assert _months_or_zero("3.0") == 3
-        assert _months_or_zero(" 6 ") == 6
 
-    def test_junk_is_zero_not_a_crash(self) -> None:
-        for raw in ("", "soon", "three", "-"):
-            assert _months_or_zero(raw) == 0
+def test_nothing_to_size_against_says_why_instead_of_zero() -> None:
+    line = target_note_copy("months_of_expenses", "3", 0)
+    assert "Nothing to size against" in line
+    assert "$0.00" not in line
+
+
+@pytest.mark.parametrize(
+    ("over", "caption"),
+    [
+        (0, ""),
+        (-500, ""),
+        (140_500, "Goals ask $1,405.00 more than this month has."),
+    ],
+)
+def test_goals_that_outrun_the_month_name_the_gap(over: int, caption: str) -> None:
+    assert goal_shortfall_caption(over) == caption
+
+
+@pytest.mark.parametrize(
+    ("raw", "months"),
+    [("3", 3), ("3.0", 3), (" 6 ", 6), ("", 0), ("soon", 0), ("-", 0)],
+)
+def test_the_months_field_is_read_once_for_preview_and_save(
+    raw: str, months: int
+) -> None:
+    assert _months_or_zero(raw) == months

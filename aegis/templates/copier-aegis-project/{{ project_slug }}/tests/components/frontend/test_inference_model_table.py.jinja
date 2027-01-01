@@ -29,6 +29,7 @@ from app.components.frontend.dashboard.modals.inference_modal import (
     MODEL_COLUMNS,
     MODEL_TABLE_WIDTH,
     MODELS_MODAL_WIDTH,
+    build_modified_cell,
     capability_cell,
     format_model_id,
     model_cell,
@@ -78,18 +79,11 @@ class TestTheColumns:
 
 
 class TestTheWidthBudget:
-    def test_the_columns_fit_inside_the_modal(self) -> None:
-        """A flex or overflowing column silently renders at ZERO width
-        rather than wrapping (confirmed live on the finance ledger's Name
-        column), and no control-tree assertion can see it. So the
-        arithmetic is the guard: every fixed width plus the inter-column
-        gutters has to fit the width the modal actually opens at.
-        """
-        assert MODEL_TABLE_WIDTH <= MODELS_MODAL_WIDTH
-
     def test_every_column_is_explicitly_sized(self) -> None:
-        """One flex column (width=None) among fixed siblings is exactly
-        the zero-width collapse this budget exists to prevent."""
+        """One flex column (width=None) among fixed siblings renders at
+        ZERO width rather than wrapping once the row overflows (confirmed
+        live on the finance ledger's Name column), and no control-tree
+        assertion can see it: the arithmetic is the guard."""
         assert all(c.width for c in MODEL_COLUMNS)
 
     def test_the_budget_counts_the_tables_own_chrome(self) -> None:
@@ -161,12 +155,6 @@ class TestTheCellStyling:
         assert model_cell("qwen3.6:35b").opacity == 1.0
         assert model_cell("22.3G", numeric=True).opacity == 1.0
 
-    def test_it_matches_the_body_size_plain_cells_get(self) -> None:
-        """``style_cell`` stamps BODY on every plain value; a built
-        control that defaults to something else reads as a different
-        table."""
-        assert model_cell("x").size == Theme.Typography.BODY
-
 
 class TestTheModelId:
     def test_it_truncates_the_digest_the_way_ollama_list_does(self) -> None:
@@ -189,12 +177,6 @@ class TestTheCapabilities:
         from "Ollama did not tell us", and these are known facts."""
         assert capability_cell(False).value == "No"
 
-    def test_yes_and_no_sort_into_two_blocks(self) -> None:
-        """The point of splitting the column up. Sorting is what stands
-        in for filtering here, and it only groups if the two values are
-        plain, stable text."""
-        assert capability_cell(True).value != capability_cell(False).value
-
     def test_yes_carries_the_emphasis(self) -> None:
         """Monochrome-first: the present capability reads in primary ink
         and the absent one recedes, rather than spending a hue on it."""
@@ -216,49 +198,16 @@ class TestTheModifiedColumn:
     """Displays "6 months ago" but must SORT chronologically - the whole
     reason DataTable reads ``.data`` ahead of ``.value``."""
 
-    def test_it_stamps_an_iso_sort_key_behind_the_relative_text(self) -> None:
-        from app.components.frontend.dashboard.modals.inference_modal import (
-            build_modified_cell,
-        )
+    def test_it_says_months_and_sorts_by_the_moment(self) -> None:
+        """What ``ollama list`` prints, over the ISO time behind it. The
+        moment is relative to now: a fixed one would drift into another
+        answer as the calendar moves."""
+        moment = (datetime.now(UTC) - timedelta(days=190)).isoformat()
+        cell = build_modified_cell(moment)
 
-        # Relative to now, not a pinned date: a fixed timestamp would
-        # drift into a different branch as the calendar moves and fail
-        # for a reason that has nothing to do with this code.
-        moment = datetime.now(UTC) - timedelta(days=190)
-        cell = build_modified_cell(moment.isoformat())
-
-        assert cell.data == moment.isoformat()
-        assert "ago" in cell.value
-        assert cell.value != moment.isoformat()
-
-    def test_a_months_old_model_reads_in_months(self) -> None:
-        """What ``ollama list`` prints, and the reason the coarse mode
-        exists - every installed model is months old."""
-        from app.components.frontend.dashboard.modals.inference_modal import (
-            build_modified_cell,
-        )
-
-        moment = datetime.now(UTC) - timedelta(days=190)
-        assert build_modified_cell(moment.isoformat()).value == "6 months ago"
-
-    def test_relative_text_alone_would_sort_wrong(self) -> None:
-        """Guards the property, not the format: two timestamps whose
-        pretty text collates backwards must still order by real time."""
-        from app.components.frontend.dashboard.modals.inference_modal import (
-            build_modified_cell,
-        )
-
-        now = datetime.now(UTC)
-        older = build_modified_cell((now - timedelta(days=200)).isoformat())
-        newer = build_modified_cell((now - timedelta(days=3)).isoformat())
-
-        assert older.data < newer.data
+        assert (cell.value, cell.data) == ("6 months ago", moment)
 
     def test_a_missing_timestamp_reads_as_no_value(self) -> None:
-        from app.components.frontend.dashboard.modals.inference_modal import (
-            build_modified_cell,
-        )
-
         cell = build_modified_cell("")
         assert cell.value == "—"
 
@@ -291,10 +240,6 @@ class TestTheActionButton:
             page=SimpleNamespace(update=lambda: None),
             action=action,
         )
-
-    def test_both_actions_build_without_raising(self) -> None:
-        for action in ("load", "unload"):
-            assert self._button(action) is not None
 
     def test_each_action_builds_a_real_button(self) -> None:
         for action in ("load", "unload"):

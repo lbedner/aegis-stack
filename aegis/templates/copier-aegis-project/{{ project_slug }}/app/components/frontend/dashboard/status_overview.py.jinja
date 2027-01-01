@@ -26,9 +26,13 @@ from app.services.finance.constants import FINANCE_COMPONENT_NAME
 from app.services.system.models import ComponentStatus
 from app.services.system.ui import get_component_subtitle, get_database_subtitle
 
+{% if ollama_mode != "none" %}
+from .cards.card_metadata import metadata_text
+{% endif %}
 from .cards.card_utils import (
     _open_modal,
     create_header_row,
+    get_ai_engine_display,
 )
 
 
@@ -61,7 +65,9 @@ def get_component_display_info(
     elif component_name == ComponentName.INFERENCE:
         from app.components.inference import inference_engine_class
 
-        subtitle = inference_engine_class().titled(metadata.get("version"))
+        subtitle = inference_engine_class().titled(
+            metadata_text(metadata, "version")
+        )
         return ("Inference", subtitle)
 {% endif %}
 
@@ -72,15 +78,7 @@ def get_component_display_info(
         return ("Auth Service", "JWT Authentication")
 
     elif component_name == "service_ai":
-        engine = metadata.get("engine", "AI Engine")
-        engine_display_map = {
-            "pydantic-ai": "Pydantic AI",
-            "langchain": "LangChain",
-        }
-        subtitle = engine_display_map.get(
-            engine, engine.replace("-", " ").title() if engine else "AI Engine"
-        )
-        return ("AI Service", subtitle)
+        return ("AI Service", get_ai_engine_display(metadata))
 
     elif component_name == "service_comms":
         return ("Comms Service", "Resend + Twilio")

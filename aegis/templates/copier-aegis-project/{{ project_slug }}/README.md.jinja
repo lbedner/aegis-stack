@@ -272,39 +272,6 @@ which keeps the token encrypted):
 
 {%- endif %}
 
-## Project Structure
-
-```
-{{ project_slug }}/
-├── app/                    # Application code
-│   ├── components/         # Component implementations
-│   │   ├── backend/       # FastAPI backend
-│   │   └── frontend/      # Flet frontend
-{%- if include_htmx %}
-│   │   └── web_frontend/  # htmx web frontend (pages at /)
-{%- endif %}
-{%- if include_scheduler %}
-│   │   └── scheduler/     # APScheduler background tasks
-{%- endif %}
-│   ├── cli/               # CLI commands and health monitoring
-│   ├── core/              # Core utilities
-│   │   ├── config.py      # Environment-dependent configuration
-│   │   ├── constants.py   # Immutable constants (12-Factor App)
-{%- if include_database %}
-│   │   ├── db.py          # Database connection and session management
-{%- endif %}
-│   │   └── log.py         # Structured logging
-│   ├── entrypoints/       # Execution entry points
-│   ├── integrations/      # App composition layer
-{%- if _has_additional_components %}
-│   └── services/          # Business logic services
-{%- endif %}
-├── tests/                 # Test suite
-├── docs/                  # Documentation
-├── docker-compose.yml     # Docker services
-└── pyproject.toml        # Project configuration
-```
-
 ---
 
 [![Powered by Aegis Stack](https://img.shields.io/badge/Powered_by-Aegis_Stack-17CCBF)](https://aegis-stack.io)

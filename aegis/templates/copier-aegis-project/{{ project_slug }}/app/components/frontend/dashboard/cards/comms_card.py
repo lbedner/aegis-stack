@@ -9,6 +9,7 @@ import flet as ft
 from app.services.system.models import ComponentStatus
 
 from .card_container import CardContainer
+from .card_metadata import metadata_text
 from .card_utils import (
     create_header_row,
     create_metric_container,
@@ -40,8 +41,8 @@ class CommsCard:
         voice_configured = self.metadata.get("voice_configured", False)
 
         # Get provider info
-        email_provider = self.metadata.get("email_provider", "None")
-        sms_provider = self.metadata.get("sms_provider", "None")
+        email_provider = metadata_text(self.metadata, "email_provider", "None")
+        sms_provider = metadata_text(self.metadata, "sms_provider", "None")
 
         # Format display values
         email_display = email_provider.title() if email_configured else "None"

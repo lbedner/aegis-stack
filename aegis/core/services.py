@@ -413,7 +413,6 @@ SERVICES: dict[str, ServiceSpec] = {
                 "tests/components/test_frontend_auth_session.py",
                 "tests/services/test_refresh_service.py",
                 "tests/services/test_user_lookup_queries.py",
-                "tests/test_factories_demo.py",
             ],
             # Option-gated files live in extras, not primary: the add path
             # copies an extras group only when its answer key is truthy
@@ -1662,7 +1661,6 @@ SERVICES: dict[str, ServiceSpec] = {
                 "tests/services/test_finance_stream_regimes.py",
                 "tests/services/test_finance_stream_amount.py",
                 "tests/services/test_merchant_icon.py",
-                "tests/components/frontend/test_account_filter_allows.py",
                 "tests/components/frontend/test_form_date_field.py",
                 "tests/components/frontend/test_global_account_filter.py",
                 "tests/components/frontend/test_bills_default_sort.py",
@@ -1766,6 +1764,7 @@ SERVICES: dict[str, ServiceSpec] = {
                 "app/services/documents",
                 "tests/services/test_documents_service.py",
                 "tests/services/test_document_extraction.py",
+                "tests/services/test_documents_activity.py",
                 "tests/api/test_documents_endpoints.py",
                 "tests/api/test_document_pages.py",
                 "tests/_pdf.py",

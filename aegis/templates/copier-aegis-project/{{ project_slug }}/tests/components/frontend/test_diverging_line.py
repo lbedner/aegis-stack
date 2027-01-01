@@ -13,32 +13,52 @@ position against the axis - which is what keeps a teal/red pair
 accessible.
 """
 
-import flet as ft
+from types import SimpleNamespace
+from typing import Any
 
+import flet as ft
+import pytest
+
+from app.components.frontend.dashboard.modals.finance_recurring_tab import (
+    ProjectionPanel,
+)
 from app.components.frontend.dashboard.modals.modal_sections import (
     LineChartCard,
     LineSeries,
     diverging_stop,
 )
+from app.components.frontend.state import session_state
+from app.components.frontend.theme import AegisTheme as Theme
+from tests.components.frontend._fakes import FakePage
+from tests.components.frontend._tree import found
 
 TEAL = "#17CCBF"
 RED = "#EF4444"
 
 
-class TestTheStopMath:
-    def test_the_split_lands_at_its_fraction_of_the_range(self) -> None:
-        """Floor -100, ceiling 300: zero sits three quarters of the way
-        DOWN from the top, which is where the colour must change."""
-        assert diverging_stop(floor=-100, ceiling=300, split=0) == 0.75
+@pytest.mark.parametrize(
+    ("floor", "ceiling", "stop"),
+    [
+        # Zero sits three quarters of the way DOWN from the top.
+        (-100, 300, 0.75),
+        (50, 300, 1.0),
+        (-300, -50, 0.0),
+        (100, 100, 1.0),
+    ],
+    ids=["mixed", "all above", "all below", "flat"],
+)
+def test_the_color_changes_at_zeros_place_in_the_range(
+    floor: float, ceiling: float, stop: float
+) -> None:
+    found = diverging_stop(floor=floor, ceiling=ceiling, split=0)
+    assert min(max(found, 0.0), 1.0) == stop
 
-    def test_an_all_positive_range_needs_no_split(self) -> None:
-        assert diverging_stop(floor=50, ceiling=300, split=0) >= 1.0
 
-    def test_an_all_negative_range_is_all_below(self) -> None:
-        assert diverging_stop(floor=-300, ceiling=-50, split=0) <= 0.0
-
-    def test_a_flat_range_does_not_divide_by_zero(self) -> None:
-        assert diverging_stop(floor=100, ceiling=100, split=0) >= 1.0
+def _line(tree: ft.Control) -> ft.LineChartData:
+    """The one series of the one chart in ``tree``."""
+    (chart,) = found(tree, ft.LineChart)
+    (series,) = chart.data_series
+    return series
 
 
 def _card(points: list[tuple[int, float]], min_y: float) -> ft.LineChartData:
@@ -58,21 +78,7 @@ def _card(points: list[tuple[int, float]], min_y: float) -> ft.LineChartData:
         min_y=min_y,
     )
 
-    def find(node: object) -> ft.LineChartData | None:
-        if isinstance(node, ft.LineChart):
-            return node.data_series[0]
-        for child in [getattr(node, "content", None)] + list(
-            getattr(node, "controls", None) or []
-        ):
-            if child is not None:
-                found = find(child)
-                if found is not None:
-                    return found
-        return None
-
-    series = find(card)
-    assert series is not None
-    return series
+    return _line(card)
 
 
 class TestTheRenderedSeries:
@@ -111,17 +117,34 @@ class TestTheRenderedSeries:
         assert data.color == RED
 
 
-class TestTheProjectionUsesIt:
-    def test_the_panel_splits_at_zero_instead_of_flipping_on_the_end(
-        self,
-    ) -> None:
-        """The wiring pin: the old whole-line flip keyed on the FINAL
-        balance, which coloured a mid-window dip teal and a $10 miss
-        all-red."""
-        import inspect
+async def test_the_projection_is_red_on_the_days_below_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not colored whole by the FINAL balance, which drew a dip underwater
+    that recovers all teal, and a $10 miss all red."""
 
-        from app.components.frontend.dashboard.modals import finance_recurring_tab
+    class Api:
+        async def get(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "as_of": "2026-09-01",
+                "horizon_days": 2,
+                "start_balance": 30_000,
+                "end_balance": -10_000,
+                "points": [
+                    {"date": "2026-09-02", "amount": -40_000, "balance": -10_000}
+                ],
+            }
 
-        source = inspect.getsource(finance_recurring_tab.ProjectionPanel)
-        assert "split_y=0" in source
-        assert "line_color" not in source
+    monkeypatch.setattr(
+        session_state,
+        "get_session_state",
+        lambda page: SimpleNamespace(api_client=Api()),
+    )
+    panel = ProjectionPanel(FakePage())
+    await panel._load()
+
+    line = _line(panel._body.content)
+    assert line.gradient is not None
+    assert line.gradient.colors[0] == Theme.Colors.SUCCESS
+    assert line.gradient.colors[-1] == Theme.Colors.ERROR
+    assert (line.below_line_cutoff_y, line.above_line_cutoff_y) == (0.0, 0.0)

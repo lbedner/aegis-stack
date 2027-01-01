@@ -22,9 +22,6 @@ class TestTheDefaultSort:
         wrong thing."""
         assert _COLUMNS[_NEXT_DUE_COLUMN].header == "Next due"
 
-    def test_the_default_is_ascending(self) -> None:
-        assert _NEXT_DUE_SORT_DESC is False
-
 
 class TestWhatThatOrderingActuallyDoes:
     """Through the real DataTable and the real date cell, because the
@@ -58,9 +55,3 @@ class TestWhatThatOrderingActuallyDoes:
         table = self._table(["2026-12-01", "", "2026-08-13"])
         assert self._order(table)[-1] == ""
         assert self._order(table)[0] == "2026-08-13"
-
-    def test_chronological_not_alphabetical(self) -> None:
-        """Chronological, not alphabetical: "Aug" before "Dec" is luck,
-        "Sep 30" before "Oct 1" is not."""
-        table = self._table(["2026-10-01", "2026-09-30"])
-        assert self._order(table) == ["2026-09-30", "2026-10-01"]

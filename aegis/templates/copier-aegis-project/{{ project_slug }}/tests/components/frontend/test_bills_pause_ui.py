@@ -3,83 +3,90 @@
 A paused bill must LOOK paused (its own status, with the until-date and
 the why in reach), and the quick picks must land on real calendar
 months - "3 months" from Aug 9 is Nov 9, not 90 days of drift.
+
+"Indefinitely" is a date that never arrives, NOT a null: a null
+``paused_until`` already means "not paused" in every consumer.
 """
 
 from datetime import date
+from typing import Any
+
+import pytest
 
 from app.components.frontend.dashboard.modals.finance_recurring_tab import (
     _status_key,
+    pause_label,
     pause_options,
     stream_is_paused,
 )
+from app.services.finance.constants import PAUSE_INDEFINITE
+
+FUTURE, PAST = "2099-01-01", "2020-01-01"
 
 
-class TestPauseOptions:
-    def test_the_quick_picks_are_calendar_months(self) -> None:
-        today = date(2026, 8, 9)
-        options = dict(pause_options(today))
-        assert options["1 month"] == date(2026, 9, 9)
-        assert options["3 months"] == date(2026, 11, 9)
-        assert options["6 months"] == date(2027, 2, 9)
-
-    def test_month_end_clamps_rather_than_overflows(self) -> None:
-        options = dict(pause_options(date(2026, 8, 31)))
-        assert options["1 month"] == date(2026, 9, 30)
-
-
-class TestStreamIsPaused:
-    def test_a_future_date_reads_paused(self) -> None:
-        assert stream_is_paused({"paused_until": "2099-01-01"}) is True
-
-    def test_a_lapsed_date_reads_active(self) -> None:
-        assert stream_is_paused({"paused_until": "2020-01-01"}) is False
-
-    def test_no_date_reads_active(self) -> None:
-        assert stream_is_paused({}) is False
-        assert stream_is_paused({"paused_until": None}) is False
-
-
-class TestTheRowSaysPaused:
-    def test_paused_outranks_the_curation_states(self) -> None:
-        stream = {
-            "paused_until": "2099-01-01",
-            "direction": "outflow",
-            "is_user_confirmed": True,
-        }
-        assert _status_key(stream) == "paused"
-
-    def test_muted_still_outranks_paused(self) -> None:
-        """Mute is the stronger silence (indefinite); a row that is both
-        reads as the thing that lasts longer."""
-        stream = {"is_muted": True, "paused_until": "2099-01-01"}
-        assert _status_key(stream) == "muted"
-
-    def test_a_lapsed_pause_leaves_no_trace_on_the_row(self) -> None:
-        stream = {
-            "paused_until": "2020-01-01",
-            "direction": "outflow",
-            "is_user_confirmed": True,
-        }
-        assert _status_key(stream) == "good"
+@pytest.mark.parametrize(
+    ("today", "ends"),
+    [
+        (
+            date(2026, 8, 9),
+            [date(2026, 9, 9), date(2026, 10, 9), date(2026, 11, 9), date(2027, 2, 9)],
+        ),
+        # A shorter month clamps rather than overflowing into the next.
+        (
+            date(2026, 8, 31),
+            [
+                date(2026, 9, 30),
+                date(2026, 10, 31),
+                date(2026, 11, 30),
+                date(2027, 2, 28),
+            ],
+        ),
+    ],
+)
+def test_the_quick_picks_are_calendar_months(today: date, ends: list[date]) -> None:
+    names = ["1 month", "2 months", "3 months", "6 months"]
+    assert pause_options(today) == list(zip(names, ends, strict=True))
 
 
-class TestIndefinitePause:
-    """"Can we have an indefinite one?" - yes, and NOT as NULL: a null
-    ``paused_until`` already means "not paused" in every consumer, so
-    indefinite is a sentinel date that never arrives. Every comparison,
-    endpoint and serialization works unchanged; only display knows.
-    """
+@pytest.mark.parametrize(
+    ("stream", "paused"),
+    [
+        ({"paused_until": FUTURE}, True),
+        ({"paused_until": PAUSE_INDEFINITE.isoformat()}, True),
+        ({"paused_until": PAST}, False),
+        ({"paused_until": None}, False),
+        ({}, False),
+    ],
+)
+def test_a_stream_is_paused_until_its_date(
+    stream: dict[str, Any], paused: bool
+) -> None:
+    assert stream_is_paused(stream) is paused
 
-    def test_the_sentinel_reads_as_paused_forever(self) -> None:
-        from app.services.finance.constants import PAUSE_INDEFINITE
 
-        assert stream_is_paused({"paused_until": PAUSE_INDEFINITE.isoformat()})
+@pytest.mark.parametrize(
+    ("fields", "status"),
+    [
+        ({"paused_until": FUTURE}, "paused"),
+        # Mute is the stronger silence: a row that is both reads as the
+        # thing that lasts longer.
+        ({"paused_until": FUTURE, "is_muted": True}, "muted"),
+        ({"paused_until": PAST}, "good"),
+    ],
+)
+def test_a_paused_row_says_so_above_what_it_was_curated_as(
+    fields: dict[str, Any], status: str
+) -> None:
+    stream = {"direction": "outflow", "is_user_confirmed": True, **fields}
+    assert _status_key(stream) == status
 
-    def test_the_label_says_indefinitely_not_the_year_9999(self) -> None:
-        from app.components.frontend.dashboard.modals.finance_recurring_tab import (
-            pause_label,
-        )
-        from app.services.finance.constants import PAUSE_INDEFINITE
 
-        assert pause_label(PAUSE_INDEFINITE.isoformat()) == "indefinitely"
-        assert pause_label("2026-11-09") == "until 2026-11-09"
+@pytest.mark.parametrize(
+    ("until", "label"),
+    [
+        (PAUSE_INDEFINITE.isoformat(), "indefinitely"),
+        ("2026-11-09", "until 2026-11-09"),
+    ],
+)
+def test_the_label_never_reads_the_year_9999(until: str, label: str) -> None:
+    assert pause_label(until) == label

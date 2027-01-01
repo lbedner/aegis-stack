@@ -14,6 +14,7 @@ from app.components.frontend.theme import AegisTheme as Theme
 from app.services.system.models import ComponentStatus
 
 from .card_container import CardContainer
+from .card_metadata import metadata_dict, metadata_text
 from .card_utils import (
     create_responsive_3_section_layout,
     create_stats_row,
@@ -54,7 +55,9 @@ class ServicesCard:
 
         for service_name, service_status in services.items():
             # Get service type from metadata if available
-            service_type = service_status.metadata.get("service_type", service_name)
+            service_type = metadata_text(
+                service_status.metadata, "service_type", service_name
+            )
 
             # Create status indicator
             status_color = get_status_colors(service_status)[0]
@@ -107,7 +110,7 @@ class ServicesCard:
         )
         types_count = len(
             {
-                s.metadata.get("service_type", "unknown")
+                metadata_text(s.metadata, "service_type", "unknown")
                 for s in self.component_data.sub_components.values()
             }
         )
@@ -167,7 +170,7 @@ class ServicesCard:
         # Service dependencies
         dependencies_healthy = True
         for service in self.component_data.sub_components.values():
-            service_deps = service.metadata.get("dependencies", {})
+            service_deps = metadata_dict(service.metadata, "dependencies")
             for _dep_name, dep_status in service_deps.items():
                 if dep_status != "available":
                     dependencies_healthy = False

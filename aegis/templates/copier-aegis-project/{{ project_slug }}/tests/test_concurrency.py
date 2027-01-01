@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from concurrent.futures.process import BrokenProcessPool
 import os
 import signal
 import time
@@ -104,7 +105,7 @@ class TestCpuBound:
     worker's claim keep-alive and heartbeats run on it), and one piece of
     it at a time per worker process."""
 
-    def test_the_loop_keeps_running_while_cpu_work_does(self) -> None:
+    async def test_the_loop_keeps_running_while_cpu_work_does(self) -> None:
         ticks = 0
 
         async def ticker() -> None:
@@ -113,28 +114,28 @@ class TestCpuBound:
                 ticks += 1
                 await asyncio.sleep(0.005)
 
-        async def go() -> None:
-            beat = asyncio.create_task(ticker())
-            await concurrency.cpu_bound(
-                time.sleep, 0.2
-            )  # holds its process, not the loop
-            beat.cancel()
-
-        asyncio.run(go())
+        beat = asyncio.create_task(ticker())
+        await concurrency.cpu_bound(time.sleep, 0.2)  # its process, not the loop
+        beat.cancel()
         assert ticks > 5
 
-    def test_one_piece_runs_at_a_time_off_the_gil(self) -> None:
+    async def test_one_piece_runs_at_a_time_off_the_gil(self) -> None:
         # A thread would share the loop's GIL: pure Python work there makes
         # every await on the loop wait out the switch interval, which on a
         # busy arq worker starved its poll loop and lapsed its health key.
-        async def go() -> list[int]:
-            return await asyncio.gather(
-                *(concurrency.cpu_bound(os.getpid) for _ in range(5))
-            )
-
-        pids = asyncio.run(go())
+        pids = await asyncio.gather(
+            *(concurrency.cpu_bound(os.getpid) for _ in range(5))
+        )
         assert len(set(pids)) == 1
         assert pids[0] != os.getpid()
+
+    async def test_a_killed_process_costs_its_own_work_and_no_more(self) -> None:
+        """Out of memory, say. Its pool is broken for good, so the next
+        piece of work needs a new one."""
+        with pytest.raises(BrokenProcessPool):
+            await concurrency.cpu_bound(os._exit, 1)
+
+        assert await concurrency.cpu_bound(abs, -3) == 3
 
 
 class TestBackground:

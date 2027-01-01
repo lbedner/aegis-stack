@@ -43,12 +43,9 @@ from app.components.frontend.dashboard.modals.modal_sections import (
     RankedBarCard,
 )
 from app.components.frontend.theme import AegisTheme as Theme
+from tests.components.frontend._tree import found
 from tests.components.frontend._tree import texts as _texts
 from tests.components.frontend._tree import walk as _walk
-
-
-def _of_type(node: ft.Control, kind: type) -> list[Any]:
-    return [c for c in _walk(node) if isinstance(c, kind)]
 
 
 def _cards(node: ft.Control) -> list[tuple[str, str, str]]:
@@ -56,13 +53,13 @@ def _cards(node: ft.Control) -> list[tuple[str, str, str]]:
     text it renders."""
     return [
         (_texts(card)[0], card.value_text.value, card.value_text.color)
-        for card in _of_type(node, MetricCard)
+        for card in found(node, MetricCard)
     ]
 
 
 def _dots(node: ft.Control) -> dict[str, str]:
     """label -> colour for every house status dot in the tree."""
-    return {dot.label: dot.color for dot in _of_type(node, StatusDot)}
+    return {dot.label: dot.color for dot in found(node, StatusDot)}
 
 
 MUTED = ft.Colors.ON_SURFACE_VARIANT
@@ -144,7 +141,7 @@ class TestTheReview:
         assert not any("removed" in label for label in dots)
         # A chip's outline is a box, which is the metric cards' own signal.
         # Tag stays for the "Account" / "Category" kind markers.
-        tagged = [t for tag in _of_type(body, Tag) for t in _texts(tag)]
+        tagged = [t for tag in found(body, Tag) for t in _texts(tag)]
         assert not any("scheduled" in t or "error" in t or "kept" in t for t in tagged)
 
     def test_a_zero_stays_muted(self) -> None:
@@ -189,7 +186,7 @@ def test_rows_of_a_removed_account_are_counted_and_named() -> None:
 
 class TestAccountBreakdown:
     def test_accounts_are_ranked_largest_first(self) -> None:
-        (card,) = _of_type(_preview(), RankedBarCard)
+        (card,) = found(_preview(), RankedBarCard)
         rendered = _texts(card)
         named = [text for text in rendered if text in PREVIEW["inserts_by_account"]]
         assert named == list(PREVIEW["inserts_by_account"])
@@ -197,7 +194,7 @@ class TestAccountBreakdown:
 
     def test_a_single_account_gets_no_breakdown(self) -> None:
         """One bar is not a ranking, it is a restatement of "To add"."""
-        assert not _of_type(_preview(inserts_by_account={"AMEX": 32}), RankedBarCard)
+        assert not found(_preview(inserts_by_account={"AMEX": 32}), RankedBarCard)
 
 
 class TestLayoutStaysBounded:
@@ -211,7 +208,7 @@ class TestLayoutStaysBounded:
         every other test here, since the control tree it asserts on is
         built correctly and simply never renders.
         """
-        for row in _of_type(_preview(), ft.Row):
+        for row in found(_preview(), ft.Row):
             if row.vertical_alignment != ft.CrossAxisAlignment.STRETCH:
                 continue
             assert row.height is not None or row.expand, (
@@ -238,7 +235,7 @@ class TestLayoutStaysBounded:
     ],
 )
 def test_the_days_the_new_rows_fall_on(changes: dict[str, Any], shown: str) -> None:
-    add, *_ = _of_type(_preview(**changes), MetricCard)
+    add, *_ = found(_preview(**changes), MetricCard)
     assert shown in _texts(add)
 
 
@@ -281,10 +278,10 @@ class TestSummary:
         cards = [
             card
             for body in (_preview(), import_summary_body(RESULT))
-            for card in _of_type(body, MetricCard)
+            for card in found(body, MetricCard)
         ]
         assert len(cards) == 6
-        assert not [icon for card in cards for icon in _of_type(card, ft.Icon)]
+        assert not [icon for card in cards for icon in found(card, ft.Icon)]
 
 
 class TestIdenticalFile:
@@ -309,7 +306,7 @@ class TestIdenticalFile:
             "lready imported",
         ):
             assert said in rendered
-        assert not _of_type(body, MetricCard)
+        assert not found(body, MetricCard)
         dots = _dots(body)
         assert "0 changes" in dots
         assert set(dots.values()) == {ft.Colors.ON_SURFACE_VARIANT}
@@ -337,7 +334,7 @@ class TestTheFootnoteWraps:
         ):
             rows = [
                 row
-                for row in _of_type(body, ft.Row)
+                for row in found(body, ft.Row)
                 if any(
                     isinstance(c, ft.Icon) and c.name == ft.Icons.INFO_OUTLINE
                     for c in (row.controls or [])
@@ -441,7 +438,7 @@ class TestUpToDateFile:
         dots = _dots(body)
         assert "up to date" in dots
         assert "identical file" not in dots
-        assert not _of_type(body, MetricCard)
+        assert not found(body, MetricCard)
 
     def test_the_identical_case_keeps_its_own_words(self) -> None:
         body = import_up_to_date_body(

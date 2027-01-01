@@ -173,10 +173,8 @@
 
 ### Fixed
 
-- **A meeting question answered in the app now records what the answer cost**,
-  so Overseer's Runner page shows it and counts it in the 7-day figure. An
-  action of your own that runs in the app now returns `AppAnswer` (from
-  `domains.actions.registry`) in place of a string.
+- Generated READMEs now build the project structure from folders on disk and refresh it when the stack changes.
+
 - The inference overview and `inference status` show download progress while
   the hearing server fetches its first model at startup.
 
@@ -217,6 +215,10 @@
   `finance.import.finished` with those counts. A preview logs none of them,
   and the log leaves out payees, memos, amounts, account names and file
   names (#2697).
+- **A meeting question answered in the app now records what the answer cost**,
+  so Overseer's Runner page shows it and counts it in the 7-day figure. An
+  action of your own that runs in the app now returns `AppAnswer` (from
+  `domains.actions.registry`) in place of a string.
 - **A paused scheduled job stays on Overseer and the dashboard.** A stored
   job with no next run was counted as paused and then left out of the job
   list, so it could not be opened or run. It now shows as Paused, with no
@@ -760,6 +762,12 @@
   each time.
 - **A refused proposal names only its own type's contract**, not every type's:
   putting one field right no longer means reading the whole list.
+- **A wrongly typed health value no longer costs a card or the stack view**:
+  a number, a list or text where another type was expected drew "Error loading"
+  in place of the AI, Comms, Database, Inference, Scheduler, Server, Services
+  or Worker card, and kept the stack view and the architecture diagram from
+  redrawing. Each now shows its fallback, and the AI, Scheduler and Server
+  details open.
 
 ## [0.23.0] - 2026-12-23
 

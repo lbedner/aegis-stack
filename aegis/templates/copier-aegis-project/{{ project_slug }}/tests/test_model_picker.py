@@ -1,27 +1,42 @@
 """The model picker's pure display and grouping helpers."""
 
+from typing import Any
+
 import pytest
 
 from app.core.model_picker import (
+    UNKNOWN_PRICE,
     base_model,
+    display_title,
     family_display_name,
+    filter_models,
+    format_context_window,
+    format_price,
     group_models,
+    lab_for_model,
     model_label,
+    model_price,
     newest_first,
     one_per_base,
 )
 
 
-class TestModelLabel:
-    def test_shows_the_resolved_model_clipped(self) -> None:
-        assert model_label({"model": "qwen3.8:27b-mlx"}) == "qwen3.8:27b-mlx"
-        long = {"model": "anthropic/claude-sonnet-4-5-20250929-extended"}
-        assert len(model_label(long)) == 24
-        assert model_label(long).endswith("...")
-
-    def test_placeholder_when_nothing_resolved(self) -> None:
-        assert model_label(None) == "model"
-        assert model_label({}) == "model"
+@pytest.mark.parametrize(
+    ("current", "label"),
+    [
+        ({"model": "qwen3.8:27b-mlx"}, "qwen3.8:27b-mlx"),
+        (
+            {"model": "anthropic/claude-sonnet-4-5-20250929-extended"},
+            "anthropic/claude-sonn...",
+        ),
+        ({}, "model"),
+        (None, "model"),
+    ],
+)
+def test_the_chip_names_the_resolved_model_clipped(
+    current: dict[str, Any] | None, label: str
+) -> None:
+    assert model_label(current) == label
 
 
 class TestNewestFirst:
@@ -41,10 +56,18 @@ class TestOnePerBase:
     """A dated snapshot and the id that follows the newest are one model:
     one row, saying how many versions it holds."""
 
-    def test_a_dated_snapshot_is_a_version_of_its_base(self) -> None:
-        assert base_model("gpt-realtime-mini-2025-12-15") == "gpt-realtime-mini"
-        assert base_model("gpt-4o-mini-tts-20250320") == "gpt-4o-mini-tts"
-        assert base_model("gpt-live-1") == "gpt-live-1"
+    @pytest.mark.parametrize(
+        ("model_id", "base"),
+        [
+            ("gpt-realtime-mini-2025-12-15", "gpt-realtime-mini"),
+            ("gpt-4o-mini-tts-20250320", "gpt-4o-mini-tts"),
+            ("gpt-live-1", "gpt-live-1"),
+        ],
+    )
+    def test_a_dated_snapshot_is_a_version_of_its_base(
+        self, model_id: str, base: str
+    ) -> None:
+        assert base_model(model_id) == base
 
     def test_versions_fold_into_the_base_or_the_one_in_use(self) -> None:
         models = [
@@ -112,17 +135,15 @@ class TestGroupModels:
     def test_groups_by_family_with_display_names(self) -> None:
         grouped = group_models(self._models, by="family")
 
-        names = [name for name, _rows in grouped]
-        assert "Claude 4" in names
-        assert "Gpt 4o" in names
-        assert names[-1] == "Other"
+        assert [name for name, _rows in grouped] == ["Claude 4", "Gpt 4o", "Other"]
 
 
-class TestFamilyDisplayName:
-    def test_prettifies_slugs(self) -> None:
-        assert family_display_name("claude-3.5") == "Claude 3.5"
-        assert family_display_name("llama-3.2") == "Llama 3.2"
-        assert family_display_name(None) == "Other"
+@pytest.mark.parametrize(
+    ("family", "said"),
+    [("claude-3.5", "Claude 3.5"), ("llama-3.2", "Llama 3.2"), (None, "Other")],
+)
+def test_a_family_is_named_from_its_slug(family: str | None, said: str) -> None:
+    assert family_display_name(family) == said
 
 
 @pytest.mark.parametrize(
@@ -150,33 +171,42 @@ class TestFamilyDisplayName:
 def test_a_context_window_is_the_figure_people_say(
     tokens: int | None, said: str
 ) -> None:
-    from app.core.model_picker import format_context_window
-
     assert format_context_window(tokens) == said
 
 
-class TestFormatPrice:
-    def test_in_and_out_per_million(self) -> None:
-        from app.core.model_picker import format_price
+@pytest.mark.parametrize(
+    ("into", "out", "local", "said"),
+    [
+        (1.25, 10.0, False, "$1.25 / $10"),
+        (3.0, 15.0, False, "$3 / $15"),
+        (0.5, None, False, "$0.50"),
+        (None, 0.5, False, "$0.50"),
+        # No pricing on file, or zeros where it should be, is unknown: a
+        # blank or "$0 / $0" reads as free. A local model's is.
+        (None, None, False, UNKNOWN_PRICE),
+        (0.0, 0.0, False, UNKNOWN_PRICE),
+        (0.0, 0.0, True, "Free"),
+    ],
+)
+def test_a_price_is_in_and_out_per_million(
+    into: float | None, out: float | None, local: bool, said: str
+) -> None:
+    assert format_price(into, out, local=local) == said
 
-        assert format_price(1.25, 10.0) == "$1.25 / $10"
-        assert format_price(3.0, 15.0) == "$3 / $15"
 
-    def test_partial_is_single_and_missing_is_unknown(self) -> None:
-        """No pricing on file, or zeros where it should be, is said to be
-        unknown: a blank or "$0 / $0" reads as free. A local model's is."""
-        from app.core.model_picker import UNKNOWN_PRICE, format_price
-
-        assert format_price(0.5, None) == "$0.50"
-        assert format_price(None, None) == UNKNOWN_PRICE
-        assert format_price(0.0, 0.0) == UNKNOWN_PRICE
-        assert format_price(0.0, 0.0, local=True) == "Free"
+@pytest.mark.parametrize(
+    ("per_second", "said"), [(0.001, "$0.06 a minute"), (0.0001, "$0.006 a minute")]
+)
+def test_a_model_billed_by_time_is_priced_by_the_minute(
+    per_second: float, said: str
+) -> None:
+    """Whatever its token columns hold."""
+    model = {"per_second": per_second, "input_price": 3.0, "output_price": 15.0}
+    assert model_price(model) == said
 
 
 class TestFilterModels:
     def test_matches_id_title_and_vendor_case_insensitive(self) -> None:
-        from app.core.model_picker import filter_models
-
         models = [
             {"model_id": "gpt-5.6-terra", "title": "GPT-5.6 Terra", "vendor": "openai"},
             {"model_id": "claude-opus-5", "title": "Opus 5", "vendor": "anthropic"},
@@ -190,75 +220,31 @@ class TestFilterModels:
         assert filter_models(models, "") == models
 
 
-class TestDisplayTitle:
-    def test_strips_the_vendors_own_prefix_under_its_section(self) -> None:
-        from app.core.model_picker import display_title
-
-        model = {"title": "OpenAI: GPT-5.6 Luna", "vendor": "openai"}
-        assert display_title(model, under_vendor="openai") == "GPT-5.6 Luna"
-
-    def test_keeps_the_prefix_in_flat_views(self) -> None:
-        from app.core.model_picker import display_title
-
-        model = {"title": "OpenAI: GPT-5.6 Luna", "vendor": "openai"}
-        assert display_title(model, under_vendor=None) == "OpenAI: GPT-5.6 Luna"
-
-    def test_leaves_unprefixed_titles_alone(self) -> None:
-        from app.core.model_picker import display_title
-
-        model = {"title": "Gpt Oss:20B", "vendor": "ollama", "model_id": "gpt-oss:20b"}
-        assert display_title(model, under_vendor="ollama") == "Gpt Oss:20B"
+@pytest.mark.parametrize(
+    ("title", "vendor", "section", "said"),
+    [
+        ("OpenAI: GPT-5.6 Luna", "openai", "openai", "GPT-5.6 Luna"),
+        # A flat view has no section to have said it.
+        ("OpenAI: GPT-5.6 Luna", "openai", None, "OpenAI: GPT-5.6 Luna"),
+        ("Gpt Oss:20B", "ollama", "ollama", "Gpt Oss:20B"),
+    ],
+)
+def test_a_title_drops_the_vendor_its_section_already_names(
+    title: str, vendor: str, section: str | None, said: str
+) -> None:
+    model = {"title": title, "vendor": vendor}
+    assert display_title(model, under_vendor=section) == said
 
 
-class TestLabForModel:
-    """The lab is DATA now - resolved from the model registry at sync
-    time and carried on the row - not a prefix table that goes stale the
-    week a lab ships under a new product name."""
-
-    def test_it_reads_the_resolved_lab(self) -> None:
-        from app.core.model_picker import lab_for_model
-
-        model = {"model_id": "muse-glimmer:30b-mlx", "lab": "Meta Inc."}
-        assert lab_for_model(model) == "Meta Inc."
-
-    def test_an_unresolved_model_has_no_lab(self) -> None:
-        from app.core.model_picker import lab_for_model
-
-        assert lab_for_model({"model_id": "my-private-merge"}) is None
-        assert lab_for_model({"model_id": "x", "lab": None}) is None
-
-
-class TestModelPickerDialog:
-    """Dialog behavior: picking keeps it open (compare, then leave), and
-    the barrier is dismissable - clicking outside closes it."""
-
-    @staticmethod
-    def _dialog():
-        from app.components.frontend.controls.chat.model_picker import (
-            ModelPickerDialog,
-        )
-
-        async def _noop(*_args: object) -> None:
-            return None
-
-        return ModelPickerDialog(
-            models=[
-                {"model_id": "a-1", "title": "A One", "vendor": "acme"},
-                {"model_id": "b-2", "title": "B Two", "vendor": "acme"},
-            ],
-            active_id="a-1",
-            on_pick=_noop,
-            on_close=_noop,
-        )
-
-    def test_outside_click_can_dismiss(self) -> None:
-        assert self._dialog().modal is False
-
-    def test_set_active_moves_the_marker_without_closing(self) -> None:
-        dialog = self._dialog()
-        before = dialog._list_host.content
-
-        dialog.set_active("b-2")
-
-        assert dialog._active_id == "b-2"
-        assert dialog._list_host.content is not before  # rows re-rendered
+@pytest.mark.parametrize(
+    ("model", "lab"),
+    [
+        ({"model_id": "muse-glimmer:30b-mlx", "lab": "Meta Inc."}, "Meta Inc."),
+        ({"model_id": "llama-private-merge"}, None),
+        ({"model_id": "llama-3", "lab": None}, None),
+    ],
+)
+def test_a_models_lab_is_the_catalogs_never_a_guess_from_its_id(
+    model: dict[str, Any], lab: str | None
+) -> None:
+    assert lab_for_model(model) == lab

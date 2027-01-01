@@ -33,6 +33,7 @@ from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.usage import UsageLimits
 
 from app.core.tools import RUN_CODE, result_text
+from app.services.ai.domains.chat.code_mode import MCP_SANDBOX_RULES
 from app.services.ai.service import (
     AgentConfig,
     agent_capabilities,
@@ -154,6 +155,8 @@ async def code_tool(reads: Sequence[str]) -> Tool:
         return await run(reachable(reads), code)
 
     return Tool.from_function(
-        run_code, name=NAME, description=f"{seen[NAME].description}\n\n{FRESH}"
+        run_code,
+        name=NAME,
+        description=f"{seen[NAME].description}\n\n{FRESH}\n\n{MCP_SANDBOX_RULES}",
     )
 {% endif %}

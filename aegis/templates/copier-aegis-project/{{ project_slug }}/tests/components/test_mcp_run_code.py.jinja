@@ -104,6 +104,19 @@ async def test_its_description_lists_the_reads_and_nothing_else(
     assert "file_it" in tools and "save" not in tools
 
 
+async def test_its_description_carries_the_sandbox_rules_that_apply_over_mcp(
+    granted: None,
+) -> None:
+    async with Client(build_server(GRANT)) as client:
+        tools = {tool.name: tool for tool in await client.list_tools()}
+
+    described = tools["run_code"].description or ""
+    assert "## SANDBOX RULES" in described
+    assert "run_code executes Monty, a strict Python subset." in described
+    assert "its variables are still set" not in described
+    assert "draw_card" not in described
+
+
 async def test_a_broken_script_says_why(granted: None) -> None:
     result = await _run(build_server(GRANT), "await order(order_id=")
 

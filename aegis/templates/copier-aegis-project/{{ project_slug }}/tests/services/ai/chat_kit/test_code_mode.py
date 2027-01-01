@@ -382,3 +382,18 @@ async def test_a_scripts_lookups_do_not_count_as_moves(
 
     assert len(looked_up) == 20
     assert "".join(f.text for f in frames if isinstance(f, DeltaFrame)) == "twenty read"
+
+
+def test_chat_sandbox_rules_keep_full_text_and_mcp_omits_inapplicable_rules() -> None:
+    from app.services.ai.domains.chat.code_mode import (
+        MCP_SANDBOX_RULES,
+        SANDBOX_RULES,
+        with_sandbox_rules,
+    )
+
+    assert "its variables are still set" in SANDBOX_RULES
+    assert "draw_card" in SANDBOX_RULES
+    assert "its variables are still set" not in MCP_SANDBOX_RULES
+    assert "draw_card" not in MCP_SANDBOX_RULES
+    assert with_sandbox_rules("persona", code_mode=True) == f"persona\n\n{SANDBOX_RULES}"
+    assert with_sandbox_rules("persona", code_mode=False) == "persona"

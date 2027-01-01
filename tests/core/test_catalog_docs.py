@@ -229,3 +229,79 @@ def test_the_readme_is_read_as_utf8_wherever_it_is(tmp_path: Path) -> None:
         text=True,
     )
     assert ran.returncode == 0, ran.stderr
+
+
+def test_project_tree_uses_folders_and_their_owning_specs(tmp_path: Path) -> None:
+    for folder in (
+        "app/components/worker",
+        "app/components/web_frontend",
+        "app/services/blog",
+        "app/services/journal",
+        "app/services/scheduler",
+        "app/models",
+        "alembic",
+        "scripts",
+        ".hidden",
+        "app/__pycache__",
+        "app/services/blog/nested",
+    ):
+        (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+    (tmp_path / "app" / "file.py").touch()
+    tree = catalog_docs.project_tree(tmp_path)
+    assert "worker/  # Worker" in tree
+    assert "web_frontend/  # Web Frontend" in tree
+    assert "blog/  # Blog" in tree
+    assert "scheduler/  # Scheduler" in tree
+    assert "journal/\n" in tree
+    assert "models/" in tree and "alembic/" in tree and "scripts/" in tree
+    assert ".hidden" not in tree and "__pycache__" not in tree
+    assert "file.py" not in tree and "nested" not in tree
+    assert tree.index("alembic/") < tree.index("app/") < tree.index("scripts/")
+
+
+def test_tree_is_refreshed_inside_markers_and_preserves_old_readme(
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path, {"include_blog": True})
+    readme = project / "README.md"
+    original = readme.read_text().replace(
+        "More.", "## Project Structure\n\nMy old tree.\n\nMore."
+    )
+    readme.write_text(original)
+    blog = project / "app/services/blog"
+    blog.mkdir(parents=True)
+    catalog_docs.fill_readme(project)
+    first = readme.read_text()
+    assert "blog/  # Blog" in first
+    assert first.endswith("## Project Structure\n\nMy old tree.\n\nMore.\n")
+    blog.rmdir()
+    (project / "app/services/journal").mkdir()
+    catalog_docs.fill_readme(project)
+    second = readme.read_text()
+    assert "blog/  # Blog" not in second and "journal/" in second
+    assert second.endswith("## Project Structure\n\nMy old tree.\n\nMore.\n")
+
+
+def test_manual_updater_refreshes_tree_after_folder_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aegis.core import manual_updater
+
+    project = _project(tmp_path, {"include_blog": True})
+    blog = project / "app/services/blog"
+    blog.mkdir(parents=True)
+    updater = object.__new__(manual_updater.ManualUpdater)
+    updater.project_path = project
+    updater.answers = {}
+    monkeypatch.setattr(manual_updater, "_changed_files", lambda _: [])
+    monkeypatch.setattr(manual_updater, "ruff_fix_files", lambda *_: True)
+    monkeypatch.setattr(
+        manual_updater.subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(a, 0),
+    )
+    updater.run_post_generation_tasks()
+    assert "blog/  # Blog" in (project / "README.md").read_text()
+    blog.rmdir()
+    updater.run_post_generation_tasks()
+    assert "blog/  # Blog" not in (project / "README.md").read_text()

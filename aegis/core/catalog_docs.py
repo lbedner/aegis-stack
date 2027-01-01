@@ -165,6 +165,48 @@ def parts_list(specs: list[PluginSpec]) -> str:
     return "\n".join(lines)
 
 
+def project_tree(project: Path) -> str:
+    """Render the project's folders, annotating folders owned by a spec."""
+    owners: dict[str, str] = {}
+    for spec in [*COMPONENTS.values(), *SERVICES.values()]:
+        paths = [
+            spec.marker_path,
+            *spec.template_files,
+            *spec.files.primary,
+            *(path for group in spec.files.extras.values() for path in group),
+        ]
+        for path in paths:
+            parts = Path(path).parts
+            if (
+                len(parts) == 3
+                and parts[:2] in (("app", "components"), ("app", "services"))
+                and (project / path).is_dir()
+            ):
+                owners[path.rstrip("/")] = spec.display_title
+
+    lines = [f"{project.name}/"]
+
+    def walk(directory: Path, prefix: str) -> None:
+        folders = sorted(
+            (
+                p
+                for p in directory.iterdir()
+                if p.is_dir() and not p.name.startswith(".") and p.name != "__pycache__"
+            ),
+            key=lambda p: p.name,
+        )
+        for index, folder in enumerate(folders):
+            last = index == len(folders) - 1
+            relative = folder.relative_to(project).as_posix()
+            note = f"  # {owners[relative]}" if relative in owners else ""
+            lines.append(f"{prefix}{'└── ' if last else '├── '}{folder.name}/{note}")
+            if relative in ("app", "app/components", "app/services"):
+                walk(folder, prefix + ("    " if last else "│   "))
+
+    walk(project, "")
+    return "\n".join(lines)
+
+
 def fill_readme(project: Path) -> None:
     """``project``'s README with what it has between its parts markers;
     a README without them (rewritten by its owner) is left alone."""
@@ -181,6 +223,7 @@ def fill_readme(project: Path) -> None:
     listed = parts_list(specs).replace("<project_slug>", slug)
     if _wants_opening(text, answers):
         listed = f"{opening(specs, answers)}\n\n{listed}"
+    listed += f"\n\n## Project Structure\n\n```\n{project_tree(project)}\n```"
     filled = f"{PARTS_START}\n{listed}\n{PARTS_END}"
     readme.write_text(block.sub(lambda _: filled, text), encoding="utf-8")
 

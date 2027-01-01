@@ -645,6 +645,11 @@
   LangChain its files stay out and the chat shows no phone. Speech,
   transcription and voice profiles stay, and a voice is no longer refused
   there for not being one the default call engine speaks.
+- **The microphone says why it could not hear you.** A hearing server still
+  downloading its model, or one whose address is not set, answered only
+  "Transcription failed", though the app knew. `/ai/transcribe` now says so, and
+  so do the microphone in chat and Overseer's Voice page, which use it. Any other
+  failure's text still goes only to the log (#2619).
 - **The voice dialog links to the microphone's settings where a chat takes no
   calls.** How a reply is heard and what plays while it works were behind Call
   settings, shown only with calls.

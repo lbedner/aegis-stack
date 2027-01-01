@@ -305,3 +305,25 @@ def test_manual_updater_refreshes_tree_after_folder_changes(
     blog.rmdir()
     updater.run_post_generation_tasks()
     assert "blog/  # Blog" not in (project / "README.md").read_text()
+
+
+def test_tree_names_installed_external_plugin_folders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aegis.core.file_manifest import FileManifest
+    from aegis.core.plugins import discovery
+    from aegis.core.plugins.spec import PluginKind, PluginSpec
+
+    project = _project(tmp_path, {"_plugins": [{"name": "journal"}]})
+    (project / "app/services/journal").mkdir(parents=True)
+    spec = PluginSpec(
+        name="journal",
+        kind=PluginKind.SERVICE,
+        description="Journal",
+        title="My Journal",
+        files=FileManifest(primary=["app/services/journal"]),
+    )
+    monkeypatch.setattr(discovery, "discover_plugins", lambda: [spec])
+    assert "journal/  # My Journal" in catalog_docs.project_tree(project)
+    (project / ".copier-answers.yml").write_text("{}")
+    assert "journal/  # My Journal" not in catalog_docs.project_tree(project)

@@ -167,8 +167,15 @@ def parts_list(specs: list[PluginSpec]) -> str:
 
 def project_tree(project: Path) -> str:
     """Render the project's folders, annotating folders owned by a spec."""
+    from .plugins.compat import _installed_plugins
+    from .plugins.discovery import discover_plugins
+
+    names = _installed_plugins(_answers(project))
+    plugins = (
+        [spec for spec in discover_plugins() if spec.name in names] if names else []
+    )
     owners: dict[str, str] = {}
-    for spec in [*COMPONENTS.values(), *SERVICES.values()]:
+    for spec in [*COMPONENTS.values(), *SERVICES.values(), *plugins]:
         paths = [
             spec.marker_path,
             *spec.template_files,

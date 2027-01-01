@@ -8,6 +8,7 @@ fails when one has drifted.
 """
 
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -165,6 +166,26 @@ def parts_list(specs: list[PluginSpec]) -> str:
     return "\n".join(lines)
 
 
+def _git_ignored(project: Path, folders: list[Path]) -> set[str]:
+    """Return relative POSIX paths (without trailing slash) ignored by git."""
+    if not folders:
+        return set()
+    rel_paths = [f"{p.relative_to(project).as_posix()}/" for p in folders]
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(project), "check-ignore", "--stdin", "-z"],
+            input="\0".join(rel_paths) + "\0",
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return set()
+    if res.returncode not in (0, 1) or not res.stdout:
+        return set()
+    return {entry.rstrip("/") for entry in res.stdout.split("\0") if entry}
+
+
 def project_tree(project: Path) -> str:
     """Render the project's folders, annotating folders owned by a spec."""
     from .plugins.compat import _installed_plugins
@@ -194,7 +215,7 @@ def project_tree(project: Path) -> str:
     lines = [f"{project.name}/"]
 
     def walk(directory: Path, prefix: str) -> None:
-        folders = sorted(
+        candidates = sorted(
             (
                 p
                 for p in directory.iterdir()
@@ -202,6 +223,10 @@ def project_tree(project: Path) -> str:
             ),
             key=lambda p: p.name,
         )
+        ignored = _git_ignored(project, candidates)
+        folders = [
+            p for p in candidates if p.relative_to(project).as_posix() not in ignored
+        ]
         for index, folder in enumerate(folders):
             last = index == len(folders) - 1
             relative = folder.relative_to(project).as_posix()

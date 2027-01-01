@@ -9,6 +9,11 @@
 
 ### Added
 
+- **A project's own command files in `app/cli/` are found automatically.** Any
+  module directly in `app/cli/` not already in `GROUPS` that assigns a top-level
+  `app = typer.Typer(...)` is registered lazily as a command group named after
+  the file (underscores as dashes), using the first line of the module's
+  docstring as its help text, without editing `app/cli/main.py` (#2695).
 - **An app's own users see the model chip in chat when `AI_USER_MODELS` is set.**
   Signed-in non-guest users on a chat mount without operator controls get a
   model chip (naming their choice, or the agent's/install's model) and a dialog

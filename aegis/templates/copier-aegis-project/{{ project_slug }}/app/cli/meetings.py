@@ -48,7 +48,7 @@ from app.services.meetings.service import (
 )
 
 app = typer.Typer(help="Calls the meeting bot joins, and what was said in them.")
-app.add_typer(meeting_pages.app, name="pages")
+app.add_typer(meeting_pages.pages_app, name="pages")
 console = theme.console()
 # Only with the tracker service.
 if tracked := optional("app.cli.meeting_tracked", "tracked"):

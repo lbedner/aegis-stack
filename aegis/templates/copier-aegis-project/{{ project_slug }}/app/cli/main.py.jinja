@@ -4,18 +4,21 @@ Main CLI application entry point.
 Command-line interface for {{ project_slug }} management tasks.
 """
 
+import ast
 import asyncio
 from collections.abc import Coroutine
 import importlib
 import inspect
+from pathlib import Path
 import sys
 from typing import Any, TypeVar
 
-import app.cli._i18n_click  # noqa: F401 — translate Click's built-in --help text
 import click
 import typer
 from typer.core import TyperGroup
+
 from app.cli import theme
+import app.cli._i18n_click  # noqa: F401 — translate Click's built-in --help text
 from app.core.log import setup_logging
 from app.i18n import detect_locale, lazy_t, set_locale, t
 from app.i18n.locales import AVAILABLE_LOCALES
@@ -74,10 +77,89 @@ GROUPS: dict[str, tuple[str, str]] = {
 }
 
 
-def _group(name: str) -> click.Command | None:
+_CLI_DIR = Path(__file__).resolve().parent
+
+
+def _is_typer_app_call(value: ast.expr | None) -> bool:
+    """Whether ``value`` is a ``typer.Typer(...)`` or ``Typer(...)`` call."""
+    if not isinstance(value, ast.Call):
+        return False
+    func = value.func
+    if isinstance(func, ast.Attribute):
+        return (
+            isinstance(func.value, ast.Name)
+            and func.value.id == "typer"
+            and func.attr == "Typer"
+        )
+    return isinstance(func, ast.Name) and func.id == "Typer"
+
+
+def _assigns_typer_app(tree: ast.Module) -> bool:
+    """Whether ``tree`` assigns a top-level ``app = typer.Typer(...)``."""
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            if any(
+                isinstance(target, ast.Name) and target.id == "app"
+                for target in node.targets
+            ) and _is_typer_app_call(node.value):
+                return True
+        elif isinstance(node, ast.AnnAssign):
+            if (
+                isinstance(node.target, ast.Name)
+                and node.target.id == "app"
+                and _is_typer_app_call(node.value)
+            ):
+                return True
+    return False
+
+
+def _discovered_groups(
+    cli_dir: Path | None = None,
+) -> dict[str, tuple[str, str, str | None]]:
+    """Project command modules directly under ``app/cli/`` not already in
+    ``GROUPS`` that assign a top-level ``app = typer.Typer(...)``.
+
+    Scanned with ``ast`` so neither ``--help`` nor other groups' commands
+    import helper modules or unrelated groups.
+    """
+    directory = _CLI_DIR if cli_dir is None else cli_dir
+    registered_modules = {module for module, _ in GROUPS.values()}
+    found: dict[str, tuple[str, str, str | None]] = {}
+    if not directory.is_dir():
+        return found
+    for path in sorted(directory.glob("*.py")):
+        stem = path.stem
+        if stem.startswith("_") or stem == "main":
+            continue
+        name = stem.replace("_", "-")
+        module = f"app.cli.{stem}"
+        if name in GROUPS or module in registered_modules:
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        except (OSError, SyntaxError):
+            continue
+        if not _assigns_typer_app(tree):
+            continue
+        doc = ast.get_docstring(tree)
+        help_text = doc.splitlines()[0].strip() if doc else None
+        found[name] = (module, "app", help_text or None)
+    return found
+
+
+def _group(
+    name: str,
+    discovered: dict[str, tuple[str, str, str | None]] | None = None,
+) -> click.Command | None:
     """The command group ``name``, imported now; None when this stack does
     not have it."""
-    module, attribute = GROUPS[name]
+    help_text: str | None = None
+    if name in GROUPS:
+        module, attribute = GROUPS[name]
+    elif discovered is not None and name in discovered:
+        module, attribute, help_text = discovered[name]
+    else:
+        return None
     try:
         found = getattr(importlib.import_module(module), attribute)
     except (ImportError, AttributeError):
@@ -88,6 +170,8 @@ def _group(name: str) -> click.Command | None:
         return typer.main.get_command(single)
     command = typer.main.get_group(found)
     command.name = name
+    if help_text and not command.help:
+        command.help = help_text
     return command
 
 
@@ -99,18 +183,28 @@ class LazyGroups(TyperGroup):
 
     loaded: dict[str, click.Command | None] = {}
 
-    def _loaded(self, name: str) -> click.Command | None:
+    def _loaded(
+        self,
+        name: str,
+        discovered: dict[str, tuple[str, str, str | None]] | None = None,
+    ) -> click.Command | None:
         if name not in self.loaded:
-            self.loaded[name] = _group(name)
+            self.loaded[name] = _group(name, discovered)
         return self.loaded[name]
 
     def list_commands(self, ctx: click.Context) -> list[str]:
-        return [n for n in GROUPS if self._loaded(n) is not None]
+        built_in = [n for n in GROUPS if self._loaded(n) is not None]
+        discovered = _discovered_groups()
+        extra = [n for n in discovered if self._loaded(n, discovered) is not None]
+        return built_in + extra
 
     def get_command(self, ctx: click.Context, cmd_name: str) -> click.Command | None:
-        if cmd_name not in GROUPS:
-            return super().get_command(ctx, cmd_name)
-        return self._loaded(cmd_name)
+        if cmd_name in GROUPS:
+            return self._loaded(cmd_name)
+        discovered = _discovered_groups()
+        if cmd_name in discovered:
+            return self._loaded(cmd_name, discovered)
+        return super().get_command(ctx, cmd_name)
 
 
 app = typer.Typer(

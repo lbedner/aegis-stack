@@ -80,6 +80,8 @@ async def status() -> None:
         said = theme.good if row.available else theme.warn
         where = f" at {row.url}" if row.url else ""
         said(f"{row.name} ({row.job}){where}")
+        if row.busy:
+            typer.echo(f"  State: {overview.DOWNLOADING}")
         typer.echo(f"  Loaded: {overview.holds_said(row)}")
         typer.echo(f"  Memory: {overview.memory_said(row)}")
         typer.echo(f"  Used by: {overview.used_by_said(row)}")

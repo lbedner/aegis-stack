@@ -7,6 +7,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Generated README project trees no longer list git-ignored folders.** `project_tree` in `aegis/core/catalog_docs.py` now checks `git check-ignore` against the project's `.gitignore` (while still rendering non-git directories).
+
 ## [0.24.0] - 2027-01-01
 
 ### Added

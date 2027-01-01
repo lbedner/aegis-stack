@@ -327,3 +327,17 @@ def test_tree_names_installed_external_plugin_folders(
     assert "journal/  # My Journal" in catalog_docs.project_tree(project)
     (project / ".copier-answers.yml").write_text("{}")
     assert "journal/  # My Journal" not in catalog_docs.project_tree(project)
+
+
+def test_project_tree_skips_gitignored_folders(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / ".gitignore").write_text(
+        "data/\nnode_modules/\nhtmlcov/\nsite/\n", encoding="utf-8"
+    )
+    for folder in ("app", "data", "node_modules", "htmlcov", "site"):
+        (tmp_path / folder).mkdir()
+
+    tree = catalog_docs.project_tree(tmp_path)
+    assert "app/" in tree
+    for ignored in ("data/", "node_modules/", "htmlcov/", "site/"):
+        assert ignored not in tree

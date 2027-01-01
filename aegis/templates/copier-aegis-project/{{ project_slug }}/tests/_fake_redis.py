@@ -114,10 +114,13 @@ class FakeRedis:
         return zset[member]
 
     async def zremrangebyrank(self, key: str, start: int, end: int) -> int:
-        """By rank, lowest score first; ``end`` counts from the last where
-        it is negative."""
+        """By rank, lowest score first. A negative rank counts from the last,
+        never below the first; a range that ends before it starts removes
+        nothing."""
         ranked = [m for m, _ in await self.zrange(key, 0, -1, withscores=True)]
-        doomed = ranked[start : len(ranked) + end + 1 if end < 0 else end + 1]
+        low = max(start + len(ranked) if start < 0 else start, 0)
+        high = min(end + len(ranked) if end < 0 else end, len(ranked) - 1)
+        doomed = ranked[low : high + 1] if low <= high else []
         await self.zrem(key, *doomed)
         return len(doomed)
 

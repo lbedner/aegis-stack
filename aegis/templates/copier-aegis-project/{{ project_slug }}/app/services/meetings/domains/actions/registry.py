@@ -25,9 +25,20 @@ from app.services.meetings.domains.moments.detectors import (
 )
 
 Where = Literal["browser", "app", "runner"]
+
+
+@dataclass(frozen=True)
+class AppAnswer:
+    """What an action that runs in the app came back with, and what it cost
+    where that is known."""
+
+    text: str
+    cost: float | None = None
+
+
 # What an action that runs in the app does: given its prompt and the owner,
 # what it came back with.
-AppRun = Callable[[str, int | None], Awaitable[str]]
+AppRun = Callable[[str, int | None], Awaitable[AppAnswer]]
 
 
 @dataclass(frozen=True)

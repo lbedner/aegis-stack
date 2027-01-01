@@ -143,13 +143,16 @@ async def _run_in_the_app(run_id: int, action: Action) -> None:
         if action.run is None:
             raise ActionNotFoundError(f"{action.name} has nothing to run in the app")
         with asking(asked, kind, meeting):
-            result, ok = await action.run(prompt, owner), True
+            answer = await action.run(prompt, owner)
+        result, cost, ok = answer.text, answer.cost, True
     except Exception as exc:
         logger.exception("Action failed", action=action.name, run_id=run_id)
-        result, ok = str(exc) or type(exc).__name__, False
+        result, cost, ok = str(exc) or type(exc).__name__, None, False
     _working.pop(run_id, None)
     async with get_async_session() as db:
         try:
-            await runs.finish(db, run_id, owner, result, ok=ok, runner=IN_THE_APP)
+            await runs.finish(
+                db, run_id, owner, result, ok=ok, runner=IN_THE_APP, cost=cost
+            )
         except RunNotFoundError:  # stopped (``drop``) as it came back
             logger.info("Action stopped before its answer landed", run_id=run_id)

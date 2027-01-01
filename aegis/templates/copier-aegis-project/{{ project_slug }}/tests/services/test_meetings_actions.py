@@ -18,6 +18,7 @@ from app.core.config import settings
 from app.services.meetings.domains.actions import registry, runs
 from app.services.meetings.domains.actions.registry import (
     Action,
+    AppAnswer,
     register_action,
 )
 from app.services.meetings.domains.actions.runs import (
@@ -469,11 +470,11 @@ async def test_an_action_that_runs_in_the_app_finishes_on_its_own(
     """Asked, it starts in the app at once; what it returns is its result,
     and what it raises is why it failed."""
 
-    async def answer(prompt: str, owner_user_id: int | None) -> str:
+    async def answer(prompt: str, owner_user_id: int | None) -> AppAnswer:
         assert "CSV export" in prompt
         if isinstance(comes_to, Exception):
             raise comes_to
-        return comes_to
+        return AppAnswer(comes_to)
 
     an_action(monkeypatch, "echo", answer)
     _, moment_id = await asked_a_question(async_db_session)
@@ -484,6 +485,30 @@ async def test_an_action_that_runs_in_the_app_finishes_on_its_own(
 
     await async_db_session.refresh(run)
     assert (run.status, run.result, run.runner) == (status, result, "app")
+    assert run.cost is None
+
+
+@pytest.mark.parametrize("cost", [0.25, 0.0, None])  # free is not unknown
+async def test_a_run_in_the_app_keeps_what_its_answer_cost(
+    async_db_session: AsyncSession,
+    held: list[Awaitable[Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    cost: float | None,
+) -> None:
+    """The run says what the answer cost, where the action knows."""
+
+    async def answer(prompt: str, owner_user_id: int | None) -> AppAnswer:
+        return AppAnswer("Yes, Thursday.", cost=cost)
+
+    an_action(monkeypatch, "echo", answer)
+    _, moment_id = await asked_a_question(async_db_session)
+
+    run = await ask(async_db_session, moment_id, "echo", owner_user_id=None)
+    for started in held:
+        await started
+
+    await async_db_session.refresh(run)
+    assert (run.status, run.cost) == ("done", cost)
 
 
 async def test_a_run_told_to_stop_is_cut_off_and_failed_as_stopped(
@@ -494,10 +519,10 @@ async def test_a_run_told_to_stop_is_cut_off_and_failed_as_stopped(
     monkeypatch.setattr(runs, "get_async_session", opens(async_db_session))
     started, never = asyncio.Event(), asyncio.Event()
 
-    async def answer(prompt: str, owner_user_id: int | None) -> str:
+    async def answer(prompt: str, owner_user_id: int | None) -> AppAnswer:
         started.set()
         await never.wait()
-        return "too late"
+        return AppAnswer("too late")
 
     an_action(monkeypatch, "slow", answer)
     _, moment_id = await asked_a_question(async_db_session)
@@ -572,8 +597,8 @@ async def test_whoever_watches_hears_a_run_asked_taken_and_finished_at_once(
     """The bot in a call hears each change to a run made in its own process
     as it happens (``watching``), not on its next look."""
 
-    async def probe(prompt: str, owner_user_id: int | None) -> str:
-        return "Done."
+    async def probe(prompt: str, owner_user_id: int | None) -> AppAnswer:
+        return AppAnswer("Done.")
 
     an_action(monkeypatch, "probe", probe)
     _, moment_id = await asked_a_question(async_db_session)

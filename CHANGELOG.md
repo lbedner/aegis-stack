@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [0.24.0] - 2027-01-01
+
 ### Added
 
 - **An app's own users can choose the voice they hear.** List the profile names
@@ -68,11 +70,6 @@
   tracker now has the approval queue whatever else it was built with, and the
   terminal has `changes list`, `show`, `approve` and `reject`.
 - **The checkout return addresses and the reset and verification link lifetimes are on Overseer's Settings.** `PAYMENT_SUCCESS_URL` and `PAYMENT_CANCEL_URL` show on the Payment page, and `PASSWORD_RESET_EXPIRE_MINUTES` and `EMAIL_VERIFICATION_EXPIRE_HOURS` on the Auth page, where they can be saved like the other limits. Defaults are unchanged, and the two link lifetimes now refuse zero or less.
-- **A card is decided once.** Two approvals of one card at the same moment made
-  its change twice on Postgres. The second now finds it decided.
-- **With no sign-in, an operator's change is approved only on the dev build.**
-  A deployed app without auth let anyone approve one over the queue's own
-  routes, where every other operator's change was already refused.
 - **The tracker has a page in Overseer.** Services > Tracker shows each GitHub
   repo with its last sync and, where that failed, why; adds, syncs and removes
   one; shows how far along each milestone is and when it is due; and searches
@@ -184,7 +181,6 @@
 
 - **MCP `run_code` now includes the applicable sandbox rules in its tool description.** Shared `SANDBOX_RULES` in `code_mode.py` is split so MCP clients receive the Monty rules without the chat-only persistent-variable and `draw_card` rules (#2657).
 - Overseer sidebar health dots continue updating after their first status change.
-
 - Generated READMEs now build the project structure from folders on disk and refresh it when the stack changes.
 - Closing an Overseer drawer now cleans up its live stream immediately.
 
@@ -615,8 +611,6 @@
   does their spending in a shared category say whether yours is a habit.
 - **A bank descriptor that was given two payees stays unsettled** when the
   second is given again: it was filed under that one from then on.
-- **An OFX or QFX statement with no transactions in it imports as empty,**
-  rather than failing; and finance projects type-check with ofxtools 1.5.
 - **`payment e2e` says it needs the auth service in a project without it,**
   rather than ending in a traceback.
 - **A finance route takes only your own rows.** A budget line, a bill, a split,
@@ -747,6 +741,17 @@
 - **The API Load Testing page of a small project's docs is there.** A project
   with no scheduler, worker, database or cache had it in its menu and not on
   disk.
+- **A card is decided once.** Two approvals of one card at the same moment made
+  its change twice on Postgres. The second now finds it decided.
+- **With no sign-in, an operator's change is approved only on the dev build.**
+  A deployed app without auth let anyone approve one over the queue's own
+  routes, where every other operator's change was already refused.
+- **A wrongly typed health value no longer costs a card or the stack view**:
+  a number, a list or text where another type was expected drew "Error loading"
+  in place of the AI, Comms, Database, Inference, Scheduler, Server, Services
+  or Worker card, and kept the stack view and the architecture diagram from
+  redrawing. Each now shows its fallback, and the AI, Scheduler and Server
+  details open.
 
 ## [0.23.1] - 2026-12-23
 
@@ -780,12 +785,6 @@
   each time.
 - **A refused proposal names only its own type's contract**, not every type's:
   putting one field right no longer means reading the whole list.
-- **A wrongly typed health value no longer costs a card or the stack view**:
-  a number, a list or text where another type was expected drew "Error loading"
-  in place of the AI, Comms, Database, Inference, Scheduler, Server, Services
-  or Worker card, and kept the stack view and the architecture diagram from
-  redrawing. Each now shows its fallback, and the AI, Scheduler and Server
-  details open.
 
 ## [0.23.0] - 2026-12-23
 

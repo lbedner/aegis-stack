@@ -3917,6 +3917,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Live Calls">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-voice-of-a-users-own" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A voice of a user's own
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -7767,6 +7784,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Live Calls">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-voice-of-a-users-own" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A voice of a user's own
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -8386,6 +8420,35 @@ call and a tool to end it.</p>
   the socket too, not only shown no phone. A <code>bind</code> may depend on what a socket carries (the session cookie or a
   bearer header) and never on <code>Request</code>, which a socket does not have.</li>
 </ul>
+<h3 id="a-voice-of-a-users-own">A voice of a user's own</h3>
+<p>By default everyone hears the install's active voice profile. To let an app's
+own users choose, list the voice profile names they may pick in <code>.env</code>:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="nv">AI_USER_VOICES</span><span class="o">=[</span><span class="s2">&quot;Nova&quot;</span>,<span class="s2">&quot;Kore&quot;</span><span class="o">]</span>
+</span></code></pre></div>
+<p>Empty (the default), nobody picks. <code>set_user_voice</code> saves a user's choice and
+<code>get_user_voice</code> reads it, both from <code>app.services.ai.service</code>. Each takes your
+route's session (<code>db</code>), and you commit:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-20-1"><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a><span class="n">result</span> <span class="o">=</span> <span class="k">await</span> <span class="n">set_user_voice</span><span class="p">(</span><span class="n">db</span><span class="p">,</span> <span class="n">user</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="s2">&quot;Nova&quot;</span><span class="p">)</span>
+</span><span id="__span-20-2"><a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a><span class="k">if</span> <span class="ow">not</span> <span class="n">result</span><span class="o">.</span><span class="n">success</span><span class="p">:</span>
+</span><span id="__span-20-3"><a id="__codelineno-20-3" name="__codelineno-20-3" href="#__codelineno-20-3"></a>    <span class="nb">print</span><span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">message</span><span class="p">)</span>  <span class="c1"># not on the list, or not a saved profile</span>
+</span><span id="__span-20-4"><a id="__codelineno-20-4" name="__codelineno-20-4" href="#__codelineno-20-4"></a>
+</span><span id="__span-20-5"><a id="__codelineno-20-5" name="__codelineno-20-5" href="#__codelineno-20-5"></a><span class="k">await</span> <span class="n">set_user_voice</span><span class="p">(</span><span class="n">db</span><span class="p">,</span> <span class="n">user</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>  <span class="c1"># back to the install&#39;s voice</span>
+</span></code></pre></div>
+<ul>
+<li>It applies to a signed-in user on a chat page of the app's own (a mount with
+  <code>operator_controls=False</code>): both replies read aloud (<code>/speech/say</code> and
+  <code>/messages/.../speech</code>) and live calls (realtime engines and local chains).</li>
+<li>Each user's voice resolves to an isolated copy of settings without mutating
+  the shared settings, so concurrent users each keep their own voice.</li>
+<li>Guests have no choice: they all share one account, so do not call
+  <code>set_user_voice</code> for one.</li>
+<li>Overseer's chat, the JSON API and the CLI speak as before. Meetings speak the
+  active voice profile, on a local chain too.</li>
+<li>On a live call, if the active realtime engine cannot speak the user's chosen
+  voice, the call speaks the install's voice instead.</li>
+<li>Deleting a voice profile removes any user choices that name it; a choice
+  whose profile has left <code>AI_USER_VOICES</code> is ignored until it is back.</li>
+</ul>
 <hr />
 <h2 id="pronunciation">Pronunciation</h2>
 <p>One list says how every voice says a term: answers read aloud, the meeting
@@ -8405,11 +8468,11 @@ the only home of it.</p>
   API, and take effect on the next thing said, with no restart. Any row can
   go, a seeded one too: its term is then said as written.</li>
 </ul>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>curl<span class="w"> </span>http://localhost:8000/api/v1/voice/pronunciation<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq
-</span><span id="__span-19-2"><a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a><span class="c1"># An admin&#39;s: save one, or drop a term&#39;s row</span>
-</span><span id="__span-19-3"><a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/api/v1/voice/pronunciation<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-19-4"><a id="__codelineno-19-4" name="__codelineno-19-4" href="#__codelineno-19-4"></a><span class="w">  </span>-H<span class="w"> </span><span class="s2">&quot;Content-Type: application/json&quot;</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">&#39;{&quot;term&quot;: &quot;Illiana&quot;, &quot;say&quot;: &quot;ill-ee-ah-na&quot;}&#39;</span>
-</span><span id="__span-19-5"><a id="__codelineno-19-5" name="__codelineno-19-5" href="#__codelineno-19-5"></a>curl<span class="w"> </span>-X<span class="w"> </span>DELETE<span class="w"> </span>http://localhost:8000/api/v1/voice/pronunciation/Illiana
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-21-1"><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a>curl<span class="w"> </span>http://localhost:8000/api/v1/voice/pronunciation<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq
+</span><span id="__span-21-2"><a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a><span class="c1"># An admin&#39;s: save one, or drop a term&#39;s row</span>
+</span><span id="__span-21-3"><a id="__codelineno-21-3" name="__codelineno-21-3" href="#__codelineno-21-3"></a>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/api/v1/voice/pronunciation<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-21-4"><a id="__codelineno-21-4" name="__codelineno-21-4" href="#__codelineno-21-4"></a><span class="w">  </span>-H<span class="w"> </span><span class="s2">&quot;Content-Type: application/json&quot;</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">&#39;{&quot;term&quot;: &quot;Illiana&quot;, &quot;say&quot;: &quot;ill-ee-ah-na&quot;}&#39;</span>
+</span><span id="__span-21-5"><a id="__codelineno-21-5" name="__codelineno-21-5" href="#__codelineno-21-5"></a>curl<span class="w"> </span>-X<span class="w"> </span>DELETE<span class="w"> </span>http://localhost:8000/api/v1/voice/pronunciation/Illiana
 </span></code></pre></div>
 <hr />
 <h2 id="in-overseer">In Overseer</h2>
@@ -8490,6 +8553,11 @@ on the active profile.</p>
 <td><code>TTS_SPEED</code></td>
 <td><code>1.0</code></td>
 <td>Speed multiplier (0.25-4.0)</td>
+</tr>
+<tr>
+<td><code>AI_USER_VOICES</code></td>
+<td><code>[]</code></td>
+<td>JSON list of voice profile names an app's own users may pick (empty: nobody picks)</td>
 </tr>
 <tr>
 <td><code>SPEECH_BASE_URL</code></td>

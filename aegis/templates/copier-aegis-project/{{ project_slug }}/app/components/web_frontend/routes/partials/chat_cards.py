@@ -36,6 +36,8 @@ REPO = re.compile(r"^[\w.-]+/[\w.-]+ ")
 NAME_LENGTH = 36
 # The rows of a table her tile has room to show at a size that reads.
 TILE_ROWS = 8
+# A table's title is one line of it: a second would push the last row off.
+TITLE_LENGTH = 60
 
 
 def add_card_routes(router: APIRouter, mount: ChatSurface) -> None:
@@ -158,15 +160,18 @@ async def card_page(card_id: str) -> str | None:
     return fragment(ALONE, card=fragment(template, **context))
 
 
+def _cut(text: str, length: int) -> str:
+    """``text``, ended with an ellipsis where it is longer than ``length``."""
+    return text if len(text) <= length else text[: length - 1].rstrip() + "\u2026"
+
+
 def _tile_labels(card: dict[str, Any], share: bool) -> dict[str, Any]:
     """A chart's labels carrying their figures (a pie's their share too):
     her tile cannot be hovered to read them."""
     total = sum(row["value"] for row in card["rows"]) if share else 0
     rows = []
     for row in card["rows"]:
-        name = REPO.sub("", short_date(row["label"]))
-        if len(name) > NAME_LENGTH:
-            name = name[: NAME_LENGTH - 1].rstrip() + "\u2026"
+        name = _cut(REPO.sub("", short_date(row["label"])), NAME_LENGTH)
         said = f"{name}: {figure(row['value'], card['unit'])}"
         if total:
             said += f" ({pct(row['value'] / total)})"
@@ -188,7 +193,8 @@ def _tile_table(card: dict[str, Any]) -> dict[str, Any]:
             kept.append(i)
     more = len(rows) - TILE_ROWS
     return card | {
-        "title": card["title"] + (f" (+{more} more)" if more > 0 else ""),
+        "title": _cut(card["title"], TITLE_LENGTH)
+        + (f" (+{more} more)" if more > 0 else ""),
         "columns": [card["columns"][0], *(card["columns"][i + 1] for i in kept)],
         "figures": [card["figures"][i] for i in kept],
         "rows": [

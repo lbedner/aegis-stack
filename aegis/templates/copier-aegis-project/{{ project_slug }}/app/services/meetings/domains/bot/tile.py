@@ -34,8 +34,9 @@ async def picture(
 ) -> str | None:
     """The card ``card_id`` as a PNG data URL, as its page draws it laid
     out ``width`` by ``height`` at ``scale`` (``card.js``'s ``panel``): in
-    her tile's shape, so it fills it, its text drawn at its size, not
-    shrunk to fit. None for a card that is gone, or a stack without her cards."""
+    the shape of its place there, so it fills it, its text drawn at its
+    size, not shrunk to fit. None for a card that is gone, or a stack
+    without her cards."""
     page = await card_page(card_id)
     if page is None:
         return None

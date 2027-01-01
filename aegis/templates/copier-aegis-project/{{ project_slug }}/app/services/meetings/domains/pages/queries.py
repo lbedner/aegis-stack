@@ -112,10 +112,9 @@ async def shown(db: AsyncSession, meeting_id: int) -> PagesShown | None:
     if choice is None or not choice.page_ids:
         return None
     if kept := chosen_pages(choice.page_ids, await pages_in(db, choice.page_ids)):
-        bugs = None
-        if any(page.board == "bugs" for page in kept):
-            bugs = await bugs_board(db)
-        return PagesShown(pages=kept, seconds=choice.seconds, bugs=bugs)
+        return PagesShown(
+            pages=kept, seconds=choice.seconds, bugs=await bugs_board(db, kept)
+        )
     return None
 
 

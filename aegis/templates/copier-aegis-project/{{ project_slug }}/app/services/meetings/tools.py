@@ -2,16 +2,17 @@
 meetings for Overseer's chat or any agent granted it, answering by what it
 is asked: the series and the latest meetings, one series, one meeting in
 full, or a search of what was said. Read-only. And, in the call she is in
-(``live.MEETING``), the pages her tile shows (``meeting_pages``) and
-leaving it (``leave_meeting``), when asked."""
+(``live.MEETING``), the pages her tile shows (``meeting_pages``; a steps
+page is sent its figures in or out of one) and leaving it
+(``leave_meeting``), when asked."""
 
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.db import get_async_session
-from app.core.figures import FIGURES, absent
+from app.core.figures import FIGURES, absent, misfit
 from app.core.formatting import format_clock
 from app.core.tools import Refused, current_owner_user_id, register_tool
 from app.services.meetings.service import (
@@ -19,14 +20,19 @@ from app.services.meetings.service import (
     LEAVE_MEETING,
     MEETING,
     PAGE_SECONDS,
+    BoardStep,
     Meeting,
     MeetingNotFoundError,
+    MeetingPage,
     MeetingSeries,
     MeetingsService,
+    PageIn,
     PageNotFoundError,
+    PageRefusedError,
     PagesService,
     SeriesNotFoundError,
     SeriesService,
+    StepsIn,
     chosen_pages,
     meeting_link,
     note_points,
@@ -294,30 +300,43 @@ class PagesRead(BaseModel):
 
 
 async def meeting_pages(
-    action: Literal["list", "show", "stop"] = "list",
+    action: Literal["list", "show", "stop", "send"] = "list",
     pages: list[str] | None = None,
     seconds: int = PAGE_SECONDS,
+    steps: list[BoardStep] | None = None,
+    note: str = "",
 ) -> PagesRead | Refused:
     """The pages your tile shows in this meeting between answers. "list":
     the pages there are, and which this meeting shows. "show": show
     ``pages`` (their titles, as listed) in turn, each for ``seconds``; one
-    page is held still. "stop": show none. Only in a call, and only when
-    asked to: say what you did in a few words."""
+    page is held still. "stop": show none. Both only in a call, and only
+    when asked to: say what you did in a few words. "send", in a call or
+    not: ``steps`` in place of what the one steps page in ``pages`` draws,
+    the page made if there is none; each step a bar of its parts, such as
+    51 done and 16 not yet, with ``note`` for what they cover, with
+    its dates ("Jan 4 to Jan 10"). Send only counts you have read,
+    never made up."""
+    meeting, choice = MEETING.get(), None
+    if meeting is None and action in ("show", "stop"):
+        return Refused(error=NOT_IN_A_CALL)
     async with get_async_session() as session:
         svc = PagesService(session, current_owner_user_id.get())
-        meeting, every = MEETING.get(), await svc.pages()
-        if meeting is None:
-            if action != "list":
-                return Refused(error=NOT_IN_A_CALL)
-            choice = None
-        elif action == "list":
-            choice = await svc.choice(meeting)
-        else:
-            try:
+        every = await svc.pages()
+        try:
+            if action == "send":
+                figures = StepsIn(steps=steps or [], note=note)
+                await _send(session, every, pages or [], figures)
+            if meeting is None:
+                pass
+            elif action in ("show", "stop"):
                 ids = [] if action == "stop" else pages_named(every, pages or [])
-            except PageNotFoundError as exc:
-                return Refused(error=str(exc))
-            choice = await svc.choose(meeting, ids, seconds)
+                choice = await svc.choose(meeting, ids, seconds)
+            else:
+                choice = await svc.choice(meeting)
+        except ValidationError as exc:
+            return Refused(error=misfit(exc, StepsIn))
+        except (PageNotFoundError, PageRefusedError) as exc:
+            return Refused(error=str(exc))
     return PagesRead(
         pages=[
             PageBrief(title=p.title, text=p.text, asks=p.asks, kind=page_kind(p))
@@ -328,6 +347,27 @@ async def meeting_pages(
         ],
         seconds=choice.seconds if choice else PAGE_SECONDS,
     )
+
+
+async def _send(
+    session: AsyncSession, every: list[MeetingPage], titles: list[str], figures: StepsIn
+) -> None:
+    """``figures`` to the page of ``every`` so titled, made and added to
+    them where there is none. An admin's go to any page listed, and one made
+    for them has no owner, as Overseer's have; anyone else's, to their own."""
+    if len(titles) != 1:
+        raise PageRefusedError("Send figures to one page: its title in pages")
+    admin, caller = await caller_is_admin(), current_owner_user_id.get()
+    if not admin and caller is None:
+        raise PageRefusedError("Only an admin sends figures to a page with no owner")
+    theirs = [p for p in every if admin or p.owner_user_id == caller]
+    try:
+        (page,) = chosen_pages(pages_named(theirs, titles), theirs)
+    except PageNotFoundError:
+        svc = PagesService(session, None if admin else caller)
+        page = await svc.add(PageIn(title=titles[0], board="steps"))
+        every.append(page)
+    await PagesService(session, page.owner_user_id).send(page.id, figures)  # type: ignore[arg-type]
 
 
 class Leaving(BaseModel):

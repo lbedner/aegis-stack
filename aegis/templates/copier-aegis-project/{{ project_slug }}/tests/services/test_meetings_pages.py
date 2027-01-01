@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 import json
 from typing import Any
 
+from pydantic import ValidationError
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -26,12 +27,15 @@ from app.services.meetings.domains.pages.service import (
 from app.services.meetings.models import (
     LEAST_ASK_SECONDS,
     LEAST_PAGE_SECONDS,
+    MOST_PARTS,
+    MOST_STEPS,
     MeetingPage,
     PageIn,
     PagesShown,
+    StepsIn,
     TilePage,
 )
-from tests._meetings import FakeCall, a_meeting, needs_her
+from tests._meetings import FakeCall, a_meeting, a_step, needs_her
 from tests._session import rows_of
 
 
@@ -241,6 +245,88 @@ async def test_a_bugs_board_needs_the_tracker(
         await PagesService(async_db_session, None).add(
             PageIn(title="Bugs", board="bugs")
         )
+    assert list(boards.offered()) == ["steps"]
+
+
+async def _steps_page(svc: PagesService) -> int:
+    return (await svc.add(PageIn(title="Onboarding", board="steps"))).id  # type: ignore[return-value]
+
+
+@pytest.mark.queryspy(allow_n_plus_one=True)  # one flow, read back after each step
+async def test_a_steps_page_draws_what_was_last_sent_to_it(
+    async_db_session: AsyncSession,
+) -> None:
+    """New figures are on the tile without its turn starting over, and
+    changing the page's title keeps them."""
+    svc = PagesService(async_db_session, None)
+    made, meeting = await _steps_page(svc), await a_meeting(async_db_session, None)
+    await svc.choose(None, [made])
+    held: list[PagesShown | None] = [await shown(async_db_session, meeting)]
+    turns = pages.Turns(lambda: held[0])
+    empty = turns.now(0.0)
+
+    await svc.send(made, StepsIn(steps=[a_step(done=50)], note="Jan 4 to Jan 10"))
+    await svc.send(made, StepsIn(steps=[a_step(done=51)], note="Jan 4 to Jan 10"))
+    await svc.edit(made, PageIn(title="Onboarding", board="steps"))
+    held[0] = await shown(async_db_session, meeting)
+    drawn = turns.now(5.0)
+
+    assert empty is not None and empty.board is None
+    assert empty.text == "No figures sent yet"
+    assert drawn is not None and drawn.board is not None
+    assert [p.count for s in drawn.board.steps for p in s.parts] == [51]
+    assert drawn.board.note == "Jan 4 to Jan 10"
+    assert turns.since == 0.0
+
+
+async def test_only_a_steps_page_is_sent_figures(
+    async_db_session: AsyncSession,
+) -> None:
+    svc = PagesService(async_db_session, None)
+    goals = await svc.add(PageIn(title="Goals", text="Ship"))
+
+    with pytest.raises(PageRefusedError, match="Goals"):
+        await svc.send(goals.id, StepsIn(steps=[a_step(done=1)]))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [],
+        [a_step()],
+        [a_step(done=-1)],
+        [a_step(done=1)] * (MOST_STEPS + 1),
+        [
+            {
+                "label": "One",
+                "parts": [
+                    {"label": str(n), "count": 1, "standing": "done"}
+                    for n in range(MOST_PARTS + 1)
+                ],
+            }
+        ],
+        [a_step(done=1) | {"parts": a_step(done=1)["parts"] * (MOST_PARTS + 1)}],
+        [
+            a_step(done=1),
+            {
+                "label": "Two",
+                "parts": [{"label": "done", "count": 1, "standing": "missed"}],
+            },
+        ],
+    ],
+    ids=[
+        "no steps",
+        "no parts",
+        "negative",
+        "too many steps",
+        "too many labels",
+        "too many parts",
+        "one label, two standings",
+    ],
+)
+def test_figures_a_tile_cannot_draw_are_refused(steps: list[Any]) -> None:
+    with pytest.raises(ValidationError):
+        StepsIn(steps=steps)
 
 
 async def test_a_board_with_nothing_to_draw_it_says_why(

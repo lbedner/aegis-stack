@@ -8,7 +8,7 @@ import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from tests._crud import Creates, Deletes, Updates
-from tests._meetings import a_meeting
+from tests._meetings import a_meeting, a_step
 
 PAGES = "/api/v1/meetings/pages"
 
@@ -55,3 +55,21 @@ async def test_an_owner_chooses_which_pages_a_meeting_shows(
     assert shown(meeting_id=meeting)["page_ids"] == ids[1:]
     assert ask.delete(choice).status_code == 204
     assert shown() is None
+
+
+@pytest.mark.queryspy(allow_n_plus_one=True)  # one flow, read back after each step
+async def test_a_steps_page_is_sent_its_figures(
+    authenticated_client: TestClient,
+) -> None:
+    ask = authenticated_client
+    made = ask.post(PAGES, json={"title": "Onboarding", "board": "steps"}).json()["id"]
+    figures = {"steps": [a_step(done=51)], "note": "This week"}
+
+    sent = ask.put(f"{PAGES}/{made}/figures", json=figures)
+    refused = ask.put(f"{PAGES}/{made}/figures", json={"steps": []})
+    unknown = ask.put(f"{PAGES}/999/figures", json=figures)
+    drawn = ask.get(f"{PAGES}/{made}/preview").json()
+
+    assert [r.status_code for r in (sent, refused, unknown)] == [200, 422, 404]
+    assert sent.json()["figures_at"]
+    assert drawn["board"]["steps"] == figures["steps"]

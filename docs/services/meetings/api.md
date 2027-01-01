@@ -67,7 +67,8 @@ The pages the bot's card shows between answers, the caller's own, under `/api/v1
 | Route | What it does |
 |-------|--------------|
 | `GET .../pages` | The pages, oldest first |
-| `POST .../pages` | Make one (`{"title", "text"}`); `"asks": true` makes the text a question she answers, asked again after `every_seconds` (at least 60; `0`: each time round); `422` without a title. `"board": "bugs"` draws the bugs board in place of text; `422` without the tracker service |
+| `POST .../pages` | Make one (`{"title", "text"}`); `"asks": true` makes the text a question she answers, asked again after `every_seconds` (at least 60; `0`: each time round); `422` without a title. `"board": "bugs"` draws the bugs board in place of text; `422` without the tracker service. `"board": "steps"` draws the figures sent to it |
+| `PUT .../pages/{id}/figures` | What a [steps board](pages.md#a-steps-board) draws, in place of what was sent before (`{"steps", "note"}`); `422` for a page of another kind |
 | `GET .../pages/{id}/preview` | The page as her tile would draw it now; a question is not asked for it |
 | `PUT .../pages/{id}` | Replace it, with the same body |
 | `DELETE .../pages/{id}` | Remove it, from every choice it was in |

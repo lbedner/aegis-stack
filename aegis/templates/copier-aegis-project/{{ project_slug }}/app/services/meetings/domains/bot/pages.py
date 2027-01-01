@@ -2,7 +2,8 @@
 shows while she is listening (``card.Card.update``). What the meeting
 shows is read on the bot's beat (``run._Pulse``), so a change made
 anywhere (the terminal, the API, Overseer, her voice) is on her tile by
-the next one, starting from its first page.
+the next one, starting from its first page (new figures alone do not
+start it over).
 
 A page that asks (``MeetingPage.asks``) is her answer: she is asked
 shortly before its turn (``AHEAD_SECONDS``), aside (``ask_ai.for_a_page``),

@@ -18,6 +18,15 @@
   [Voice](https://docs.aegis-stack.io/services/ai/voice/).
   Adds the `user_voice_choice` table: on an existing project, run
   `make migrate-fix`.
+- **A meeting tile can show how people are moving through a set of steps.** A
+  page can be a steps board: a bar per step, split into parts such as done,
+  booked and not yet, with the count in each. The figures are sent to it, by
+  `PUT /api/v1/meetings/pages/{id}/figures`, `meetings pages send`, or an agent
+  with the `meeting_pages` tool, and a send during a call changes the tile. Every
+  page, text and bugs too, now fills the tile, with less margin around it. See
+  [A steps board](https://docs.aegis-stack.io/services/meetings/pages/#a-steps-board).
+  Pages gain two columns: on an existing project, run `make migrate-fix`
+  (#2760).
 - **Logfire sampling, excluded routes, and auto-trace duration floor are now configurable.** Set `LOGFIRE_SAMPLE_RATE` (`0`–`1`, default `1.0`), `LOGFIRE_EXCLUDED_URLS` (default `/health/.*|/dashboard/.*`, empty excludes nothing), and `LOGFIRE_AUTO_TRACE_MIN_MS` (default `10`, `0` or more) without editing rendered middleware files.
 - **Rebuild a stack from its saved `.copier-answers.yml`.** `aegis init NAME --from PATH` takes a `.copier-answers.yml` file or a project directory containing one and renders a fresh project with those answers, replacing only the project name and slug. Obsolete keys and private `_` keys are dropped, newly added template questions take their defaults, and any recorded plugins are listed as `aegis add <plugin>` commands.
 - **An app's own users can choose the model that answers them.** List the ids

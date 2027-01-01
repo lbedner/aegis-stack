@@ -15,6 +15,7 @@
   [data-card] [data-fit-whole] { flex: 1; min-height: 0; overflow: hidden; }
   /* The map is the picture: a command to copy is no use on a tile. */
   [data-command] { display: none; }
+  [data-card="table"] > :first-child > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   [data-card="table"] :is(th, td) { padding-block: 0.2rem; white-space: nowrap; }
   [data-card="table"] td { max-width: 18rem; overflow: hidden; text-overflow: ellipsis; }
 </style>

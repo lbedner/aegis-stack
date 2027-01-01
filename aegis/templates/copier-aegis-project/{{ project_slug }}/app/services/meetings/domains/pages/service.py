@@ -7,6 +7,7 @@ is the meeting's, one per meeting, whoever made it."""
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.formatting import format_span, spoken_key
+from app.core.time import utcnow
 from app.services.meetings.domains.pages import boards, queries
 from app.services.meetings.domains.pages.queries import chosen_pages
 from app.services.meetings.models import (
@@ -18,6 +19,7 @@ from app.services.meetings.models import (
     MeetingPage,
     MeetingPageChoice,
     PageIn,
+    StepsIn,
     TilePage,
 )
 from app.services.meetings.service import MeetingsService
@@ -32,7 +34,8 @@ class PageNotFoundError(LookupError):
 
 class PageRefusedError(ValueError):
     """A page that cannot be kept as sent: no title, one another page it can
-    be shown beside has, or a board there is nothing to draw from."""
+    be shown beside has, a board there is nothing to draw from, or figures
+    sent to a page that draws none."""
 
 
 class PagesService:
@@ -75,7 +78,7 @@ class PagesService:
             raise PageNotFoundError(f"Page {page_id} not found")
         page = found[0]
         if page.board:
-            return boards.board_page(page, await boards.bugs_board(self.db))
+            return boards.board_page(page, await boards.bugs_board(self.db, found))
         text = ASKED_IN_A_CALL if page.asks else page.text
         return TilePage(title=page.title, text=text)
 
@@ -94,9 +97,18 @@ class PagesService:
         await self.db.commit()
         return kept
 
+    async def send(self, page_id: int, figures: StepsIn) -> MeetingPage:
+        """``figures`` in place of those a steps page draws."""
+        page = await self.get(page_id)
+        if page.board != "steps":
+            raise PageRefusedError(f"{page.title} is not a steps page")
+        page.figures, page.figures_at = figures.model_dump(), utcnow()
+        await self.db.commit()
+        return page
+
     async def _take(self, kept: MeetingPage, page: PageIn) -> None:
         """What ``page`` says, its title checked, on ``kept``."""
-        if page.board and not boards.offered():
+        if page.board and page.board not in boards.offered():
             raise PageRefusedError("This app has no tracker to draw bugs from")
         # Kept as it was, there is nothing to refuse: two may share one already.
         title = page.title.strip()
@@ -172,9 +184,11 @@ def pages_named(pages: list[MeetingPage], titles: list[str]) -> list[int]:
     Of two with one title (kept before it was refused), the owner's own."""
     own_last = sorted(pages, key=lambda p: p.owner_user_id is not None)
     by_title = {spoken_key(p.title): p.id for p in own_last}
-    if missing := [t for t in titles if spoken_key(t) not in by_title]:
+    # Cut as a title is where it is kept.
+    said = {t: spoken_key(t.strip()[:MOST_TITLE_CHARS]) for t in titles}
+    if missing := [t for t, key in said.items() if key not in by_title]:
         raise PageNotFoundError(f"No page called {', '.join(missing)}")
-    return [by_title[spoken_key(t)] for t in titles]  # type: ignore[misc]
+    return [by_title[said[t]] for t in titles]  # type: ignore[misc]
 
 
 def page_kind(page: MeetingPage) -> str:

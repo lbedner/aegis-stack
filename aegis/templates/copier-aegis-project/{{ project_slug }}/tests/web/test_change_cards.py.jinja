@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core.time import today
 from app.services import change_queue
 from app.services.change_queue import ChangeDisplayRow
 from tests._change_queue import (
@@ -539,13 +540,14 @@ async def test_a_folded_group_says_what_its_rows_come_to(
 ) -> None:
     """Seventy-one of the same change read once, with the total of their
     amounts and the dates they span."""
+    year = today().year  # another year's dates would say which
     lines = iter(
         [
             ChangeDisplayRow(
-                label="Payment", value="one", amount_cents=150, at="2026-07-01"
+                label="Payment", value="one", amount_cents=150, at=f"{year}-07-01"
             ),
             ChangeDisplayRow(
-                label="Payment", value="two", amount_cents=250, at="2026-07-15"
+                label="Payment", value="two", amount_cents=250, at=f"{year}-07-15"
             ),
         ]
     )

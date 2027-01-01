@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- Generated README project trees now use the saved project slug even when the checkout or worktree has a different name.
 - **Recording in Overseer's voice settings now sends the audio field the transcription route expects.** `AgentRoundTripMixin._transcribe_audio` now uploads `files={"audio": ...}` instead of `files={"file": ...}` to `/api/v1/ai/transcribe`, matching `transcribe_audio`.
 - **Generated README project trees no longer list git-ignored folders.** `project_tree` in `aegis/core/catalog_docs.py` now checks `git check-ignore` against the project's `.gitignore` (while still rendering non-git directories).
 - **The tracker finds a label however its words are joined.** Asked for "needs

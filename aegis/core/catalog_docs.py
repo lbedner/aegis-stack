@@ -191,7 +191,8 @@ def project_tree(project: Path) -> str:
     from .plugins.compat import _installed_plugins
     from .plugins.discovery import discover_plugins
 
-    names = _installed_plugins(_answers(project))
+    answers = _answers(project)
+    names = _installed_plugins(answers)
     plugins = (
         [spec for spec in discover_plugins() if spec.name in names] if names else []
     )
@@ -212,7 +213,7 @@ def project_tree(project: Path) -> str:
             ):
                 owners[path.rstrip("/")] = spec.display_title
 
-    lines = [f"{project.name}/"]
+    lines = [f"{answers.get(AnswerKeys.PROJECT_SLUG) or project.name}/"]
 
     def walk(directory: Path, prefix: str) -> None:
         candidates = sorted(

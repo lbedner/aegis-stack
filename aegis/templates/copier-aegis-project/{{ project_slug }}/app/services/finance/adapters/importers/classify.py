@@ -161,7 +161,6 @@ async def plan_transactions(
     # both exact lanes but lands unambiguously on this key is the same
     # transaction, edited - it updates in place.
     core_existing: dict[tuple[int, object, int], list[int]] = defaultdict(list)
-    existing_by_id: dict[int, FinanceTransaction] = {}
     if touched_account_ids:
         dedup_rows = await queries.live_transactions_for_accounts(
             db, touched_account_ids
@@ -172,7 +171,6 @@ async def plan_transactions(
             # INSERT, never "edit" the adjustment - so it joins no lane.
             if existing.external_id_source == "reconcile":
                 continue
-            existing_by_id[existing.id] = existing
             if existing.external_id is not None:
                 lane1[(existing.account_id, existing.source, existing.external_id)] = (
                     existing.id
@@ -180,7 +178,7 @@ async def plan_transactions(
             if existing.import_hash is not None:
                 lane2[(existing.account_id, existing.import_hash)] = existing.id
             core_existing[
-                (existing.account_id, existing.date_, existing.amount)
+                (existing.account_id, existing.date, existing.amount)
             ].append(existing.id)
 
     # A soft-deleted transaction's lane keys, so its exact row can be
@@ -273,6 +271,22 @@ async def plan_transactions(
             if txn_id not in claimed_existing
         ]
         return candidates[0] if len(candidates) == 1 else None
+
+    # The rows this file edits, whole and in one query, so planning an edit
+    # below is a dict lookup. Nothing claimed while planning changes an
+    # answer here: a claim only takes the row of its own (account, date,
+    # amount), and an edit needs to be the file's only row on that key.
+    edit_targets: set[int] = set()
+    for candidate in postable:
+        candidate_account = account_by_key.get(candidate.account_key)
+        if candidate_account is None or _matches_deleted(candidate_account, candidate):
+            continue
+        if any(ref is not None for ref in _duplicate_of(candidate_account, candidate)):
+            continue
+        target = _edit_target(candidate_account, candidate)
+        if target is not None:
+            edit_targets.add(target)
+    existing_by_id = await queries.transactions_by_id(db, edit_targets)
 
     # Memoize resolve-only category lookups; hints repeat heavily. A hint
     # with no alias is recorded once — the commit creates it.

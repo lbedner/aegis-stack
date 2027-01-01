@@ -172,7 +172,7 @@ class ImportPlan(BaseModel):
     # Category hints with no alias — a commit creates these (the user's own
     # source-side curation; dropping them silently would discard it).
     new_category_hints: list[str]
-    # Existing rows touched by the plan, keyed by id — the commit edits
+    # Existing rows the plan edits, and no others, by id — the commit edits
     # these very objects; the preview reads date/amount/name off them.
     existing_by_id: dict[int, FinanceTransaction]
     file_name: str | None = None

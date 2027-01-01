@@ -21,7 +21,13 @@ from app.services.finance.models import (
     FinanceTransaction,
     FinanceTransactionTag,
 )
-from app.services.shared.queries import live, live_filters, live_row, owner_clause
+from app.services.shared.queries import (
+    chunks,
+    live,
+    live_filters,
+    live_row,
+    owner_clause,
+)
 
 
 async def account_id_by_provider_key(
@@ -102,13 +108,13 @@ async def live_transactions_for_accounts(
 async def transactions_by_id(
     db: AsyncSession, transaction_ids: set[int]
 ) -> dict[int, FinanceTransaction]:
-    """The live rows an import edits, whole."""
-    if not transaction_ids:
-        return {}
-    query = live(FinanceTransaction, None).where(
-        FinanceTransaction.id.in_(transaction_ids)
-    )
-    return {row.id: row for row in (await db.exec(query)).all()}
+    """The live rows an import edits, whole. Read in batches: a file can edit
+    more rows than a statement takes ids."""
+    found: dict[int, FinanceTransaction] = {}
+    for ids in chunks(sorted(transaction_ids)):
+        query = live(FinanceTransaction, None).where(FinanceTransaction.id.in_(ids))
+        found |= {row.id: row for row in (await db.exec(query)).all()}
+    return found
 
 
 class DeletedTransactionKey(NamedTuple):

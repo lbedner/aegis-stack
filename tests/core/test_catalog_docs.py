@@ -248,6 +248,7 @@ def test_project_tree_uses_folders_and_their_owning_specs(tmp_path: Path) -> Non
         (tmp_path / folder).mkdir(parents=True, exist_ok=True)
     (tmp_path / "app" / "file.py").touch()
     tree = catalog_docs.project_tree(tmp_path)
+    assert tree.splitlines()[0] == f"{tmp_path.name}/"
     assert "worker/  # Worker" in tree
     assert "web_frontend/  # Web Frontend" in tree
     assert "blog/  # Blog" in tree
@@ -257,6 +258,15 @@ def test_project_tree_uses_folders_and_their_owning_specs(tmp_path: Path) -> Non
     assert ".hidden" not in tree and "__pycache__" not in tree
     assert "file.py" not in tree and "nested" not in tree
     assert tree.index("alembic/") < tree.index("app/") < tree.index("scripts/")
+
+
+def test_readme_tree_uses_saved_slug_in_a_renamed_checkout(tmp_path: Path) -> None:
+    checkout = tmp_path / "update-branch"
+    checkout.mkdir()
+    project = _project(checkout, {"project_slug": "my-app"})
+    catalog_docs.fill_readme(project)
+    readme = (project / "README.md").read_text(encoding="utf-8")
+    assert "## Project Structure\n\n```\nmy-app/\n" in readme
 
 
 def test_tree_is_refreshed_inside_markers_and_preserves_old_readme(

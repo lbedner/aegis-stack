@@ -7,6 +7,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Recording in Overseer's voice settings now sends the audio field the transcription route expects.** `AgentRoundTripMixin._transcribe_audio` now uploads `files={"audio": ...}` instead of `files={"file": ...}` to `/api/v1/ai/transcribe`, matching `transcribe_audio`.
+
 ## [0.24.0] - 2027-01-01
 
 ### Added

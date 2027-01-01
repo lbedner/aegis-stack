@@ -135,7 +135,7 @@ class AgentRoundTripMixin(RecorderState):
             api = get_session_state(self.page).api_client
             result = await api.post_multipart(
                 "/api/v1/ai/transcribe",
-                files={"file": (filename, audio_bytes, mime_type)},
+                files={"audio": (filename, audio_bytes, mime_type)},
             )
             if not isinstance(result, dict):
                 logger.error("Transcription failed (no body returned)")

@@ -264,9 +264,13 @@ Aegis Stack is the orchestration layer. Services and components wire into best-i
 </tr>
 </table>
 
-## Contributing
+## If it's safe for strangers, it's safe for your team.
 
-Pull requests are welcome, and so are the ones your coding agent writes. [CONTRIBUTING.md](https://github.com/lbedner/aegis-stack/blob/main/CONTRIBUTING.md) says how to pick an issue, set up, and what to run.
+More than 40 people I've never met have shipped code to this repo, plenty of them with coding agents. Every change goes through the same checks: 40 generated apps, thousands of tests, a security pass, and me.
+
+[![Contributors](https://contrib.rocks/image?repo=lbedner/aegis-stack)](https://github.com/lbedner/aegis-stack/graphs/contributors)
+
+Want in? [Start here](https://github.com/lbedner/aegis-stack/blob/main/CONTRIBUTING.md).
 
 ## For The Veterans
 

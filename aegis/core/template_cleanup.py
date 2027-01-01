@@ -502,6 +502,10 @@ def sync_template_changes(
         quiet=True,
     )
 
+    from aegis.core.migration_generator import has_alembic_revisions
+
+    keep_migrations = has_alembic_revisions(project_path)
+
     with tempfile.TemporaryDirectory() as temp_dir:
         temp_path = Path(temp_dir)
         new_render = temp_path / "new"
@@ -527,7 +531,7 @@ def sync_template_changes(
                 f"rendering template version {vcs_ref} produced no project "
                 f"directory. Nothing was written - run the update again."
             )
-        _prune_render(new_rendered_dir, answers)
+        _prune_render(new_rendered_dir, answers, keep_migrations=keep_migrations)
 
         # Render the OLD template version (for 3-way merge base)
         old_rendered_dir: Path | None = None
@@ -536,7 +540,7 @@ def sync_template_changes(
                 render(dst_path=str(old_render), vcs_ref=old_commit)
                 candidate = old_render / project_slug
                 if candidate.exists():
-                    _prune_render(candidate, answers)
+                    _prune_render(candidate, answers, keep_migrations=keep_migrations)
                     old_rendered_dir = candidate
             except Exception as e:
                 raise TemplateRenderUnavailableError(
@@ -763,7 +767,12 @@ def _changed_between_renders(old_dir: Path, new_dir: Path) -> set[str]:
     return changed
 
 
-def _prune_render(rendered_dir: Path, answers: dict[str, Any]) -> None:
+def _prune_render(
+    rendered_dir: Path,
+    answers: dict[str, Any],
+    *,
+    keep_migrations: bool = False,
+) -> None:
     """Make a raw render look like init's output for this stack.
 
     The template carries every component; ``aegis init`` prunes what the
@@ -775,7 +784,7 @@ def _prune_render(rendered_dir: Path, answers: dict[str, Any]) -> None:
     """
     from aegis.core.post_gen_tasks import cleanup_components  # circular at module load
 
-    cleanup_components(rendered_dir, answers)
+    cleanup_components(rendered_dir, answers, keep_migrations=keep_migrations)
 
 
 def _remove_dropped_files(

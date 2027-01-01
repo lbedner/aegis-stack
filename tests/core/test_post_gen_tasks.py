@@ -316,3 +316,65 @@ def test_ollamas_files_stay_with_the_inference_component(
     cleanup_components(tmp_path, answers)
     left = [name for name in files if (tmp_path / name).exists()]
     assert left == (files if inference else [])
+
+
+@pytest.mark.parametrize(
+    ("revision", "answers"),
+    [
+        pytest.param(
+            "001_journal.py",
+            {"project_slug": "demo", "_plugins": [{"name": "journal"}]},
+            id="plugin revision",
+        ),
+        pytest.param(
+            "a1b2c3d4e5f6_custom.py",
+            {"project_slug": "demo"},
+            id="hand-written hex revision",
+        ),
+    ],
+)
+def test_cleanup_components_keeps_alembic_when_revisions_exist(
+    tmp_path: Path, revision: str, answers: dict[str, object]
+) -> None:
+    """#2784: any project with revisions keeps alembic/, migration tools, and the skill."""
+    from aegis.core.migration_generator import MIGRATION_TOOL_FILES
+
+    skill = ".claude/skills/add-model-and-migration/SKILL.md"
+    files = [
+        f"alembic/versions/{revision}",
+        "alembic/env.py",
+        *MIGRATION_TOOL_FILES,
+        skill,
+    ]
+    for name in files:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("revision = '1'\n")
+
+    cleanup_components(tmp_path, answers)
+
+    for name in files:
+        assert (tmp_path / name).is_file(), f"expected {name} to be preserved"
+
+
+def test_cleanup_components_removes_alembic_when_no_revisions_or_migrating_services(
+    tmp_path: Path,
+) -> None:
+    """#2784: a freshly rendered project with only .gitkeep still drops alembic/."""
+    from aegis.core.migration_generator import MIGRATION_TOOL_FILES
+
+    skill = ".claude/skills/add-model-and-migration/SKILL.md"
+    files = [
+        "alembic/versions/.gitkeep",
+        "alembic/env.py",
+        *MIGRATION_TOOL_FILES,
+        skill,
+    ]
+    for name in files:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("")
+
+    cleanup_components(tmp_path, {"project_slug": "demo", "include_database": True})
+
+    assert not (tmp_path / "alembic").exists()
+    assert not any((tmp_path / f).exists() for f in MIGRATION_TOOL_FILES)
+    assert not (tmp_path / ".claude/skills/add-model-and-migration").exists()

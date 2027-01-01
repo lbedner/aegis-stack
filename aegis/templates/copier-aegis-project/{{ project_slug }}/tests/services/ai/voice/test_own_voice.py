@@ -226,6 +226,9 @@ class TestVoiceSettingsAndEngineFit:
             app_settings.VOICE_PROFILE,
         ) == shared_before
 
+    @pytest.mark.skipif(
+        not live_engines.holds_calls(), reason="this install holds no calls"
+    )
     @in_turn
     async def test_misfit_on_realtime_engine_falls_back_to_install(
         self, async_db_session: AsyncSession

@@ -20,7 +20,7 @@
   {{ sidebar_icon(entry.name) }}
   <span class="overseer-rail-hide truncate flex-1">{{ entry.title }}</span>
   {% if health %}
-  <span class="overseer-rail-status inline-flex items-center gap-0.5 shrink-0" sse-swap="{{ entry.event }}" hx-target="this">
+  <span class="overseer-rail-status inline-flex items-center gap-0.5 shrink-0" sse-swap="{{ entry.event }}" hx-target="this" hx-swap="innerHTML">
     {% set health_status = entry.status %}{% include "pages/overseer/_status_dot.html" %}
   </span>
   {% endif %}

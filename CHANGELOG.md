@@ -182,6 +182,8 @@
 
 ### Fixed
 
+- Overseer sidebar health dots continue updating after their first status change.
+
 - Generated READMEs now build the project structure from folders on disk and refresh it when the stack changes.
 - Closing an Overseer drawer now cleans up its live stream immediately.
 

@@ -6,7 +6,6 @@ collection deleted), and asking it a question (Search: ranked chunks with
 score and source). Read through the RAG service, so present whenever RAG
 is, database or not."""
 
-import asyncio
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -20,6 +19,7 @@ pytest.importorskip("app.services.rag", reason="no RAG in this stack")
 from app.components.web_frontend import overseer_ai_rag  # noqa: E402
 from app.components.web_frontend.overseer_live import JOB_DONE, JOB_EVENT  # noqa: E402
 from app.core.cache import CacheService, get_cache  # noqa: E402
+from app.core.time import today  # noqa: E402
 from app.services.rag import knowable, sources  # noqa: E402
 from app.services.rag.knowable import Knowable  # noqa: E402
 from app.services.rag.models import (  # noqa: E402
@@ -30,9 +30,9 @@ from app.services.rag.models import (  # noqa: E402
 from app.services.rag.uploads import PATTERN  # noqa: E402
 from app.services.rag.vectorstore import EmbedderChangedError  # noqa: E402
 from app.services.system.jobs import JobSnapshot  # noqa: E402
+from tests._jobs import followed, held_job
 from tests.services.rag.fakes import FakeIndex, index_fixture  # noqa: E402, F401
 from tests.web.dom import (
-    # noqa: E402
     checked,
     figures,
     location,
@@ -79,48 +79,41 @@ STATUS: dict[str, Any] = {
 }
 
 
+def _records(
+    monkeypatch: pytest.MonkeyPatch, name: str, answer: Any = None
+) -> list[tuple[Any, ...]]:
+    """The page's own ``name`` recorded, not run: each call's arguments,
+    answered with ``answer`` (raised, when it is an error)."""
+    asked: list[tuple[Any, ...]] = []
+
+    async def record(*given: Any, **named: Any) -> Any:
+        asked.append((*given, *named.values()))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(overseer_ai_rag, name, record)
+    return asked
+
+
+COLLECTIONS = [
+    CollectionInfo(name="docs", count=120, doc_count=8),
+    CollectionInfo(name="code", count=900, doc_count=40),
+]
+
+
 @pytest.fixture
 def client(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> TestClient:
-    async def collections() -> list[CollectionInfo]:
-        return [
-            CollectionInfo(name="docs", count=120, doc_count=8),
-            CollectionInfo(name="code", count=900, doc_count=40),
-        ]
-
-    monkeypatch.setattr(overseer_ai_rag, "collection_stats", collections)
-
-    async def names() -> list[str]:
-        return ["docs", "code"]
-
-    monkeypatch.setattr(overseer_ai_rag, "collection_names", names)
-
-    async def no_files(name: str) -> list[IndexedFile]:
-        return []
-
-    monkeypatch.setattr(overseer_ai_rag, "collection_files", no_files)
-
-    async def ready() -> tuple[dict[str, Any], list[str]]:
-        return STATUS, []
-
-    monkeypatch.setattr(overseer_ai_rag, "service_status", ready)
+    _records(monkeypatch, "collection_stats", COLLECTIONS)
+    _records(monkeypatch, "collection_names", ["docs", "code"])
+    _records(monkeypatch, "collection_files", [])
+    _records(monkeypatch, "service_status", (STATUS, []))
     monkeypatch.setattr(knowable, "knowable", lambda: KNOWABLE)
     monkeypatch.setattr(knowable, "paths_of", _read)
     sign_in(app, monkeypatch, status_with(services=[AI]))
     kept = CacheService()  # each test's own: a listing kept is not the next's
     app.dependency_overrides[get_cache] = lambda: kept
     return TestClient(app)
-
-
-def _started(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
-    """``start_adding`` recorded, not run: what each submit asked for."""
-    asked: list[tuple[Any, ...]] = []
-
-    async def start(*given: Any) -> str:
-        asked.append(given)
-        return "job-1"
-
-    monkeypatch.setattr(overseer_ai_rag, "start_adding", start)
-    return asked
 
 
 def _steps(html: Any) -> list[str]:
@@ -142,62 +135,65 @@ def test_knowledge_shows_the_index_and_its_collections(client: TestClient) -> No
     assert shown["Collections"] == "2" and shown["Chunks"] == "1,020"
 
 
-def test_a_collection_opens_with_its_files(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Each file with its type, chunks and when it was indexed, removable;
-    a source to add, and the whole collection to re-index or delete."""
+CODE_URL = "/overseer/code?file=docs%2Fintro.md"
 
-    async def files(name: str) -> list[IndexedFile]:
-        return [
-            IndexedFile(
-                source="/srv/docs/intro.md",
-                chunks=12,
-                indexed_at=datetime(2026, 10, 1, 9),
-                content_type="markdown",
-            )
-        ]
 
-    monkeypatch.setattr(overseer_ai_rag, "collection_files", files)
-    code = "/overseer/code?file=docs%2Fintro.md"
-    monkeypatch.setattr(overseer_ai_rag, "file_url", lambda path: code)
+@pytest.fixture
+def intro(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The drawer of ``docs``, holding one file whose source opens in Code."""
+    file = IndexedFile(
+        source="/srv/docs/intro.md",
+        chunks=12,
+        indexed_at=datetime(today().year, 10, 1, 9),  # another year's would say which
+        content_type="markdown",
+    )
+    _records(monkeypatch, "collection_files", [file])
+    monkeypatch.setattr(overseer_ai_rag, "file_url", lambda path: CODE_URL)
+    return client.get(f"{PARTIALS}/collections/docs/drawer").text
+
+
+def test_a_collection_opens_with_its_files(client: TestClient, intro: str) -> None:
+    """Each by its name, under the folder every file shares, said once, with
+    its type, chunks and when it was indexed."""
     link = one(select(_get(client, "knowledge"), "#ai-collections tbody tr")[0], "a")
     assert "collection=docs" in link.get("href")
-    html = client.get(f"{PARTIALS}/collections/docs/drawer").text
-    # Room for the files' columns: the drawer widens for it.
-    assert select(html, "[data-wide]")
-    # Under the folder every file shares, said once, each by its name.
-    assert "/srv/docs" in text(one(html, "#ai-collection-files [data-under]"))
-    row = one(html, "#ai-collection-files [data-file]")
+    assert "/srv/docs" in text(one(intro, "#ai-collection-files [data-under]"))
+    row = one(intro, "#ai-collection-files [data-file]")
     assert [text(cell) for cell in select(row, "[data-cell]")] == [
         "intro.md",
         "markdown",
         "12",
         "Oct 1",
     ]
-    # The source opens in Overseer > Code, beside the icon of its type.
-    assert one(row, "[data-cell] a").get("href") == code
     assert one(row, "[data-file-type]").get("data-file-type") == "markdown"
-    # Its options behind one button: open it, read it again, remove it.
-    menu = one(html, "#ai-collection-files details[data-dropdown]")
-    assert text(one(menu, "a")) == "Open in Code" and one(menu, "a").get("href") == code
+
+
+def test_a_file_is_opened_read_again_or_removed_from_its_menu(intro: str) -> None:
+    menu = one(intro, "#ai-collection-files details[data-dropdown]")
+    assert (text(one(menu, "a")), one(menu, "a").get("href")) == (
+        "Open in Code",
+        CODE_URL,
+    )
     again = one(menu, "[hx-post*='/reindex']")
-    assert text(again) == "Re-index"
-    assert "source=%2Fsrv%2Fdocs%2Fintro.md" in again.get("hx-post")
     remove = one(menu, "[hx-get*='/sources/remove']")
-    assert "source=%2Fsrv%2Fdocs%2Fintro.md" in remove.get("hx-get")
-    # Adding opens the steps in the dialog, for this collection: no Name.
-    add = one(html, "[hx-get$='/collections/docs/add']")
-    assert text(add) == "Add sources"
-    adding = client.get(f"{PARTIALS}/collections/docs/add").text
-    assert one(adding, "input[name=collection]").get("value") == "docs"
-    assert _steps(adding) == ["Source code", "File types", "Files", "Review"]
-    # Re-indexing and deleting it stay out of sight behind "...".
-    actions = one(html, "#ai-collection-actions")
+    assert text(again) == "Re-index"
+    for url in (again.get("hx-post"), remove.get("hx-get")):
+        assert "source=%2Fsrv%2Fdocs%2Fintro.md" in url
+
+
+def test_a_collection_takes_more_sources_and_keeps_the_rest_behind_its_menu(
+    client: TestClient, intro: str
+) -> None:
+    actions = one(intro, "#ai-collection-actions")
     assert [text(b) for b in select(actions, ":scope > button")] == ["Add sources"]
     more = one(actions, "details[data-dropdown]")
     assert text(one(more, "[hx-post$='/collections/docs/reindex']")) == "Re-index"
     assert text(one(more, "[hx-get*='confirm-delete']")) == "Delete collection"
+    # Adding opens the steps in the dialog, for this collection: no Name.
+    add = one(actions, "[hx-get$='/collections/docs/add']")
+    adding = client.get(add.get("hx-get")).text
+    assert one(adding, "input[name=collection]").get("value") == "docs"
+    assert _steps(adding) == ["Source code", "File types", "Files", "Review"]
 
 
 def test_a_collections_files_are_under_their_folders() -> None:
@@ -327,81 +323,79 @@ def test_a_collection_that_is_not_there_is_a_404(client: TestClient) -> None:
 def test_a_collection_is_deleted(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    deleted: list[str] = []
-
-    async def delete(name: str) -> bool:
-        deleted.append(name)
-        return True
-
-    monkeypatch.setattr(overseer_ai_rag, "delete_collection", delete)
+    deleted = _records(monkeypatch, "delete_collection", True)
     button = one(
         client.get(f"{PARTIALS}/collections/docs/confirm-delete").text,
         "button[hx-delete]",
     )
     assert button.get("data-api-done") == "Collection deleted"  # whole, unquoted
     assert client.delete(f"{PARTIALS}/collections/docs").status_code == 204
-    assert deleted == ["docs"]
+    assert deleted == [("docs",)]
 
     # Not while it is being indexed: its next batch would make it again.
     running = SimpleNamespace(status="running", label="Indexing 1 of 9 files...")
     monkeypatch.setattr(sources, "last_job", lambda name: running)
     busy = client.delete(f"{PARTIALS}/collections/docs")
     assert busy.status_code == 409 and "being indexed" in busy.json()["detail"]
-    assert deleted == ["docs"]
+    assert deleted == [("docs",)]
 
 
-def test_a_knowledge_base_is_made_with_its_first_sources(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    assert select(_get(client, "knowledge"), "[hx-get$='/collections/new']")
-    form = one(client.get(f"{PARTIALS}/collections/new").text, "form")
+@pytest.fixture
+def form(client: TestClient) -> Any:
+    """The dialog that makes a knowledge base."""
+    one(_get(client, "knowledge"), "[hx-get$='/collections/new']")
+    return one(client.get(f"{PARTIALS}/collections/new").text, "form")
+
+
+def test_a_knowledge_base_is_made_a_step_at_a_time(form: Any) -> None:
     assert form.get("hx-post") == f"{PARTIALS}/sources"
-    assert form.get("data-wide") is not None  # room for the picks
-    # One step at a time: Name, the parts, their file types, files, review;
-    # each step's answer beside it once passed (an Alpine expression).
     assert _steps(form) == ["Name", "Source code", "File types", "Files", "Review"]
-    name, code, kinds, files, review = select(form, "[data-wizard-step]")
-    named = one(name, "input[name=collection]")
-    assert named.get("required") is not None
-    # What the index takes as a name, said under it once typed otherwise;
+    steps = select(form, "[data-wizard-step]")
+    # Only the first shows until it is passed.
+    assert [s.get("x-cloak") is not None for s in steps] == [False] + [True] * 4
     # Enter in a step walks on, as Next does, never submitting early.
-    assert named.get("pattern") == PATTERN  # the server's own rule
-    assert "no spaces" in text(one(name, "[data-invalid]"))
     assert one(form, "[data-wizard]").get("@keydown.enter") == "enter($event)"
-    assert all(s.get("x-cloak") is not None for s in (code, kinds, files, review))
-    # Every part ticked from the start, each kind of part flipped at once.
+    # What the index takes as a name, said under it once typed otherwise.
+    named = one(steps[0], "input[name=collection]")
+    assert named.get("required") is not None
+    assert named.get("pattern") == PATTERN  # the server's own rule
+    assert "no spaces" in text(one(steps[0], "[data-invalid]"))
+    assert text(one(form, "[data-wizard-submit] button")) == "Make knowledge base"
+
+
+def test_the_parts_and_types_to_read_come_ticked(form: Any) -> None:
+    """Every part of the app from the start, and the types the loader takes
+    for its own; each kind flipped at once."""
+    _, code, kinds, files, review = select(form, "[data-wizard-step]")
     assert [text(g) for g in select(code, "p.caps")] == ["Services", "Docs"]
     assert checked(code, "input[name=part]") == ["service:ai", "docs"]
     assert len(select(code, "[data-all-parts]")) == len(KNOWABLE.parts)
     # Whose code, and from where: never a doubt which folder that is.
     root = text(one(code, "[data-root]"))
     assert KNOWABLE.app in root and KNOWABLE.root in root
-    # The types the parts hold, the loader's own ticked; all or none at once.
     types = [i.get("value") for i in select(kinds, "[data-file-types] input")]
     assert types == [".py", ".md"]
     assert checked(kinds, "[data-file-types] input") == [".py"]
     assert select(kinds, "[data-all-types]")
-    # Files pile up across picks, listed, of a type the loader reads.
-    picker = one(files, "[data-file-picker]")
-    assert one(picker, "input[type=file]").get("accept") == ",".join(KNOWABLE.readable)
-    # The review says it all, and how much: each pick's files by type.
+    # Files of a type the loader reads.
+    picker = one(files, "[data-file-picker] input[type=file]")
+    assert picker.get("accept") == ",".join(KNOWABLE.readable)
     assert select(review, "[data-review]") and select(review, "[data-total]")
-    assert '"service:ai": {".py": [188, 984064]}' in form.get("x-data")
-    footer = select(form, "[data-wizard-back]")[0].getparent()
-    assert "justify-end" in footer.get("class")
-    assert select(footer, "[data-wizard-next] button")
-    assert text(one(footer, "[data-wizard-submit] button")) == "Make knowledge base"
 
-    started = _started(monkeypatch)
+
+def test_what_was_picked_is_indexed_in_the_background(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dialog closes, the collection opens."""
+    started = _records(monkeypatch, "start_adding", "job-1")
+    uploads = [("refunds.md", b"14 days"), ("returns.md", b"x")]
 
     response = client.post(
         f"{PARTIALS}/sources",
         data={"collection": "policies", "part": "service:ai", "extension": ".py"},
-        files=[("file", ("refunds.md", b"14 days")), ("file", ("returns.md", b"x"))],
+        files=[("file", upload) for upload in uploads],
     )
 
-    # Indexed in the background: the dialog closes, the collection opens.
-    uploads = [("refunds.md", b"14 days"), ("returns.md", b"x")]
     assert started == [("policies", uploads, ["service:ai"], [".py"])]
     assert "collection=policies" in location(response)
     assert triggers(response)["toast"]["text"] == "Indexing policies..."
@@ -442,7 +436,7 @@ def test_a_picker_left_empty_sends_no_upload(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """It still sends its field, as an empty string."""
-    started = _started(monkeypatch)
+    started = _records(monkeypatch, "start_adding", "job-1")
 
     client.post(
         f"{PARTIALS}/sources",
@@ -459,10 +453,8 @@ def test_what_cannot_be_added_is_said_at_once(
     """A refusal is the error toast, before any job; the index failing too."""
     nothing = client.post(f"{PARTIALS}/sources", data={"collection": "docs"})
 
-    async def broken(*args: Any, **kwargs: Any) -> Any:
-        raise RuntimeError("Collection code does not exist.")
-
-    monkeypatch.setattr(overseer_ai_rag, "start_adding", broken)
+    broken = RuntimeError("Collection code does not exist.")
+    _records(monkeypatch, "start_adding", broken)
     failing = client.post(f"{PARTIALS}/sources", data={"collection": "code"})
 
     assert triggers(nothing)["toast"]["tone"] == "error"
@@ -525,24 +517,13 @@ def test_how_a_job_ended_is_said() -> None:
     assert broke["tone"] == "error" and broke["label"] == "Unreadable"
 
 
-@pytest.mark.asyncio
 async def test_the_job_is_pushed_until_it_ends() -> None:
     """Each change pushed, then the end: the stream closed, the drawer
     loaded once more so its files are the new ones."""
-    from app.services.system.jobs import get_job_runner
+    result = {"files": 2, "chunks": 4, "unread": []}
+    job_id, go = held_job("rag-sources:docs", "Indexing 1 of 2 files...", result)
 
-    go = asyncio.Event()
-
-    async def work(handle: Any) -> dict[str, Any]:
-        handle.set_label("Indexing 1 of 2 files...")
-        await go.wait()
-        return {"files": 2, "chunks": 4, "unread": []}
-
-    job_id = get_job_runner().start("rag-sources:docs", work, label="Reading...")
-    frames: list[str] = []
-    async for sent in overseer_ai_rag.job_events("docs", job_id):
-        frames.append(sent)
-        go.set()
+    frames = await followed(overseer_ai_rag.job_events("docs", job_id), go)
 
     assert frames[0].startswith(f"event: {JOB_EVENT}")
     assert any("2 files" in f for f in frames)
@@ -553,15 +534,10 @@ async def test_the_job_is_pushed_until_it_ends() -> None:
 def test_a_source_is_removed(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    removed: list[tuple[str, str]] = []
-
-    async def remove(collection: str, source: str) -> FileIndexResult:
-        removed.append((collection, source))
-        return FileIndexResult(
-            file_path=source, file_hash="h", chunk_count=3, action="removed"
-        )
-
-    monkeypatch.setattr(overseer_ai_rag, "remove_source", remove)
+    gone = FileIndexResult(
+        file_path="/srv/docs/a.md", file_hash="h", chunk_count=3, action="removed"
+    )
+    removed = _records(monkeypatch, "remove_source", gone)
     confirm = client.get(
         f"{PARTIALS}/collections/docs/sources/remove",
         params={"source": "/srv/docs/a.md"},
@@ -582,13 +558,7 @@ def test_a_collection_is_read_again(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """In the background too: its drawer follows it."""
-    started: list[tuple[str, str | None]] = []
-
-    async def start(collection: str, source: str | None = None) -> str:
-        started.append((collection, source))
-        return "job-2"
-
-    monkeypatch.setattr(overseer_ai_rag, "start_reindex", start)
+    started = _records(monkeypatch, "start_reindex", "job-2")
 
     response = client.post(f"{PARTIALS}/collections/docs/reindex")
     one_file = client.post(
@@ -605,71 +575,64 @@ def test_search_offers_each_collection(
 ) -> None:
     """By name alone: counting each collection's files reads every chunk."""
 
-    async def counted() -> None:
-        raise AssertionError("the search page counted every collection")
-
-    monkeypatch.setattr(overseer_ai_rag, "collection_stats", counted)
+    counted = _records(monkeypatch, "collection_stats", COLLECTIONS)
     options = [
         o.get("value")
         for o in select(
             _get(client, "search"), "#ai-rag-search select[name=collection] option"
         )
     ]
-    assert options == ["docs", "code"]
+    assert options == ["docs", "code"] and counted == []
 
 
-def test_a_search_the_index_refuses_says_why(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("query", "why"),
+    [
+        # Another model embedded it: not searched until it is re-indexed.
+        ("tools", str(EmbedderChangedError("code", "one-model", "another"))),
+        (" ", None),
+    ],
+    ids=["another embedder", "no question"],
+)
+def test_a_search_that_cannot_be_made_is_the_error_toast(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, query: str, why: str | None
 ) -> None:
-    """A collection another model embedded is not searched until it is
-    re-indexed: said as the error toast, the form as it was."""
-
-    stale = EmbedderChangedError("code", "one-model", "another")
-
-    async def refused(**kwargs: Any) -> list[Any]:
-        raise stale
-
-    monkeypatch.setattr(overseer_ai_rag, "search", refused)
+    refused = EmbedderChangedError("code", "one-model", "another")
+    asked = _records(monkeypatch, "search", refused)
     response = client.post(
-        f"{PARTIALS}/rag/search", data={"collection": "code", "query": "tools"}
+        f"{PARTIALS}/rag/search", data={"collection": "code", "query": query}
     )
 
-    assert triggers(response)["toast"] == {"text": str(stale), "tone": "error"}
+    toast = triggers(response)["toast"]
+    assert toast["tone"] == "error" and (why is None or toast["text"] == why)
+    assert bool(asked) is (why is not None)
 
 
 def test_a_search_returns_ranked_chunks(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    asked: list[dict[str, Any]] = []
-
-    async def search(**kwargs: Any) -> list[Any]:
-        asked.append(kwargs)
-        return [
-            SimpleNamespace(
-                rank=1,
-                score=0.91,
-                content="Aegis is a stack.",
-                metadata={"source": "docs/intro.md"},
-                matched=["Aegis"],
-            )
-        ]
-
-    monkeypatch.setattr(overseer_ai_rag, "search", search)
-    code = "/overseer/code?file=docs%2Fintro.md"
-    monkeypatch.setattr(overseer_ai_rag, "file_url", lambda path: code)
+    found = SimpleNamespace(
+        rank=1,
+        score=0.91,
+        content="Aegis is a stack.",
+        metadata={"source": "docs/intro.md"},
+        matched=["Aegis"],
+    )
+    asked = _records(monkeypatch, "search", [found])
+    monkeypatch.setattr(overseer_ai_rag, "file_url", lambda path: CODE_URL)
     response = client.post(
         f"{PARTIALS}/rag/search",
         data={"collection": "docs", "query": "what is aegis", "top_k": "3"},
     )
     assert response.status_code == 200, response.text
-    assert asked == [{"query": "what is aegis", "collection_name": "docs", "top_k": 3}]
+    assert [set(given) for given in asked] == [{"what is aegis", "docs", 3}]
     result = text(one(response.text, "#ai-rag-results"))
     assert (
         "Aegis is a stack." in result and "docs/intro.md" in result and "0.91" in result
     )
     # Its source as the drawer shows it: its type's icon, opening in Code.
     [row] = table_rows(response.text, "#ai-rag-results table")
-    assert one(row["Source"], "a").get("href") == code
+    assert one(row["Source"], "a").get("href") == CODE_URL
     assert one(row["Source"], "[data-file-type]").get("data-file-type") == "markdown"
     # The names the question spelled out that it holds: why it is first.
     assert text(row["Holds"]) == "Aegis"
@@ -680,13 +643,6 @@ def test_a_search_returns_ranked_chunks(
     assert "Text" not in row
 
 
-def test_an_empty_question_is_refused(client: TestClient) -> None:
-    response = client.post(
-        f"{PARTIALS}/rag/search", data={"collection": "docs", "query": " "}
-    )
-    assert triggers(response)["toast"]["tone"] == "error"
-
-
 def test_a_collection_says_who_embedded_it_and_when_that_changed(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -694,27 +650,21 @@ def test_a_collection_says_who_embedded_it_and_when_that_changed(
     model embedded is marked, with what to do; and an embedder that is
     not there to ask is a problem the page says."""
 
-    async def collections() -> list[CollectionInfo]:
-        return [
-            CollectionInfo(name="docs", count=1, embedder="ollama:nomic-embed-text"),
-            CollectionInfo(
-                name="code",
-                count=1,
-                embedder="sentence-transformers:BAAI/bge-small-en-v1.5",
-                stale=True,
-            ),
-        ]
-
-    async def down() -> tuple[dict[str, Any], list[str]]:
-        return STATUS, ["http://ollama:11434 did not answer: ConnectError"]
-
-    monkeypatch.setattr(overseer_ai_rag, "collection_stats", collections)
-    monkeypatch.setattr(overseer_ai_rag, "service_status", down)
+    stale = CollectionInfo(
+        name="code",
+        count=1,
+        embedder="sentence-transformers:BAAI/bge-small-en-v1.5",
+        stale=True,
+    )
+    fresh = CollectionInfo(name="docs", count=1, embedder="ollama:nomic-embed-text")
+    down = ["http://ollama:11434 did not answer: ConnectError"]
+    _records(monkeypatch, "collection_stats", [fresh, stale])
+    _records(monkeypatch, "service_status", (STATUS, down))
 
     page = _get(client, "knowledge")
 
     docs, code = select(one(page, "#ai-collections"), "tbody tr")
     assert "ollama:nomic-embed-text" in text(docs) and "Re-index" not in text(docs)
     assert "bge-small" in text(code) and "Re-index to search" in text(code)
-    assert one(code, "[data-tone='warn']") is not None
+    one(code, "[data-tone='warn']")
     assert "did not answer" in text(one(page, "#ai-rag-problems"))

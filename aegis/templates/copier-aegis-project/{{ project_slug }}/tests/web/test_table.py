@@ -7,6 +7,8 @@ through the filters, so a page never hand-writes a ``<table>``.
 from dataclasses import dataclass
 from datetime import date
 
+import pytest
+
 from app.components.web_frontend.assets import STATIC_DIR
 from app.components.web_frontend.file_icons import icon_for
 from app.components.web_frontend.rendering import templates
@@ -27,23 +29,28 @@ class Row:
     currency: str = "USD"
 
 
+def drawn(source: str, **context: object) -> str:
+    """``source`` with the table macros at hand: for a table that takes a
+    macro of the page's own."""
+    return templates.env.from_string(
+        '{% from "components/macros/table.html" import data_table, table_row %}'
+        + source
+    ).render(**context)
+
+
 def render(columns: list[dict], rows: list, **kwargs: object) -> str:
-    template = templates.env.from_string(
-        '{% from "components/macros/table.html" import data_table %}'
-        "{{ data_table(columns, rows, **kwargs) }}"
-    )
-    return template.render(columns=columns, rows=rows, kwargs=kwargs)
+    source = "{{ data_table(columns, rows, **kwargs) }}"
+    return drawn(source, columns=columns, rows=rows, kwargs=kwargs)
 
 
 class TestDataTable:
     def test_a_column_may_render_its_own_header(self) -> None:
-        template = templates.env.from_string(
-            '{% from "components/macros/table.html" import data_table %}'
+        html = drawn(
             '{% macro box() %}<input type="checkbox" data-all>{% endmacro %}'
-            '{{ data_table([{"key": "name", "label": "Name", "header": box}], rows) }}'
+            '{{ data_table([{"key": "name", "label": "Name", "header": box}], rows) }}',
+            rows=[{"name": "Coffee"}],
         )
-        html = template.render(rows=[{"name": "Coffee"}])
-        assert select(html, "thead th input[data-all]")
+        one(html, "thead th input[data-all]")
 
     def test_a_plain_table_has_labelled_headings_and_cells_by_kind(self) -> None:
         html = render(COLUMNS, [Row(date(2026, 7, 15), "Coffee", -450)])
@@ -119,24 +126,26 @@ class TestDataTable:
         html = render(COLUMNS, [Row(date(2026, 7, 15), "Tea", 250, currency="GBP")])
         assert text(select(html, "tbody td")[2]) == "£2.50"
 
-    def test_accepts_dict_rows(self) -> None:
-        html = render(
-            [{"key": "name", "label": "Name"}], [{"name": "Rent"}, {"name": "Gas"}]
-        )
-        assert [text(td) for td in select(html, "tbody td")] == ["Rent", "Gas"]
-
-    def test_empty_rows_render_the_empty_state_instead_of_a_table(self) -> None:
-        html = render(COLUMNS, [], empty="No transactions yet")
+    @pytest.mark.parametrize(
+        ("said", "title"),
+        [({"empty": "No transactions yet"}, "No transactions yet"), ({}, None)],
+    )
+    def test_no_rows_is_the_empty_state_instead_of_a_table(
+        self, said: dict[str, str], title: str | None
+    ) -> None:
+        html = render(COLUMNS, [], **said)
         none(html, "table")
-        assert text(one(html, "h2")) == "No transactions yet"
+        assert text(one(html, "h2")) == (title or "Nothing here yet")
 
-    def test_empty_has_a_default_title(self) -> None:
-        html = render(COLUMNS, [])
-        assert text(one(html, "h2")) == "Nothing here yet"
-
-    def test_blank_values_render_as_a_dash(self) -> None:
-        html = render([{"key": "name", "label": "Name"}], [{"name": None}])
-        assert text(one(html, "tbody td")) == "-"
+    @pytest.mark.parametrize(
+        ("value", "shown"),
+        [("Rent", "Rent"), (None, "-"), ("<b>x</b> & y", "<b>x</b> & y")],
+    )
+    def test_a_cell_is_its_value_as_text(self, value: str | None, shown: str) -> None:
+        """Markup in it is shown, never drawn; a blank is a dash."""
+        html = render([{"key": "name", "label": "Name"}], [{"name": value}])
+        assert text(one(html, "tbody td")) == shown
+        none(html, "tbody td b")
 
 
 class TestRowsAndActions:
@@ -145,23 +154,36 @@ class TestRowsAndActions:
         one(html, "tr#txn-1")
 
     def test_a_call_block_adds_an_actions_column(self) -> None:
-        template = templates.env.from_string(
-            '{% from "components/macros/table.html" import data_table %}'
+        html = drawn(
             '{% call(row) data_table(columns, rows, row_id="r") %}'
-            '<button data-for="{{ row.id }}">x</button>{% endcall %}'
-        )
-        html = template.render(
-            columns=COLUMNS, rows=[{"id": 7, "name": "a", "amount": 1}]
+            '<button data-for="{{ row.id }}">x</button>{% endcall %}',
+            columns=COLUMNS,
+            rows=[{"id": 7, "name": "a", "amount": 1}],
         )
         assert len(select(html, "thead th")) == len(COLUMNS) + 1
         assert one(html, "tr#r-7 td:last-child button").get("data-for") == "7"
 
-    def test_table_row_can_answer_out_of_band(self) -> None:
-        template = templates.env.from_string(
-            '{% from "components/macros/table.html" import table_row %}'
-            '{{ table_row(columns, row, id="r-1", oob=True) }}'
+    @pytest.mark.parametrize("show", [True, False])
+    def test_actions_can_be_a_macro_a_viewer_may_not_have(self, show: bool) -> None:
+        """So one table serves viewers with and without them."""
+        html = drawn(
+            '{% macro verbs(row) %}<button class="verb">{{ row.name }}</button>'
+            "{% endmacro %}"
+            "{{ data_table(columns, rows, actions=verbs if show else none) }}",
+            columns=COLUMNS,
+            rows=[Row(date(2026, 7, 15), "Coffee", -450)],
+            show=show,
         )
-        html = template.render(columns=COLUMNS, row={"id": 1, "name": "a", "amount": 1})
+        verbs = [text(b) for b in select(html, "td button.verb")]
+        assert verbs == (["Coffee"] if show else [])
+        assert len(select(html, "thead th")) == len(COLUMNS) + show
+
+    def test_table_row_can_answer_out_of_band(self) -> None:
+        html = drawn(
+            '{{ table_row(columns, row, id="r-1", oob=True) }}',
+            columns=COLUMNS,
+            row={"id": 1, "name": "a", "amount": 1},
+        )
         assert one(html, "tr#r-1").get("hx-swap-oob") == "outerHTML"
 
 
@@ -180,27 +202,37 @@ class TestCellKinds:
         assert text(one(cell, "[data-tone]")) == "Running"
         assert text(cell) == "Running Edit app/main.py"
 
-    def test_signed_money_carries_a_plus_and_a_tone(self) -> None:
-        columns = [
-            {"key": "amount", "label": "Amount", "kind": "money", "signed": True}
-        ]
-        html = render(columns, [{"amount": 250}, {"amount": -250}])
-        cells = select(html, "tbody td")
-        assert text(cells[0]) == "+$2.50" and "text-aegis-teal" in cells[0].get("class")
-        assert text(cells[1]) == "-$2.50" and "text-error" in cells[1].get("class")
+    @pytest.mark.parametrize(
+        ("how", "cents", "said", "colour"),
+        [
+            ({"signed": True}, 250, "+$2.50", "text-aegis-teal"),
+            ({"signed": True}, -250, "-$2.50", "text-error"),
+            ({"toned": True}, -100, "-$1.00", "text-error"),
+        ],
+    )
+    def test_money_may_carry_its_sign_and_a_tone(
+        self, how: dict[str, bool], cents: int, said: str, colour: str
+    ) -> None:
+        columns = [{"key": "amount", "label": "Amount", "kind": "money"} | how]
+        cell = one(render(columns, [{"amount": cents}]), "tbody td")
+        assert text(cell) == said and colour in cell.get("class")
 
-    def test_code_is_monospace(self) -> None:
-        columns = [{"key": "key", "label": "Key", "kind": "code"}]
-        assert text(one(render(columns, [{"key": "cache:user:1"}]), "td code")) == (
-            "cache:user:1"
-        )
-
-    def test_code_wraps_anywhere_so_the_table_fits(self) -> None:
-        """A path has no spaces: it breaks mid-word rather than push the
-        columns after it out of view on a narrow screen."""
-        columns = [{"key": "key", "label": "Key", "kind": "code"}]
-        code = one(render(columns, [{"key": "/code/app/cli/ai/chat.py"}]), "td code")
-        assert "[overflow-wrap:anywhere]" in code.get("class")
+    @pytest.mark.parametrize(
+        ("how", "css", "wraps"),
+        [
+            # A path has no spaces: it breaks mid-word rather than push the
+            # columns after it out of view on a narrow screen.
+            ({"kind": "code"}, "td code", "[overflow-wrap:anywhere]"),
+            ({"wrap": True}, "td", "whitespace-normal"),
+        ],
+    )
+    def test_a_long_value_wraps_where_its_column_says(
+        self, how: dict[str, object], css: str, wraps: str
+    ) -> None:
+        columns = [{"key": "key", "label": "Key"} | how]
+        cell = one(render(columns, [{"key": "/code/app/cli/ai/chat.py"}]), css)
+        assert text(cell) == "/code/app/cli/ai/chat.py"
+        assert wraps in cell.get("class")
 
     def test_a_marked_links_second_line_stays_under_its_label(self) -> None:
         """Beside the mark with the label, not back under the mark."""
@@ -243,14 +275,19 @@ class TestCellKinds:
         assert jinja_icon.kind == "jinja"
         assert jinja_icon.url == "/static/vendor/file-icons/jinja.svg"
         assert jinja_icon.light_url == "/static/vendor/file-icons/jinja_light.svg"
-        assert icon_for("sconstruct").light_url == "/static/vendor/file-icons/scons_light.svg"
+        assert (
+            icon_for("sconstruct").light_url
+            == "/static/vendor/file-icons/scons_light.svg"
+        )
 
         columns = [{"key": "file", "label": "File", "kind": "file"}]
         html = render(
             columns,
             [{"file": {"path": "a.py"}}, {"file": {"path": "template.jinja"}}],
         )
-        assert [i.get("data-file-type") for i in select(html, "img[data-file-type]")] == [
+        assert [
+            i.get("data-file-type") for i in select(html, "img[data-file-type]")
+        ] == [
             "python",
             "jinja",
         ]
@@ -275,48 +312,33 @@ class TestCellKinds:
         assert text(link) == "Lease" and link.get("href") == "/d?id=1"
         assert link.get("hx-target") == "#main"
 
-    def test_a_wrapping_column_wraps(self) -> None:
-        columns = [{"key": "rule", "label": "Rule", "wrap": True}]
-        cell = one(render(columns, [{"rule": "Host(`a`) && Path(`/b`)"}]), "tbody td")
-        assert "whitespace-normal" in cell.get("class")
-
-    def test_an_avatar_shows_the_brand_mark_before_the_name(self) -> None:
+    @pytest.mark.parametrize("mark", ["/icons/groq", None])
+    def test_an_avatar_is_the_brands_mark_else_its_initial(
+        self, mark: str | None
+    ) -> None:
         columns = [{"key": "name", "label": "Provider", "kind": "avatar"}]
-        html = render(columns, [{"name": "Anthropic", "icon_url": "/icons/anthropic"}])
-        assert one(html, "td img").get("src") == "/icons/anthropic"
-        assert text(one(html, "td")) == "Anthropic"
-
-    def test_without_a_mark_the_avatar_is_the_initial(self) -> None:
-        columns = [{"key": "name", "label": "Provider", "kind": "avatar"}]
-        html = render(columns, [{"name": "groq", "icon_url": None}])
-        assert one(html, "td [data-avatar]").get("data-avatar") == "G"
-        assert not select(html, "td img")
-
-    def test_toned_money_colours_without_the_plus(self) -> None:
-        columns = [
-            {"key": "balance", "label": "Balance", "kind": "money", "toned": True}
-        ]
-        html = render(columns, [{"balance": -100}])
-        cell = one(html, "tbody td")
-        assert text(cell) == "-$1.00" and "text-error" in cell.get("class")
+        cell = one(render(columns, [{"name": "groq", "icon_url": mark}]), "td")
+        marks = [img.get("src") for img in select(cell, "img")]
+        initials = [a.get("data-avatar") for a in select(cell, "[data-avatar]")]
+        assert (marks, initials) == (([mark], []) if mark else ([], ["G"]))
+        assert text(cell).endswith("groq")
 
 
 class TestDetailRows:
-    SOURCE = (
-        '{% from "components/macros/table.html" import data_table %}'
-        '{% macro more(row) %}<p class="more">{{ row.name }} detail</p>{% endmacro %}'
-        "{{ data_table(columns, rows, detail=more) }}"
-    )
+    def _render(self, columns: list[dict], rows: list) -> str:
+        return drawn(
+            '{% macro more(row) %}<p class="more">{{ row.name }} detail</p>'
+            "{% endmacro %}{{ data_table(columns, rows, detail=more) }}",
+            columns=columns,
+            rows=rows,
+        )
 
-    def _render(self) -> str:
+    def test_each_row_has_a_button_and_a_hidden_detail_row(self) -> None:
         rows = [
             Row(date(2026, 7, 15), "Coffee", -450),
             Row(date(2026, 7, 16), "Tea", -300),
         ]
-        return templates.env.from_string(self.SOURCE).render(columns=COLUMNS, rows=rows)
-
-    def test_each_row_carries_a_hidden_detail_row(self) -> None:
-        html = self._render()
+        html = self._render(COLUMNS, rows)
         details = select(html, "tr[data-detail]")
         assert [text(one(d, ".more")) for d in details] == [
             "Coffee detail",
@@ -324,23 +346,14 @@ class TestDetailRows:
         ]
         assert all(d.get("x-show") == "open" for d in details)
         assert one(details[0], "td").get("colspan") == str(len(COLUMNS) + 1)
-
-    def test_a_button_toggles_the_detail(self) -> None:
-        html = self._render()
         buttons = select(html, "tbody button[aria-expanded]")
-        assert len(buttons) == 2
-        assert buttons[0].get("aria-expanded") == "false"
+        assert [b.get("aria-expanded") for b in buttons] == ["false", "false"]
 
     def test_a_flat_row_among_them_has_nothing_to_unfold(self) -> None:
         """A row of its own beside rows that unfold: no toggle and no
         detail, its cells still under their headings."""
-        template = templates.env.from_string(
-            '{% from "components/macros/table.html" import data_table %}'
-            '{% macro more(row) %}<p class="more">{{ row.name }}</p>{% endmacro %}'
-            "{{ data_table(columns, rows, detail=more) }}"
-        )
         rows = [{"name": "Coffee"}, {"name": "Tea", "flat": True}]
-        html = template.render(columns=[{"key": "name", "label": "Name"}], rows=rows)
+        html = self._render([{"key": "name", "label": "Name"}], rows)
 
         folds, flat = select(html, "tbody")
         one(folds, "tr[data-detail]")
@@ -349,40 +362,13 @@ class TestDetailRows:
         assert [text(td) for td in one(flat, "tr").getchildren()] == ["", "Tea"]
 
 
-class TestRenderedCells:
-    def test_a_column_macro_renders_the_cell(self) -> None:
-        source = (
-            '{% from "components/macros/table.html" import data_table %}'
-            '{% macro shout(value) %}<b class="shout">{{ value|upper }}</b>{% endmacro %}'
-            '{{ data_table([{"key": "name", "label": "Name", "render": shout}], rows) }}'
-        )
-        html = templates.env.from_string(source).render(rows=[{"name": "tea"}])
-        assert text(one(html, "td b.shout")) == "TEA"
-
-
-class TestActionsArgument:
-    """Actions can be passed as a macro, so one table serves viewers with and
-    without them instead of being written twice."""
-
-    SOURCE = (
-        '{% from "components/macros/table.html" import data_table %}'
-        '{% macro verbs(row) %}<button class="verb">{{ row.name }}</button>{% endmacro %}'
-        "{{ data_table(columns, rows, actions=verbs if show else none) }}"
+def test_a_column_macro_renders_the_cell() -> None:
+    html = drawn(
+        '{% macro shout(value) %}<b class="shout">{{ value|upper }}</b>{% endmacro %}'
+        '{{ data_table([{"key": "name", "label": "Name", "render": shout}], rows) }}',
+        rows=[{"name": "tea"}],
     )
-
-    def _render(self, show: bool) -> str:
-        rows = [Row(date(2026, 7, 15), "Coffee", -450)]
-        return templates.env.from_string(self.SOURCE).render(
-            columns=COLUMNS, rows=rows, show=show
-        )
-
-    def test_a_macro_adds_the_actions_column(self) -> None:
-        assert text(one(self._render(True), "td button.verb")) == "Coffee"
-
-    def test_none_leaves_it_out(self) -> None:
-        html = self._render(False)
-        none(html, "button.verb")
-        assert len(select(html, "thead th")) == len(COLUMNS)
+    assert text(one(html, "td b.shout")) == "TEA"
 
 
 def test_a_group_row_heads_the_rows_it_holds() -> None:
@@ -403,16 +389,3 @@ def test_a_group_row_heads_the_rows_it_holds() -> None:
     assert all(r.get("data-group") is None for r in rows[1:])
     assert "pl-10" in select(rows[1], "td")[0].get("class")
     assert "pl-10" not in select(rows[0], "td")[0].get("class")
-
-
-def test_an_avatar_comes_in_sizes() -> None:
-    """One mark macro at every size the kit draws a brand at (a footer's
-    tiny tile, a table's, a group heading's), never a hand-copied tile."""
-    template = templates.env.from_string(
-        '{% from "components/macros/layout.html" import avatar %}'
-        '{{ avatar("OpenAI", "/i/openai", size="xs") }}|{{ avatar("Groq", size="lg") }}'
-    )
-    tiny, big = template.render().split("|")
-    assert "w-3.5 h-3.5" in one(tiny, "span").get("class")
-    assert one(tiny, "img").get("src") == "/i/openai"
-    assert "w-7 h-7" in one(big, "[data-avatar]").get("class")

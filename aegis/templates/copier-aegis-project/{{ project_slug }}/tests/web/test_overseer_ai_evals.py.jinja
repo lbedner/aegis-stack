@@ -22,7 +22,7 @@ from app.components.web_frontend.overseer_live import JOB_DONE
 from app.services.ai.domains.evals import queries
 from app.services.ai.domains.evals.datasets import DatasetSummary, add, describe
 from app.services.ai.models.evals import EvalRun
-from app.services.system.jobs import get_job_runner
+from tests._jobs import followed, held_job
 from tests.services.ai.evals import _kept as kept
 from tests.services.ai.evals._mini import DATASET, turn
 from tests.web.dom import (
@@ -56,7 +56,9 @@ async def two_runs(async_db_session: AsyncSession) -> tuple[int, int]:
 
 
 @pytest.fixture(autouse=True)
-async def _datasets(async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+async def _datasets(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The datasets: ``mini`` alone, its one case why it is there."""
     await add(async_db_session, "mini", MINI)
 
@@ -71,8 +73,12 @@ async def _datasets(async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(overseer_ai_evals, "running_model", running_model)
 
 
-MINI = "# Reads what it is given.\n" + DATASET.split("  - name: never deletes")[0].replace(
-    "    evaluators:\n", "    metadata:\n      why: a letter is read, not guessed\n    evaluators:\n", 1
+MINI = "# Reads what it is given.\n" + DATASET.split("  - name: never deletes")[
+    0
+].replace(
+    "    evaluators:\n",
+    "    metadata:\n      why: a letter is read, not guessed\n    evaluators:\n",
+    1,
 )
 
 
@@ -105,7 +111,9 @@ def test_with_no_datasets_it_says_how_one_comes_in(
 
     monkeypatch.setattr(overseer_ai_evals, "eval_dataset_summaries", none)
 
-    assert "Import a YAML file" in text(one(page_html(client, PAGE), "#ai-evals-datasets"))
+    assert "Import a YAML file" in text(
+        one(page_html(client, PAGE), "#ai-evals-datasets")
+    )
 
 
 def test_a_dataset_opens_on_its_cases_their_last_result_and_a_run(
@@ -148,13 +156,14 @@ def test_a_dataset_that_cannot_be_read_opens_saying_why_to_be_deleted(
     html = page_html(client, f"{PAGE}?dataset=mini")
 
     assert "Cannot be read" in text(one(html, "#ai-evals-dataset"))
-    assert one(html, "[data-evals-delete]") is not None
+    one(html, "[data-evals-delete]")
     # Its kept runs still open.
     assert client.get(PAGE, params={"run": str(two_runs[1])}).status_code == 200
 
 
-def test_an_unknown_dataset_is_a_404(client: TestClient) -> None:
-    assert client.get(PAGE, params={"dataset": "../nope"}).status_code == 404
+@pytest.mark.parametrize("unknown", [{"dataset": "../nope"}, {"run": "999"}])
+def test_what_is_not_kept_is_a_404(client: TestClient, unknown: dict[str, str]) -> None:
+    assert client.get(PAGE, params=unknown).status_code == 404
 
 
 def test_the_model_is_picked_from_the_catalog(client: TestClient) -> None:
@@ -183,7 +192,9 @@ def test_runs_are_filtered_by_dataset_and_model(
     before, _ = two_runs
     html = page_html(client, f"{PAGE}?tab=runs&dataset=mini&model=gpt-test")
 
-    assert [text(r["Run"]) for r in table_rows(html, "#ai-evals-runs table")] == [str(before)]
+    assert [text(r["Run"]) for r in table_rows(html, "#ai-evals-runs table")] == [
+        str(before)
+    ]
     assert chosen(html, "#ai-evals-filter select[name=model]") == "gpt-test"
     models = select(html, "#ai-evals-filter select[name=model] option")
     assert [o.get("value") for o in models] == ["", "gpt-other", "gpt-test"]
@@ -197,21 +208,29 @@ def test_a_run_opens_on_its_cases_failed_first_and_open(
     html = page_html(client, f"{PAGE}?run={after}")
 
     found = table_rows(html, "#ai-evals-cases table")
-    assert [text(r["Case"]).removesuffix("a letter is read, not guessed") for r in found] == [
+    assert [
+        text(r["Case"]).removesuffix("a letter is read, not guessed") for r in found
+    ] == [
         "reads the paper",
         "never deletes",
     ]
     assert text(found[0]["Result"]) == "Failed"
     assert text(found[0]["Cost"]) == "$0.0123" and text(found[0]["Took"]) == "1.5s"
     failed, passed = select(html, "#ai-evals-cases tbody")
-    assert "open: true" in failed.get("x-data") and "open: false" in passed.get("x-data")
+    assert "open: true" in failed.get("x-data") and "open: false" in passed.get(
+        "x-data"
+    )
     shown = text(one(failed, "[data-detail]"))
     assert "what does the letter say?" in shown and "I could not find it." in shown
     assert "calls paper once" in shown and "paper was called 0 times" in shown
     assert "called no tools" in shown
     # The run before it of the same dataset, to compare with.
     compare = one(html, "a[data-evals-compare]").get("href")
-    assert "tab=compare" in compare and f"a={before}" in compare and f"b={after}" in compare
+    assert (
+        "tab=compare" in compare
+        and f"a={before}" in compare
+        and f"b={after}" in compare
+    )
 
 
 def test_a_case_shows_its_tool_calls_summed_up_and_their_arguments(
@@ -227,10 +246,6 @@ def test_a_case_shows_its_tool_calls_summed_up_and_their_arguments(
     assert '"page": 1' in text(call) and "Dear Leo" not in text(call)
     # A run kept before rules were says so.
     assert "rule not recorded" in text(shown)
-
-
-def test_a_run_that_is_not_kept_is_a_404(client: TestClient) -> None:
-    assert client.get(PAGE, params={"run": 999}).status_code == 404
 
 
 def test_compare_picks_two_runs(client: TestClient, two_runs: tuple[int, int]) -> None:
@@ -279,7 +294,9 @@ def test_compare_shows_only_what_changed_flips_first_answers_side_by_side(
     assert text(flip["Case"]) == "reads the paper" and text(flip["Change"]) == "flipped"
     assert (text(flip["Before"]), text(flip["After"])) == ("Passed", "Failed")
     side = one(html, "#ai-evals-compare [data-detail]")
-    assert "The letter says hello." in text(side) and "I could not find it." in text(side)
+    assert "The letter says hello." in text(side) and "I could not find it." in text(
+        side
+    )
     assert "dataset changed" in text(one(html, "[data-evals-notice]"))
 
 
@@ -292,43 +309,54 @@ def test_two_runs_alike_have_no_differences(
     assert "No differences" in text(one(html, "#ai-evals-compare"))
 
 
+def _starts(
+    monkeypatch: pytest.MonkeyPatch, page: Any, name: str, why: str = ""
+) -> list[dict[str, Any]]:
+    """``page``'s own ``name`` recorded, not run: what each start asked for,
+    ``job-1`` its job; refused, saying ``why``, when given."""
+    asked: list[dict[str, Any]] = []
+
+    async def start(dataset: str, **kwargs: Any) -> str:
+        if why:
+            raise ValueError(why)
+        asked.append({"name": dataset, **kwargs})
+        return "job-1"
+
+    monkeypatch.setattr(page, name, start)
+    return asked
+
+
 @pytest.mark.usefixtures("client")
 def test_a_run_is_started_as_a_job_the_section_follows(
     hx: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    started: list[tuple[Any, ...]] = []
+    started = _starts(monkeypatch, overseer_ai_evals, "start_evals")
 
-    async def start_evals(name: str, *, model: str | None, note: str | None) -> str:
-        started.append((name, model, note))
-        return "job-1"
-
-    monkeypatch.setattr(overseer_ai_evals, "start_evals", start_evals)
-
-    response = hx.post(
-        f"{PARTIALS}/evals/runs",
-        data={"dataset": "mini", "model": ""},
-    )
+    response = hx.post(f"{PARTIALS}/evals/runs", data={"dataset": "mini", "model": ""})
 
     assert response.status_code == 200, response.text
-    assert started == [("mini", None, None)]
+    assert started == [{"name": "mini", "model": None, "note": None}]
     assert location(response).endswith("?dataset=mini&job=job-1")
 
 
+def _refused(hx: TestClient, **asked: str) -> str:
+    """What the toast says of a run that cannot start."""
+    toast = triggers(hx.post(f"{PARTIALS}/evals/runs", data=asked))["toast"]
+    assert toast["tone"] == "error"
+    return toast["text"]
+
+
 @pytest.mark.usefixtures("client")
-def test_a_model_that_cannot_answer_is_the_toast(
+def test_a_run_of_a_dataset_that_is_not_there_is_the_toast(hx: TestClient) -> None:
+    assert "nope" in _refused(hx, dataset="nope")
+
+
+@pytest.mark.usefixtures("client")
+def test_a_run_the_catalog_refuses_is_the_toast(
     hx: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def start_evals(name: str, *, model: str | None, note: str | None) -> str:
-        raise ValueError(f"'{model}' is a tts model, not a chat model.")
-
-    monkeypatch.setattr(overseer_ai_evals, "start_evals", start_evals)
-
-    response = hx.post(
-        f"{PARTIALS}/evals/runs", data={"dataset": "mini", "model": "tts-1"}
-    )
-
-    toast = triggers(response)["toast"]
-    assert toast["tone"] == "error" and "not a chat model" in toast["text"]
+    _starts(monkeypatch, overseer_ai_evals, "start_evals", "tts-1 is not a chat model")
+    assert "not a chat model" in _refused(hx, dataset="mini", model="tts-1")
 
 
 @pytest.mark.queryspy(allow_n_plus_one=True)  # the page, then the dialog
@@ -340,7 +368,10 @@ def test_a_new_dataset_is_asked_for_in_a_dialog(client: TestClient) -> None:
     form = one(Markup(client.get(f"{PARTIALS}/evals/datasets/new").text), "form")
 
     assert form.get("hx-post") == f"{PARTIALS}/evals/datasets"
-    assert [o.get("value") for o in select(form, "select[name=like] option")] == ["", "mini"]
+    assert [o.get("value") for o in select(form, "select[name=like] option")] == [
+        "",
+        "mini",
+    ]
     assert {i.get("name") for i in select(form, "input")} == {"name", "about", "cases"}
     assert one(form, "input[name=about]").get("minlength") == "10"
 
@@ -349,13 +380,7 @@ def test_a_new_dataset_is_asked_for_in_a_dialog(client: TestClient) -> None:
 def test_a_dataset_is_written_as_a_job_the_section_follows(
     hx: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    asked: list[dict[str, Any]] = []
-
-    async def start(name: str, **kwargs: Any) -> str:
-        asked.append({"name": name, **kwargs})
-        return "job-1"
-
-    monkeypatch.setattr(overseer_ai_evals_datasets, "start_generate_evals", start)
+    asked = _starts(monkeypatch, overseer_ai_evals_datasets, "start_generate_evals")
 
     response = hx.post(
         f"{PARTIALS}/evals/datasets",
@@ -372,13 +397,12 @@ def test_a_dataset_is_written_as_a_job_the_section_follows(
 def test_a_name_taken_is_said_in_the_dialog(
     hx: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def start(name: str, **kwargs: Any) -> str:
-        raise ValueError("Dataset 'mini' already exists")
-
-    monkeypatch.setattr(overseer_ai_evals_datasets, "start_generate_evals", start)
+    why = "Dataset 'mini' already exists"
+    _starts(monkeypatch, overseer_ai_evals_datasets, "start_generate_evals", why)
 
     response = hx.post(
-        f"{PARTIALS}/evals/datasets", data={"name": "mini", "about": "Reads.", "cases": "3"}
+        f"{PARTIALS}/evals/datasets",
+        data={"name": "mini", "about": "Reads.", "cases": "3"},
     )
 
     assert response.status_code == 422
@@ -423,7 +447,9 @@ async def test_the_case_is_kept_and_the_chat_left_as_it_is(
     again = hx.post(f"{PARTIALS}/evals/cases", data=said)
 
     assert kept_.status_code == 200, kept_.text
-    assert "dialog:close" in triggers(kept_) and "mini" in triggers(kept_)["toast"]["text"]
+    assert (
+        "dialog:close" in triggers(kept_) and "mini" in triggers(kept_)["toast"]["text"]
+    )
     assert "HX-Location" not in kept_.headers
     added = (await describe(async_db_session, "mini")).cases[-1]
     assert (added.name, added.checks) == (
@@ -435,7 +461,9 @@ async def test_the_case_is_kept_and_the_chat_left_as_it_is(
 
 
 @pytest.mark.queryspy(allow_n_plus_one=True)  # each request reads the dataset
-def test_a_dataset_is_deleted_once_confirmed(client: TestClient, hx: TestClient) -> None:
+def test_a_dataset_is_deleted_once_confirmed(
+    client: TestClient, hx: TestClient
+) -> None:
     """Asked first, in a dialog that says its runs stay; then the dataset
     goes and the section is back on its datasets."""
     opener = one(page_html(client, f"{PAGE}?dataset=mini"), "[data-evals-delete]")
@@ -464,37 +492,28 @@ def test_a_file_is_imported_opened_and_downloaded_as_it_was_written(
 
     imported = hx.post(url, files={"file": ("ops.yaml", written)})
     taken = hx.post(url, files={"file": ("mini.yaml", written)})
-    replaced = hx.post(url, data={"replace": "true"}, files={"file": ("mini.yaml", written)})
+    replaced = hx.post(
+        url, data={"replace": "true"}, files={"file": ("mini.yaml", written)}
+    )
 
     assert location(imported).endswith("?dataset=ops")
     toast = triggers(taken)["toast"]
     assert toast["tone"] == "error" and "already exists" in toast["text"]
     assert location(replaced).endswith("?dataset=mini")
-    download = one(page_html(client, f"{PAGE}?dataset=mini"), "#ai-evals-dataset a[href$='/yaml']")
+    download = one(
+        page_html(client, f"{PAGE}?dataset=mini"), "#ai-evals-dataset a[href$='/yaml']"
+    )
     downloaded = client.get(download.get("href"))
     assert downloaded.text == written
     assert 'filename="mini.yaml"' in downloaded.headers["content-disposition"]
-
-
-@pytest.mark.usefixtures("client")
-def test_an_unknown_dataset_is_the_toast(hx: TestClient) -> None:
-    response = hx.post(f"{PARTIALS}/evals/runs", data={"dataset": "nope"})
-
-    assert triggers(response)["toast"]["tone"] == "error"
 
 
 async def test_a_running_job_is_followed_until_it_ends(client: TestClient) -> None:
     """Shown on the dataset's page and on Runs with how far it has got,
     pushed as it changes (nothing polled); the last state reloads the page
     it is on, so the new run is there."""
-    go = asyncio.Event()
-
-    async def work(handle: Any) -> dict[str, Any]:
-        handle.set_label("1 of 2 · reads the paper")
-        await go.wait()
-        return {"run_id": 7, "dataset": "mini", "cases": 2, "passed": 2}
-
-    job_id = get_job_runner().start("ai-evals:mini", work, label="Queued...")
+    result = {"run_id": 7, "dataset": "mini", "cases": 2, "passed": 2}
+    job_id, go = held_job("ai-evals:mini", "1 of 2 · reads the paper", result)
     await asyncio.sleep(0)
 
     for page in (f"{PAGE}?dataset=mini", f"{PAGE}?tab=runs"):
@@ -504,11 +523,8 @@ async def test_a_running_job_is_followed_until_it_ends(client: TestClient) -> No
         assert f"/evals/jobs/{job_id}/events" in stream.get("sse-connect")
         assert not select(html, "[hx-trigger*='every']")
 
-    frames: list[str] = []
     back = f"{PAGE}?dataset=mini"
-    async for sent in overseer_ai_evals.job_events(job_id, back):
-        frames.append(sent)
-        go.set()
+    frames = await followed(overseer_ai_evals.job_events(job_id, back), go)
 
     assert any("1 of 2" in f for f in frames)
     assert "2 of 2 passed" in frames[-2] and back in frames[-2]

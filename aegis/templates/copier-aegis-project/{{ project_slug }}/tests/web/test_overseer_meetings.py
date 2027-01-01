@@ -24,8 +24,16 @@ from tests._meetings import (
     hold_the_writer,
     in_call,
 )
+from tests._session import opens
+from tests.web.conftest import HX
 from tests.web.dom import location, none, one, select, text
-from tests.web.overseer import MEETINGS, overseer_with, page_html
+from tests.web.overseer import (
+    MEETINGS,
+    frame_html,
+    overseer_with,
+    page_html,
+    sent_events,
+)
 
 PAGE = overseer_meetings.PAGE
 PARTIALS = overseer_meetings.PARTIALS
@@ -97,7 +105,9 @@ async def test_a_row_opens_its_notes_and_transcript_in_the_drawer(
     assert "Ada's summary." in text(one(html, "#meeting-summary"))
     assert "Ada said this." in text(one(html, "#meeting-transcript"))
     assert "Ada" in text(one(html, "#meeting-heard"))
-    assert one(html, "[hx-get$='/confirm-delete']") is not None
+    # The bot leaves when the call ends: that is how a meeting goes well.
+    assert one(html, "[data-status] [data-tone]").get("data-tone") == "ok"
+    one(html, "[hx-get$='/confirm-delete']")
     none(html, "[data-leave]")
     one(html, "#meeting-body[data-drawer-wide]")  # a call reads wide, as a series does
 
@@ -166,17 +176,6 @@ async def test_only_a_meeting_that_broke_is_red(
     assert (text(why), why.get("data-tone")) == ("Why it ended", tone)
 
 
-async def test_a_meeting_the_bot_left_reads_as_done_not_greyed_out(
-    overseer: TestClient, async_db_session: AsyncSession
-) -> None:
-    """The bot leaves when the call ends: that is how a meeting goes well."""
-    meeting_id = await _ended(async_db_session, None)
-
-    html = page_html(overseer, f"{PARTIALS}/{meeting_id}/drawer")
-
-    assert one(html, "[data-status] [data-tone]").get("data-tone") == "ok"
-
-
 async def test_deleting_a_meeting_from_the_drawer(
     overseer: TestClient, async_db_session: AsyncSession
 ) -> None:
@@ -195,16 +194,13 @@ async def test_a_meeting_the_bot_is_in_is_asked_to_leave_not_deleted(
     meeting_id = await in_call(async_db_session)
 
     html = page_html(overseer, f"{PARTIALS}/{meeting_id}/drawer")
-    assert one(html, "[data-leave]") is not None
+    one(html, "[data-leave]")
     none(html, "[hx-get$='/confirm-delete']")
     assert overseer.delete(f"{PARTIALS}/{meeting_id}").status_code == 409
     assert overseer.post(f"{PARTIALS}/{meeting_id}/leave").status_code == 200
 
     left = await MeetingsService(async_db_session, None).get(meeting_id)
     assert left.status == MeetingStatus.LEAVING
-
-
-HX = {"HX-Request": "true"}
 
 
 def test_the_admin_sends_the_bot_from_overseer(
@@ -252,7 +248,7 @@ async def test_from_the_drawer_the_admin_says_who_they_are_and_rewrites_notes(
 
     drawer = page_html(overseer, f"{base}/drawer")
     assert one(drawer, "#my-items form").get("hx-post") == f"{base}/me"
-    assert one(drawer, f'[hx-post="{base}/notes"]') is not None
+    one(drawer, f'[hx-post="{base}/notes"]')
 
     picked = overseer.post(f"{base}/me", data={"name": "Ada"}, headers=HX)
     assert "Write the docs" in text(one(picked.text, "#my-items"))
@@ -300,9 +296,6 @@ async def test_the_list_follows_each_meetings_status_over_sse(
 ) -> None:
     """The list keeps up while the page is open: the bot joins, and the row
     reads In call without a reload."""
-    from tests._session import opens
-    from tests.web.overseer import frame_html, sent_events
-
     meeting = await MeetingsService(async_db_session, None).request(MEET)
     live = one(page_html(overseer, PAGE), "#meetings-live")
     assert live.get("sse-connect") == overseer_meetings.EVENTS

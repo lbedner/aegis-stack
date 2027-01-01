@@ -20,7 +20,7 @@ from app.services.ai.domains.voice import live_engines, realtime_calls
 from app.services.ai.domains.voice.live_engines import ENGINE_SEEDS
 from app.services.ai.domains.voice.profiles import SETUP
 from app.services.ai.models.voice import LiveEngine
-from tests._voice_catalog import seed_voice_catalog
+from tests._voice_catalog import seed_engines, seed_voice_catalog
 from tests.services.ai._catalog import listed
 
 # The first call manners an engine was seeded with: a real former default,
@@ -44,8 +44,7 @@ ask - say a short goodbye, then call end_call and say nothing more."""
 
 @pytest.fixture
 async def seeded(async_db_session: AsyncSession) -> AsyncSession:
-    await seed_voice_catalog(async_db_session)
-    await live_engines.seed_missing(async_db_session)
+    await seed_engines(async_db_session)
     return async_db_session
 
 

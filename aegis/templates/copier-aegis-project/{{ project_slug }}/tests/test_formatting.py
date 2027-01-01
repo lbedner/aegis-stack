@@ -292,7 +292,7 @@ def test_a_charted_value_reads_in_its_charts_format(
 
 
 # A search's matches, for split_matches and its browser twin (app.js
-# splitMatches, the client-side filter: tests/web/test_app_js.py).
+# splitMatches, the client-side filter: tests/web/test_app_js_rows.py).
 MATCH_CASES = [
     (
         "Write failed, write again",

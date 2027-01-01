@@ -1,6 +1,7 @@
 """Independent viewers and race-free retained-state reconciliation."""
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -24,7 +25,6 @@ def _viewing(store: ErrorStore, monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def test_two_viewers_rebuild_after_one_notification(
     store: ErrorStore,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first = occurrence("first")
     await store.insert(first)
@@ -72,7 +72,6 @@ async def test_notification_during_snapshot_is_not_lost(
 
 async def test_trimmed_reconnect_uses_retained_history(
     store: ErrorStore,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await store.insert(occurrence("retained"))
     await store.client.delete(store.notifications)
@@ -88,13 +87,12 @@ async def test_quiet_expiry_reconciles_without_a_notification(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(overseer_errors, "RECONCILE_SECONDS", 0.05)
-    store.retention_seconds = 1
     await store.insert(occurrence("short-lived"))
+    expired = datetime.now(UTC) + timedelta(seconds=store.retention_seconds + 1)
     stream = overseer_errors.updates({})
     try:
         assert "failed" in await anext(stream)
-        await asyncio.sleep(1.1)
-        await store.prune()  # the collector's tick; reads never prune
+        await store.prune(now=expired)  # the collector's tick; reads never prune
         assert "No matching retained errors" in await asyncio.wait_for(anext(stream), 3)
     finally:
         await stream.aclose()

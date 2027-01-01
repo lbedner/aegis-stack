@@ -17,13 +17,13 @@ from app.components.web_frontend import (
     overseer_map,
     overseer_zoom,
 )
-from app.core.ontology.model import Edge, EdgeKind, RouteNode
+from app.core.ontology.model import RouteNode
 from app.services.system import service_pieces
 from app.services.system.service_pieces import Piece
-from tests._ontology import model_of, use_model
+from tests._ontology import edge_of, model_of, use_model
 from tests.web.dom import none, one, select, text
 from tests.web.overseer import page_html
-from tests.web.zoomed import LINES, PIECES, ROUTER, auth_opens, finding_of, zoomable
+from tests.web.zoomed import DB, LINES, PIECES, ROUTER, auth_opens, finding_of, zoomable
 
 OPENED = "/overseer?view=map&zoom=service_auth"
 
@@ -38,15 +38,34 @@ def _opened(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> TestClient:
         owner="service:auth",
         module=ROUTER,
     )
-    calling = Edge(
-        source="service:auth", target="component:database", kind=EdgeKind.CALLS
-    )
-    model = model_of([route], [calling])
+    model = model_of([route], [edge_of("service:auth", DB)])
     use_model(monkeypatch, model)
     lacking = overseer_conformance.Conformance({}, {"service_auth": ["Tests"]})
     monkeypatch.setattr(overseer_conformance, "conformance", lambda: lacking)
     auth_opens(monkeypatch)
     return client
+
+
+def _piece(key: str, title: str, lane: str) -> Piece:
+    return Piece(f"piece:{key}", title, lane, (f"app.services.auth.{key}",), ())
+
+
+def _with(
+    monkeypatch: pytest.MonkeyPatch, *more: Piece, lines: dict[str, list[str]]
+) -> None:
+    """Auth opened up with ``more`` pieces, ``lines`` beside its own."""
+    joined = {key: [*LINES.get(key, []), *lines.get(key, [])] for key in LINES | lines}
+    monkeypatch.setattr(
+        overseer_zoom, "pieces_of", lambda subject, model: ([*PIECES, *more], joined)
+    )
+
+
+def _stack(places: dict[str, str]) -> list[dict[str, Any]]:
+    """A node a place, for ``overseer_map.lanes``."""
+    return [
+        {"key": k, "registry": k, "title": k, "tone": "ok", "place": place}
+        for k, place in places.items()
+    ]
 
 
 def test_only_a_service_that_opens_up_is_a_zoom() -> None:
@@ -230,13 +249,9 @@ def test_a_service_reads_left_to_right_in_lanes() -> None:
         "health": "probe",
         "database": "outside",
     }
-    stack = [
-        {"key": k, "registry": k, "title": k, "tone": "ok", "place": place}
-        for k, place in places.items()
-    ]
     links = [("router", "deps"), ("router", "queries"), ("chat", "llm")]
     found = overseer_map.lanes(
-        stack, links, {("router", "queries"): {"tone": "error", "why": "past"}}
+        _stack(places), links, {("router", "queries"): {"tone": "error", "why": "past"}}
     )
     x = {n["key"]: n["left"] for n in found["map_nodes"]}
     top = {n["key"]: n["top"] for n in found["map_nodes"]}
@@ -263,12 +278,8 @@ def test_a_line_past_a_lane_goes_around_what_is_in_it() -> None:
     leaves its node's left side, not back through it."""
     places = {"router": "entry", "deps": "wiring", "queries": "data"}
     places |= {"facade": "facade", "database": "outside"}
-    stack = [
-        {"key": k, "registry": k, "title": k, "tone": "ok", "place": place}
-        for k, place in places.items()
-    ]
     links = [("router", "database"), ("queries", "facade")]
-    found = overseer_map.lanes(stack, links, {})
+    found = overseer_map.lanes(_stack(places), links, {})
     nodes = {n["key"]: n for n in found["map_nodes"]}
     drawn = {(link["start"], link["end"]): link["d"] for link in found["map_links"]}
     run = float(drawn[("router", "database")].split(" L ")[1].split()[1])
@@ -280,36 +291,22 @@ def test_a_line_past_a_lane_goes_around_what_is_in_it() -> None:
     assert back < queries  # its left side
 
 
-def test_constants_ride_the_rail_not_a_lane(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("title", ["Constants", "Schemas"])
+def test_what_every_lane_imports_rides_the_rail(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch, title: str
 ) -> None:
-    """Constants are imported from every lane (models, routers, domains):
-    in a lane, a line into them from past it reads as a step back. On the
-    rail, each user is badged instead, and no line is drawn. Schemas, the
-    shapes every lane hands on, the same."""
-    assert service_pieces.LANE_OF["Schemas"] == service_pieces.LANE_OF["Constants"]
+    """Constants are imported from every lane (models, routers, domains),
+    and so are schemas, the shapes every lane hands on: in a lane, a line
+    into them from past it reads as a step back. On the rail, each user is
+    badged instead, and no line is drawn."""
     client = _opened(app, monkeypatch)
-    constants = Piece(
-        "piece:constants",
-        "Constants",
-        service_pieces.LANE_OF["Constants"],
-        ("app.services.auth.constants",),
-        (),
-    )
-    lines = LINES | {constants.key: []}
-    lines["piece:queries"] = [*LINES["piece:queries"], constants.key]
-    monkeypatch.setattr(
-        overseer_zoom,
-        "pieces_of",
-        lambda subject, model: ([*PIECES, constants], lines),
-    )
+    shared = _piece(title.lower(), title, service_pieces.LANE_OF[title])
+    _with(monkeypatch, shared, lines={"piece:queries": [shared.key]})
     html = page_html(client, OPENED)
-    one(html, '[data-rail] [data-rail-item="piece:constants"]')
-    none(html, 'svg path[data-to="piece:constants"]')
-    assert "piece:constants" in one(html, '[data-node="piece:queries"]').get(
-        "data-uses"
-    )
-    assert "Constants" in text(one(html, '[data-node="piece:queries"]'))
+    one(html, f'[data-rail] [data-rail-item="{shared.key}"]')
+    none(html, f'svg path[data-to="{shared.key}"]')
+    user = one(html, '[data-node="piece:queries"]')
+    assert shared.key in user.get("data-uses") and title in text(user)
 
 
 def test_a_piece_using_another_of_its_lane_says_so_without_a_line(
@@ -319,29 +316,20 @@ def test_a_piece_using_another_of_its_lane_says_so_without_a_line(
     (tangled) draws a line, red. A domain using the facade goes back a
     lane: amber."""
     client = _opened(app, monkeypatch)
-    chat = Piece(
-        "piece:domains.chat", "Chat", "domains", ("app.services.auth.domains.chat",), ()
+    chat, llm, spend = (
+        _piece(f"domains.{name.lower()}", name, "domains")
+        for name in ("Chat", "Llm", "Spend")
     )
-    llm = Piece(
-        "piece:domains.llm", "Llm", "domains", ("app.services.auth.domains.llm",), ()
-    )
-    spend = Piece(
-        "piece:domains.spend",
-        "Spend",
-        "domains",
-        ("app.services.auth.domains.spend",),
-        (),
-    )
-    lines = LINES | {
-        chat.key: [llm.key, spend.key, "piece:facade"],
-        llm.key: [chat.key],
-        spend.key: [],
-    }
-    lines["piece:facade"] = [*LINES["piece:facade"], chat.key]
-    monkeypatch.setattr(
-        overseer_zoom,
-        "pieces_of",
-        lambda subject, model: ([*PIECES, chat, llm, spend], lines),
+    _with(
+        monkeypatch,
+        chat,
+        llm,
+        spend,
+        lines={
+            chat.key: [llm.key, spend.key, "piece:facade"],
+            llm.key: [chat.key],
+            "piece:facade": [chat.key],
+        },
     )
     html = page_html(client, OPENED)
     assert "Uses Llm, Spend" in text(one(html, f'[data-node="{chat.key}"] [data-hint]'))

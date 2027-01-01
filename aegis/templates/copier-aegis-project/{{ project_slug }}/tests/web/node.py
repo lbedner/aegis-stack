@@ -12,7 +12,6 @@ from typing import Any
 
 import pytest
 
-
 # The listeners a harness's stubs keep, by event name: ``on`` adds one (an
 # ``addEventListener`` stand-in), ``fire(name, event)`` runs them.
 EVENTS = """
@@ -32,6 +31,29 @@ const storage = (store) => ({
 """
 
 
+APP_JS = Path("app/components/web_frontend/static/js/app.js")
+
+# The browser app.js expects, stubbed once: every listener it adds is kept
+# in ``handlers`` (``fire(name, event)`` runs them), and a harness sets only
+# what it watches (window.dispatchEvent, document.getElementById, htmx.ajax).
+STUBS = (
+    EVENTS
+    + """
+global.Event = class { constructor(name) { this.type = name; } };
+global.CustomEvent = class extends global.Event {
+  constructor(name, init) { super(name); this.detail = init && init.detail; } };
+global.window = { location: { origin: 'http://app', pathname: '/', search: '', hash: '' },
+                  addEventListener: on, dispatchEvent: () => {} };
+global.document = { addEventListener: on, getElementById: () => null,
+                    querySelector: () => null, querySelectorAll: () => [],
+                    body: { addEventListener: on, dispatchEvent: () => {} } };
+global.htmx = { ajax: () => {} };
+global.requestAnimationFrame = () => 0;
+global.cancelAnimationFrame = () => {};
+"""
+)
+
+
 def run(script: str, **modules: Path) -> Any:
     """What ``script`` printed, read as JSON. Each ``NAME=path`` replaces
     ``NAME`` in the script with that module's path, for ``require``."""
@@ -43,6 +65,11 @@ def run(script: str, **modules: Path) -> Any:
     done = subprocess.run([exe, "-e", script], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
+
+
+def run_app_js(script: str) -> Any:
+    """``script`` over ``STUBS``, where ``require(APP_JS)`` loads app.js."""
+    return run(STUBS + script, APP_JS=APP_JS)
 
 
 def call(module: Path, expression: str) -> Any:

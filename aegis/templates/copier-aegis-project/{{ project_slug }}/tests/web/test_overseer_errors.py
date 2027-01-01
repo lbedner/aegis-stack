@@ -4,9 +4,9 @@ picker, and unavailable states."""
 from collections.abc import Mapping
 from typing import Any
 
-import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import pytest
 
 from app.components.web_frontend import overseer_code, overseer_errors
 from app.services.system import ui_errors
@@ -15,7 +15,7 @@ from app.services.system.models import ComponentStatus
 from app.services.system.patterns import PROJECT_ROOT
 from tests._error_store import occurrence
 from tests._fake_runtime import REDIS, STOPPED, WORKER, FakeRuntime, use_runtime
-from tests.web.dom import none, one, select, text
+from tests.web.dom import chosen, none, one, select, text
 from tests.web.overseer import CACHE, page_html, sign_in, status_with
 
 
@@ -58,9 +58,15 @@ def errors_client(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     return TestClient(app)
 
 
-def test_sidebar_and_standalone(errors_client: TestClient) -> None:
-    assert 'href="/overseer/errors"' in page_html(errors_client, "/overseer?view=map")
-    assert "Docker unavailable" in page_html(errors_client, "/overseer/errors")
+def test_the_map_links_it_and_the_page_says_why_it_is_degraded(
+    errors_client: TestClient,
+) -> None:
+    nav = one(page_html(errors_client, "/overseer?view=map"), "#overseer-nav")
+    assert text(one(nav, "a[href='/overseer/errors']")).startswith("Errors")
+    status = one(
+        page_html(errors_client, "/overseer/errors"), "#errors [role='status']"
+    )
+    assert "Docker unavailable" in text(status)
 
 
 def test_bookmarkable_detail_escapes_trace(errors_client: TestClient) -> None:
@@ -101,7 +107,9 @@ def test_an_error_logged_in_a_request_links_to_its_replay(
     url = "/partials/overseer/errors/detail?issue=same&occurrence=one"
     none(page_html(errors_client, url), "#error-detail [data-replay]")
 
-    async def with_request(query: Mapping[str, str], part: Any = ui_errors.load_list) -> dict[str, Any]:
+    async def with_request(
+        query: Mapping[str, str], part: Any = ui_errors.load_list
+    ) -> dict[str, Any]:
         found = await shown(query, part)
         if event := found.get("error_detail"):
             fields = event.fields | {"request_id": "ab" * 16}
@@ -113,12 +121,16 @@ def test_an_error_logged_in_a_request_links_to_its_replay(
     assert link.get("href") == f"/overseer/replay/{'ab' * 16}"
 
 
-def test_partial_and_filter_state(errors_client: TestClient) -> None:
-    html = page_html(errors_client, "/partials/overseer/errors?q=needle")
-    assert "errors-results" in html
-    full = page_html(errors_client, "/overseer/errors?q=needle&level=critical")
-    assert 'value="needle"' in full
-    assert 'sse-connect="/overseer/events/errors?' in full
+def test_the_filters_stay_picked_and_the_stream_keeps_to_them(
+    errors_client: TestClient,
+) -> None:
+    page = page_html(errors_client, "/overseer/errors?q=needle&level=critical")
+    assert one(page, "#errors input[name='q']").get("value") == "needle"
+    assert chosen(page, "#errors select[name='level']") == "critical"
+    stream = one(page, "#errors [sse-connect]").get("sse-connect")
+    path, _, query = stream.partition("?")
+    assert path == overseer_errors.EVENTS
+    assert {"q=needle", "level=critical"} <= set(query.split("&"))
 
 
 def test_the_services_picker_is_the_logs_one(errors_client: TestClient) -> None:

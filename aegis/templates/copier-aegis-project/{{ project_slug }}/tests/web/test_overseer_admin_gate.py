@@ -13,13 +13,19 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 from starlette.requests import Request
+from starlette.status import WS_1008_POLICY_VIOLATION
+from starlette.websockets import WebSocketDisconnect
 
-from app.components.web_frontend import overseer_access
+from app.components.web_frontend import overseer_access, overseer_container
 from app.components.web_frontend.overseer_access import PUBLIC
 from app.core.config import settings
 from app.models.user import User
 from app.services.auth.deps import get_optional_user, is_admin
+from tests.web.conftest import HX
 from tests.web.overseer import overseer_calls, sign_in, status_with
+
+SERVER = "/overseer/components/backend"
+RESTART = overseer_container.RESTART.format(name="app-redis-1")
 
 
 def _overseer_calls(app: FastAPI) -> list[tuple[str, str]]:
@@ -62,18 +68,6 @@ def test_an_admin_gets_in(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> None
     assert TestClient(app).get("/overseer").status_code == 200
 
 
-def test_signed_out_pages_go_to_login_and_the_rest_is_401(app: FastAPI) -> None:
-    app.dependency_overrides[get_optional_user] = lambda: None
-    client = TestClient(app)
-    page = client.get("/overseer/components/backend", follow_redirects=False)
-    assert page.status_code == 303
-    # Back to the page asked for, once signed in (or renewed).
-    assert (
-        page.headers["location"] == "/overseer/login?next=/overseer/components/backend"
-    )
-    assert client.get("/overseer/events").status_code == 401
-
-
 @pytest.mark.parametrize(
     ("path", "dest", "page"),
     [
@@ -95,22 +89,44 @@ def test_a_page_is_what_the_browser_navigates_to(
 
 
 @pytest.mark.parametrize(
-    "path",
-    ["/overseer/components/backend", "/partials/overseer/runtime/restart/app-redis-1"],
+    ("path", "headers", "status", "to"),
+    [
+        # Back to the page asked for, once signed in (or renewed).
+        (SERVER, {}, 303, f"/overseer/login?next={SERVER}"),
+        ("/overseer/events", {}, 401, None),
+        # A dialog's fragment, never the login page swapped into it.
+        (RESTART, {}, 401, None),
+        # htmx would follow a redirect itself and swap the login page's
+        # (missing) main area into the shell, leaving it blank: a plain 401,
+        # which auth.js answers by renewing the session or signing in whole.
+        (SERVER, HX, 401, None),
+        (RESTART, HX, 401, None),
+    ],
 )
-def test_an_htmx_request_signed_out_takes_the_whole_page_to_login(
-    app: FastAPI, path: str
+def test_signed_out_a_page_goes_to_the_login_and_the_rest_is_401(
+    app: FastAPI, path: str, headers: dict[str, str], status: int, to: str | None
 ) -> None:
-    """A session that ran out mid-page: htmx would follow a redirect itself
-    and swap the login page's (missing) main area into the shell, leaving
-    it blank. A plain 401 instead, which auth.js answers by renewing the
-    session from its refresh cookie, or, past that, signing in whole."""
     app.dependency_overrides[get_optional_user] = lambda: None
-    response = TestClient(app).get(
-        path, headers={"HX-Request": "true"}, follow_redirects=False
-    )
-    assert response.status_code == 401
+    response = TestClient(app).get(path, headers=headers, follow_redirects=False)
+    assert (response.status_code, response.headers.get("location")) == (status, to)
     assert "hx-redirect" not in response.headers
+
+
+@pytest.mark.parametrize("signed_in", [True, False])
+def test_a_live_call_is_an_admins_too(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch, signed_in: bool
+) -> None:
+    """A socket is no route the walk above finds, and has its own gate."""
+    pytest.importorskip("app.components.web_frontend.routes.partials.chat_live")
+    sign_in(app, monkeypatch, status_with(), admin=False)
+    if not signed_in:
+        app.dependency_overrides[get_optional_user] = lambda: None
+    with (
+        pytest.raises(WebSocketDisconnect) as refused,
+        TestClient(app).websocket_connect("/partials/overseer/ai/chat/live/ws"),
+    ):
+        pass
+    assert refused.value.code == WS_1008_POLICY_VIOLATION
 
 
 def test_dev_mode_opens_the_overseer_without_signing_in(
@@ -162,13 +178,3 @@ class TestWhoIsAdmin:
         monkeypatch.setattr(settings, "ADMIN_USER_EMAILS", [])
         assert is_admin(self._user(role="admin"))
         assert not is_admin(self._user(role="user"))
-
-
-def test_a_dialog_is_refused_not_sent_to_the_login(app: FastAPI) -> None:
-    """The Restart confirm is a fragment for a dialog: signed out it is 401,
-    never the login page swapped into the dialog."""
-    from app.components.web_frontend import overseer_container
-
-    url = overseer_container.RESTART.format(name="app-redis-1")
-    response = TestClient(app).get(url, follow_redirects=False)
-    assert response.status_code == 401

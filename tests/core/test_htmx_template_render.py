@@ -230,8 +230,7 @@ def test_what_it_owns() -> None:
         (
             "tests/web",
             "__init__.py conftest.py dom.py test_helpers.py test_render.py "
-            "test_feedback.py test_filters.py test_htmx_config.py "
-            "test_fragment_layout.py",
+            "test_feedback.py test_filters.py test_htmx_config.py",
         ),
     ],
 )

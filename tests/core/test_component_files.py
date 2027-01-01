@@ -13,9 +13,13 @@ from aegis.core.component_files import (
     dependent_files,
     get_component_files,
     get_copier_defaults,
+    get_installed_owned_paths,
     get_template_path,
     is_binary_asset,
 )
+from aegis.core.components import COMPONENTS
+from aegis.core.services import SERVICES
+from tests.core.conftest import minimal_answers
 
 
 class TestIsToolingFile:
@@ -164,6 +168,14 @@ class TestFilesListedUnderTwoGatesNeedBoth:
         files = dependent_files("htmx", answers, expand=True)
 
         assert not [f for f in files if f.endswith("chat_voices.py")]
+
+    @pytest.mark.parametrize("name", sorted({**COMPONENTS, **SERVICES}))
+    def test_adding_a_part_brings_only_what_its_owners_have(self, name: str) -> None:
+        """A page of an option that is off (voice's dialog, the evals') sits
+        in a folder listed whole; init leaves it out, and so does this."""
+        answers = minimal_answers(*COMPONENTS, *SERVICES)
+        added = set(dependent_files(name, answers, expand=True))
+        assert added <= get_installed_owned_paths(answers)
 
 
 def test_the_defaults_are_the_questions_own(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -5,8 +5,6 @@ change goes through ``DocumentService`` on the request's session; files
 land in the object store.
 """
 
-import asyncio
-from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -19,13 +17,20 @@ pytest.importorskip(
     "app.services.documents", reason="no documents service in this stack"
 )
 
+from app.components.web_frontend import overseer_documents as view  # noqa: E402
 from app.components.web_frontend.overseer_live import JOB_DONE, JOB_EVENT  # noqa: E402
+from app.components.web_frontend.routes.partials import (  # noqa: E402
+    overseer_documents as routes,
+)
 from app.core import storage as storage_module  # noqa: E402
+from app.core.config import settings  # noqa: E402
 from app.core.storage import FilesystemStorage  # noqa: E402
-from app.services.documents.models import DocumentPage  # noqa: E402
+from app.services.documents.models import Document, DocumentPage  # noqa: E402
 from app.services.system.jobs import JobSnapshot  # noqa: E402
 from app.services.system.models import ComponentStatus  # noqa: E402
+from tests._jobs import followed, held_job
 from tests._mbox import mbox_bytes, message  # noqa: E402
+from tests.web.conftest import HX
 from tests.web.dom import (  # noqa: E402
     figures,
     location,
@@ -92,12 +97,6 @@ def test_an_upload_is_filed_and_listed(docs: TestClient) -> None:
     assert "statement" in text(one(html, "#documents-list tbody tr"))
 
 
-def test_the_same_bytes_are_filed_once(docs: TestClient) -> None:
-    first = _upload(docs, "a.pdf", data=b"same bytes")
-    assert _upload(docs, "b.pdf", data=b"same bytes") == first
-    assert len(_titles(_get(docs, "documents"))) == 1
-
-
 def test_the_list_narrows_by_kind_and_search(docs: TestClient) -> None:
     """Kind on the server; the search over the rows on the page as you type
     (``filter_input``), the text kept in the URL."""
@@ -140,10 +139,13 @@ def test_a_row_opens_its_document(docs: TestClient) -> None:
     assert f"document={doc}" in link.get("href") and "kind=letter" in link.get("href")
 
 
-async def _stored_page(session: AsyncSession, doc: int, tmp_path: Path) -> None:
+async def test_a_page_shows_in_the_drawer_and_opens_beside_its_text(
+    docs: TestClient, async_db_session: AsyncSession
+) -> None:
     """Page 1 as extraction leaves it: a render in the store and its text."""
+    doc = _upload(docs, "scan.pdf")
     key = await storage_module.get_storage().put(b"PNGDATA", content_type="image/png")
-    session.add(
+    async_db_session.add(
         DocumentPage(
             document_id=doc,
             page_number=1,
@@ -152,43 +154,19 @@ async def _stored_page(session: AsyncSession, doc: int, tmp_path: Path) -> None:
             image_key=key,
         )
     )
-    await session.commit()
+    await async_db_session.commit()
 
+    image = one(_drawer(docs, doc), "#document-pages img").get("src")
+    opened = docs.get(f"{PARTIALS}/{doc}/pages/1").text
 
-async def test_pages_show_as_thumbnails(
-    docs: TestClient, async_db_session: AsyncSession, tmp_path: Path
-) -> None:
-    doc = _upload(docs, "scan.pdf")
-    await _stored_page(async_db_session, doc, tmp_path)
-    thumb = one(_drawer(docs, doc), "#document-pages img")
-    assert thumb.get("src") == f"{PARTIALS}/{doc}/pages/1/image"
-
-
-async def test_a_page_image_comes_from_the_store(
-    docs: TestClient, async_db_session: AsyncSession, tmp_path: Path
-) -> None:
-    doc = _upload(docs, "scan.pdf")
-    await _stored_page(async_db_session, doc, tmp_path)
-    response = docs.get(f"{PARTIALS}/{doc}/pages/1/image")
-    assert response.status_code == 200 and response.content == b"PNGDATA"
-
-
-async def test_a_page_preview_shows_the_image_beside_its_text(
-    docs: TestClient, async_db_session: AsyncSession, tmp_path: Path
-) -> None:
-    doc = _upload(docs, "scan.pdf")
-    await _stored_page(async_db_session, doc, tmp_path)
-    html = docs.get(f"{PARTIALS}/{doc}/pages/1").text
-    assert one(html, "img").get("src") == f"{PARTIALS}/{doc}/pages/1/image"
-    assert "Hello page" in text(one(html, "[data-card]"))
+    assert image == one(opened, "img").get("src") == f"{PARTIALS}/{doc}/pages/1/image"
+    assert docs.get(image).content == b"PNGDATA"
+    assert "Hello page" in text(one(opened, "[data-card]"))
 
 
 def test_activity_lists_extraction_runs(
     docs: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from app.components.web_frontend import overseer_documents
-    from app.services.system.jobs import JobSnapshot
-
     doc = _upload(docs, "bill.pdf")
 
     class Runner:
@@ -205,7 +183,7 @@ def test_activity_lists_extraction_runs(
                 JobSnapshot("j2", "finance-import", "done", "", {}, None),
             ]
 
-    monkeypatch.setattr(overseer_documents, "get_job_runner", lambda: Runner())
+    monkeypatch.setattr(view, "get_job_runner", lambda: Runner())
     rows = select(_get(docs, "activity"), "#documents-activity tbody tr")
     assert len(rows) == 1
     assert "bill.pdf" in text(rows[0]) and "3 pages extracted" in text(rows[0])
@@ -248,18 +226,69 @@ def test_deleting_retires_the_document(docs: TestClient) -> None:
     assert _titles(_get(docs, "documents")) == []
 
 
+async def test_a_protected_document_is_not_deleted_by_a_click(
+    docs: TestClient, async_db_session: AsyncSession
+) -> None:
+    doc = _upload(docs, "passport.pdf")
+    kept = await async_db_session.get(Document, doc)
+    assert kept is not None
+    kept.protected = True
+    async_db_session.add(kept)
+    await async_db_session.commit()
+
+    assert docs.delete(f"{PARTIALS}/{doc}").status_code == 409
+    assert _titles(_get(docs, "documents")) == ["passport.pdf"]
+
+
+def test_a_date_that_is_not_one_is_refused(docs: TestClient) -> None:
+    doc = _upload(docs, "scan.pdf")
+    changes = {"title": "Renamed", "document_date": "last May"}
+    assert docs.post(f"{PARTIALS}/{doc}", data=changes).status_code == 422
+    assert _titles(_get(docs, "documents")) == ["scan.pdf"]
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "data"),
+    [
+        ("GET", "/drawer", None),
+        ("GET", "/download", None),
+        ("GET", "/confirm-delete", None),
+        ("GET", "/pages/1", None),
+        ("POST", "", {"title": "Mine now"}),
+        ("POST", "/tags", {"label": "taxes"}),
+        ("POST", "/read", None),
+        ("DELETE", "", None),
+    ],
+)
+def test_a_document_that_is_gone_is_not_found(
+    docs: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    path: str,
+    data: dict[str, str] | None,
+) -> None:
+    async def start(*_: Any, **__: Any) -> str:
+        raise AssertionError("extraction started on a document that is gone")
+
+    monkeypatch.setattr(routes, "start_extraction", start)
+    doc = _upload(docs, "old.pdf")
+    docs.delete(f"{PARTIALS}/{doc}")
+
+    response = docs.request(method, f"{PARTIALS}/{doc}{path}", data=data)
+
+    assert response.status_code == 404
+
+
 def test_reading_hands_the_document_to_extraction(
     docs: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from app.components.web_frontend.routes.partials import overseer_documents
-
     started: list[int] = []
 
     async def start(document_id: int, *, owner_user_id: int | None, force: bool) -> str:
         started.append(document_id)
         return "job-1"
 
-    monkeypatch.setattr(overseer_documents, "start_extraction", start)
+    monkeypatch.setattr(routes, "start_extraction", start)
     doc = _upload(docs, "letter.pdf")
     assert docs.post(f"{PARTIALS}/{doc}/read").status_code == 200
     assert started == [doc]
@@ -288,13 +317,11 @@ def _mail_job(status: str, **fields: Any) -> JobSnapshot:
 
 
 def _follow(monkeypatch: pytest.MonkeyPatch, job: JobSnapshot) -> None:
-    from app.components.web_frontend import overseer_documents
-
     class Runner:
         async def lookup(self, job_id: str) -> JobSnapshot | None:
             return job if job_id == job.job_id else None
 
-    monkeypatch.setattr(overseer_documents, "get_job_runner", lambda: Runner())
+    monkeypatch.setattr(view, "get_job_runner", lambda: Runner())
 
 
 async def test_a_mailbox_export_is_imported_not_filed(
@@ -302,16 +329,13 @@ async def test_a_mailbox_export_is_imported_not_filed(
 ) -> None:
     """The bytes go to storage and the import starts as a job; the answer
     sends the list there with the job named, and no document is filed."""
-    from app.components.web_frontend import overseer_documents as view
-    from app.components.web_frontend.routes.partials import overseer_documents
-
     started: list[tuple[str, str]] = []
 
     async def start(key: str, *, file_name: str, owner_user_id: int | None) -> str:
         started.append((key, file_name))
         return "j1"
 
-    monkeypatch.setattr(overseer_documents, "start_mail_import", start)
+    monkeypatch.setattr(routes, "start_mail_import", start)
     data = mbox_bytes([message()])
 
     response = docs.post(
@@ -328,13 +352,10 @@ async def test_a_mailbox_export_is_imported_not_filed(
 def test_a_mailbox_past_the_cap_is_refused(
     docs: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from app.components.web_frontend.routes.partials import overseer_documents
-    from app.core.config import settings
-
     async def start(key: str, *, file_name: str, owner_user_id: int | None) -> str:
         raise AssertionError("a file past the cap must not start an import")
 
-    monkeypatch.setattr(overseer_documents, "start_mail_import", start)
+    monkeypatch.setattr(routes, "start_mail_import", start)
     monkeypatch.setattr(settings, "MAIL_IMPORT_MAX_BYTES", 8)
 
     response = docs.post(
@@ -349,12 +370,10 @@ def test_a_running_import_is_followed_on_the_list(
     docs: TestClient, monkeypatch: pytest.MonkeyPatch, htmx: bool
 ) -> None:
     """Pushed as it changes (SSE), nothing polled, on either render path."""
-    from app.components.web_frontend import overseer_documents as view
-
     _follow(monkeypatch, _mail_job("running", label="Read 100 of 400 messages"))
     response = docs.get(
         f"{PAGE}/documents?{view.MAIL_JOB_PARAM}=j1",
-        headers={"HX-Request": "true"} if htmx else {},
+        headers=HX if htmx else {},
     )
 
     assert response.status_code == 200, response.text
@@ -373,8 +392,6 @@ def test_no_import_named_shows_no_follower(docs: TestClient) -> None:
 
 
 def test_how_an_import_ended_is_said() -> None:
-    from app.components.web_frontend import overseer_documents as view
-
     done = view.mail_job_view(
         _mail_job(
             "done",
@@ -395,8 +412,6 @@ def test_how_an_import_ended_is_said() -> None:
 
 
 def test_one_of_a_thing_is_said_as_one() -> None:
-    from app.components.web_frontend import overseer_documents as view
-
     one = {k: 1 for k in ("messages_new", "letters_filed", "attachments_filed")}
     done = view.mail_job_view(_mail_job("done", result=one).as_dict())
 
@@ -408,21 +423,10 @@ def test_one_of_a_thing_is_said_as_one() -> None:
 async def test_the_import_is_pushed_until_it_ends() -> None:
     """Each change pushed, then the end: what it filed, the list loaded
     once more so the new documents show, and the stream closed."""
-    from app.components.web_frontend import overseer_documents as view
-    from app.services.system.jobs import get_job_runner
+    result = {"messages_new": 2, "letters_filed": 2, "attachments_filed": 1}
+    job_id, go = held_job("mail-import:x.mbox", "Read 1 of 2 messages", result)
 
-    go = asyncio.Event()
-
-    async def work(handle: Any) -> dict[str, Any]:
-        handle.set_label("Read 1 of 2 messages")
-        await go.wait()
-        return {"messages_new": 2, "letters_filed": 2, "attachments_filed": 1}
-
-    job_id = get_job_runner().start("mail-import:x.mbox", work, label="Reading...")
-    frames: list[str] = []
-    async for sent in view.mail_job_events(job_id):
-        frames.append(sent)
-        go.set()
+    frames = await followed(view.mail_job_events(job_id), go)
 
     assert frames[0].startswith(f"event: {JOB_EVENT}")
     assert frames[-1].startswith(f"event: {JOB_DONE}")

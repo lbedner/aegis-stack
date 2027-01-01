@@ -33,6 +33,13 @@ def persisted(backend_key: str) -> Callable[[Mapping[str, Any]], bool]:
     )
 
 
+def on_pydantic_ai(answers: Mapping[str, Any]) -> bool:
+    """Whether the AI runs on Pydantic AI, as it does unless told: LangChain
+    does not install the package."""
+    framework = answers.get(AnswerKeys.AI_FRAMEWORK, AIFrameworks.PYDANTIC_AI)
+    return framework == AIFrameworks.PYDANTIC_AI
+
+
 def backend_database(backend: str) -> list[str]:
     """The database a persistent backend (the scheduler's, AI storage)
     keeps its rows in; memory brings none."""
@@ -236,8 +243,8 @@ def evals_rule(answers: Mapping[str, Any]) -> str | None:
     rows, which the memory backend has nowhere to put."""
     if not answer_on(answers, AnswerKeys.AI_EVALS):
         return None
-    framework = answers.get(AnswerKeys.AI_FRAMEWORK, AIFrameworks.PYDANTIC_AI)
-    if framework != AIFrameworks.PYDANTIC_AI:
+    if not on_pydantic_ai(answers):
+        framework = answers[AnswerKeys.AI_FRAMEWORK]
         return t("validation.evals_needs_pydantic_ai", framework=framework)
     if not persisted(AnswerKeys.AI_BACKEND)(answers):
         return t("validation.evals_needs_database")

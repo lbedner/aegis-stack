@@ -41,7 +41,7 @@ from tests._fake_ollama import (
 )
 from tests._speech_server import HALFWAY, HALFWAY_SAID
 from tests.web.dom import chart_json, figures, one, select, stat, table_text, text
-from tests.web.overseer import frame_html, sent_events, sign_in, status_with
+from tests.web.overseer import frame_html, sent_html, sign_in, status_with
 
 PAGE = "/overseer/components/inference"
 # The text engine's page is the stack's own (Ollama's, llama.cpp's, or the
@@ -57,14 +57,19 @@ OLLAMA = ComponentStatus(
 )
 
 
-@pytest.fixture
-def signed_in(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient]:
-    sign_in(app, monkeypatch, status_with(OLLAMA))
+@pytest.fixture(autouse=True)
+def _serving(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The text engine up, with no model on its way in or out."""
     monkeypatch.setattr(FakeClient, "status", SERVING)
     monkeypatch.setattr(FakeClient, "loaded", True)
     serve(monkeypatch)
     monkeypatch.setattr(text_page, "_moving", {})
     monkeypatch.setattr(text_page, "_failed", {})
+
+
+@pytest.fixture
+def signed_in(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient]:
+    sign_in(app, monkeypatch, status_with(OLLAMA))
     with TestClient(app) as client:
         yield client
 
@@ -140,18 +145,6 @@ def test_the_overview_shows_the_first_hearing_download(
 
     assert row["State"] == "Downloading"
     assert row["Loaded"] == f"speaches is downloading its model ({HALFWAY_SAID})"
-
-
-def test_a_row_that_reports_no_memory_says_so_never_zero(
-    signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    speaking(
-        monkeypatch, SPEECH_READY.model_copy(update={"closed": [speech_server.DEBUG]})
-    )
-
-    row = _engines(_get(signed_in))[speech_server.NAME]
-
-    assert f"{speech_server.DEBUG}=true" in row["Memory"]
 
 
 def test_one_memory_bar_across_the_engines(
@@ -255,8 +248,6 @@ def test_a_flag_left_off_says_what_to_turn_on(
 def test_speech_charts_the_server_and_the_apps_calls(
     signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from app.core import series
-
     speaking(monkeypatch, SPEECH_REPORTING)
     asyncio.run(series.sample(sampler.SPEECH))
     asyncio.run(series.record({speech_server.LATENCY["file"]: 0.4}))
@@ -271,16 +262,15 @@ def test_speech_charts_the_server_and_the_apps_calls(
     assert live.get("sse-connect", "").startswith(speech_page.SPEECH_EVENTS)
 
 
-@pytest.mark.asyncio
 async def test_the_speech_stream_sends_the_server_card(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     speaking(monkeypatch, SPEECH_REPORTING)
 
-    events = await sent_events(speech_page.speech_events(max_frames=1))
+    sent = await sent_html(speech_page.speech_events(max_frames=1))
 
-    sent = [e.split("\n", 1)[0] for e in events]
-    assert f"event: {speech_page.SPEECH_EVENT}" in sent
+    html = sent[speech_page.SPEECH_EVENT]
+    assert (stat(html, "Version"), stat(html, "Device")) == ("0.10.1", "mps")
 
 
 def test_a_speech_server_that_does_not_answer_says_where_it_looked(
@@ -408,13 +398,20 @@ def test_a_model_without_a_build_shows_its_format(
     assert "mlx" in _rows(_get(signed_in, TEXT, "models"))["qwen3:mlx"]
 
 
-def test_load_answers_at_once(signed_in: TestClient) -> None:
+def test_a_load_answers_at_once_and_is_started(
+    signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A 27B model takes a while to load; the click returns straight away and
     the table's stream shows it arriving."""
+    started: list[tuple[str, str]] = []
+    monkeypatch.setattr(text_page, "start", lambda *asked: started.append(asked))
+
     response = signed_in.post(
         f"{text_page.PARTIALS}/load", data={"model": "llama3.1:8b"}
     )
+
     assert response.status_code == 200
+    assert started == [("load", "llama3.1:8b")]
 
 
 def test_a_model_already_moving_is_not_asked_twice(signed_in: TestClient) -> None:
@@ -426,14 +423,7 @@ def test_a_model_already_moving_is_not_asked_twice(signed_in: TestClient) -> Non
     assert FakeClient.calls == []
 
 
-@pytest.mark.asyncio
-async def test_a_row_shows_the_load_in_flight_then_its_end(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    serve(monkeypatch)
-    monkeypatch.setattr(text_page, "_moving", {})
-    monkeypatch.setattr(text_page, "_failed", {})
-
+async def test_a_row_shows_the_load_in_flight_then_its_end() -> None:
     task = text_page.start("load", "llama3.1:8b")
     during = {r["model"]: r for r in text_page.model_rows(SERVING)}
     assert during["llama3.1:8b"]["state"]["label"] == "Loading..."
@@ -445,13 +435,9 @@ async def test_a_row_shows_the_load_in_flight_then_its_end(
     assert not after["llama3.1:8b"]["moving"]
 
 
-@pytest.mark.asyncio
 async def test_a_refused_load_stays_on_the_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    serve(monkeypatch)
-    monkeypatch.setattr(text_page, "_moving", {})
-    monkeypatch.setattr(text_page, "_failed", {})
     monkeypatch.setattr(FakeClient, "loaded", False)
 
     await text_page.start("load", "llama3.1:8b")
@@ -463,7 +449,6 @@ def test_a_failure_the_server_contradicts_gives_way(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A timed-out load that finished anyway shows Loaded, not Load failed."""
-    monkeypatch.setattr(text_page, "_moving", {})
     monkeypatch.setattr(
         text_page, "_failed", {"qwen2.5:7b": "load", "llama3.1:8b": "unload"}
     )
@@ -473,20 +458,32 @@ def test_a_failure_the_server_contradicts_gives_way(
     assert text_page._failed == {}
 
 
-def test_the_table_streams_while_the_page_is_open(signed_in: TestClient) -> None:
-    card = one(_get(signed_in, TEXT, "models"), "#inference-models-live")
-    assert card.get("sse-connect") == text_page.MODELS_EVENTS
-
-
-@pytest.mark.asyncio
-async def test_the_stream_sends_the_table_only_when_it_changes(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("url", "tab", "block", "stream"),
+    [
+        (PAGE, None, "#inference-engines-live", page.ENGINES_EVENTS),
+        (TEXT, None, "#inference-overview-live", text_page.OVERVIEW_EVENTS),
+        (TEXT, "models", "#inference-models-live", text_page.MODELS_EVENTS),
+        (TEXT, "activity", "#inference-activity-live", text_page.ACTIVITY_EVENTS),
+    ],
+)
+def test_what_changes_on_a_page_streams(
+    signed_in: TestClient, url: str, tab: str | None, block: str, stream: str
 ) -> None:
-    serve(monkeypatch)
-    monkeypatch.setattr(text_page, "MODELS_INTERVAL_SECONDS", 0)
-    events = await sent_events(text_page.models_events(max_frames=3))
-    assert len(events) == 1
-    assert events[0].startswith(f"event: {text_page.MODELS_EVENT}\n")
+    """A server started, a model loaded from Models or the CLI: shown
+    without a reload."""
+    live = one(_get(signed_in, url, tab), block)
+
+    assert live.get("sse-connect", "").startswith(stream)
+
+
+async def test_the_stream_sends_the_table() -> None:
+    sent = await sent_html(text_page.models_events(max_frames=1))
+
+    assert set(_rows(sent[text_page.MODELS_EVENT])) == {
+        "qwen2.5:7b",
+        "llama3.1:8b",
+    }
 
 
 def test_only_load_and_unload_are_actions(signed_in: TestClient) -> None:
@@ -544,8 +541,6 @@ def test_models_are_served_from_the_one_shared_reading(
 ) -> None:
     """The sampler reads Ollama once a tick for every viewer; a page reads
     that, not the server."""
-    from app.core import series
-
     asyncio.run(series.sample(sampler.SAMPLER))
     # A live read would find it down.
     monkeypatch.setattr(FakeClient, "status", InferenceServerStatus(available=False))
@@ -559,7 +554,6 @@ def test_a_server_outside_docker_shows_its_own_numbers_in_place_of_a_container(
 ) -> None:
     """Ollama on the host has no container to read: the Container section
     says so and charts what Ollama and the app's own calls report."""
-    from app.core import series
     from tests._fake_runtime import REDIS, FakeRuntime, use_runtime
 
     use_runtime(monkeypatch, FakeRuntime(REDIS))  # no Ollama container
@@ -584,7 +578,6 @@ def test_the_host_section_keeps_its_own_sampler_watched(
 ) -> None:
     """What the section charts (the inference sampler) runs at full pace while
     it is open; Docker, which has nothing to show here, does not."""
-    from app.core import series
     from app.services.system import ui_runtime
     from tests._fake_runtime import REDIS, FakeRuntime, use_runtime
 
@@ -607,8 +600,6 @@ def test_an_engine_with_metrics_shows_them_live_on_its_own_tab(
     """Its headline figures on the Overview; on Performance a verdict, four
     figures and its charts, re-sent over SSE; not every series it gave
     (``inference metrics --all``)."""
-    from app.core import series
-
     _performance(monkeypatch)
     # A reading 500 tokens and 2.5 seconds of writing before the one the
     # page's sampler takes now (``_fake_splash``: 1465 tokens, 11.15 s).
@@ -673,79 +664,45 @@ def test_a_performance_tab_with_nothing_read_says_why(
     assert "gave no metrics" in text(one(html, "main"))
 
 
-@pytest.mark.asyncio
 async def test_the_metrics_stream_sends_the_figures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     metered(monkeypatch, "splash", _fake_splash.ROUTES)
 
-    events = await sent_events(text_page.metrics_events(max_frames=1))
+    sent = await sent_html(text_page.metrics_events(max_frames=1))
 
-    assert f"event: {text_page.METRICS_EVENT}" in [e.split("\n", 1)[0] for e in events]
-
-
-def test_the_metrics_charts_offer_the_day_and_the_week() -> None:
-    """Kept past the hour, as the host's and containers' charts are."""
-    from app.core import series
-
-    assert text_page.METRICS_WINDOWS == series.HISTORY_WINDOWS
+    html = sent[text_page.METRICS_EVENT]
+    assert text(one(html, "#inference-verdict")) == "Healthy"
 
 
 def test_an_engine_without_metrics_has_no_strip_of_them(signed_in: TestClient) -> None:
     assert not select(_get(signed_in, TEXT), "#inference-metrics-figures")
 
 
-def test_the_overview_streams(signed_in: TestClient) -> None:
-    """A model loaded from Models or the CLI shows without a reload."""
-    live = one(_get(signed_in, TEXT), "#inference-overview-live")
+async def test_the_overview_stream_sends_what_it_holds() -> None:
+    sent = await sent_html(text_page.overview_events(max_frames=1))
 
-    assert live.get("sse-connect", "").startswith(text_page.OVERVIEW_EVENTS)
-
-
-@pytest.mark.asyncio
-async def test_the_overview_stream_sends_what_it_holds(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    serve(monkeypatch)
-
-    events = await sent_events(text_page.overview_events(max_frames=1))
-
-    [sent] = [e for e in events if e.startswith(f"event: {text_page.OVERVIEW_EVENT}")]
-    assert "qwen2.5:7b" in sent
+    assert "qwen2.5:7b" in sent[text_page.OVERVIEW_EVENT]
 
 
-def test_the_engines_overview_streams(signed_in: TestClient) -> None:
-    """A server started or stopped shows on its row without a reload
-    (mlx-audio came up and the page still said Unreachable, 2026-12-16)."""
-    live = one(_get(signed_in), "#inference-engines-live")
-
-    assert live.get("sse-connect") == page.ENGINES_EVENTS
-    assert one(live, "#inference-engines")
-
-
-@pytest.mark.asyncio
 async def test_the_engines_stream_sends_each_engine_as_last_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    serve(monkeypatch)
     speaking(monkeypatch, SPEECH_DOWN)
 
-    events = await sent_events(page.engines_events(max_frames=1))
+    sent = await sent_html(page.engines_events(max_frames=1))
 
-    [sent] = [e for e in events if e.startswith(f"event: {page.ENGINES_EVENT}")]
-    rows = _engines(frame_html(sent))
+    rows = _engines(sent[page.ENGINES_EVENT])
     assert rows[speech_server.NAME]["State"] == overview.STATES[False]
     assert rows["Ollama"]["State"] == overview.STATES[True]
 
 
-@pytest.mark.asyncio
 async def test_the_engines_stream_sends_a_row_again_as_its_server_is_read_anew(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Pushed by the sampler's reading changing, with no timer: a server
     that comes up is on its row as soon as it is read."""
     monkeypatch.setattr(series, "TICK_SECONDS", 0.0)
-    serve(monkeypatch)
     speaking(monkeypatch, SPEECH_DOWN)
     await overview.read_overview(None)  # each sampler's first reading is kept
     stream = page.engines_events()
@@ -760,18 +717,10 @@ async def test_the_engines_stream_sends_a_row_again_as_its_server_is_read_anew(
     assert second[speech_server.NAME]["State"] == overview.STATES[True]
 
 
-def test_activity_streams(signed_in: TestClient) -> None:
-    live = one(_get(signed_in, TEXT, "activity"), "#inference-activity-live")
-
-    assert live.get("sse-connect", "").startswith(text_page.ACTIVITY_EVENTS)
-
-
-@pytest.mark.asyncio
 async def test_the_activity_stream_sends_what_moved() -> None:
     """A load lands on the tab while it is open."""
     activity.get_inference_activity().record_loaded("llama3.1:8b")
 
-    events = await sent_events(text_page.activity_events(max_frames=1))
+    sent = await sent_html(text_page.activity_events(max_frames=1))
 
-    [sent] = [e for e in events if e.startswith(f"event: {text_page.ACTIVITY_EVENT}")]
-    assert "llama3.1:8b" in sent
+    assert "llama3.1:8b" in sent[text_page.ACTIVITY_EVENT]

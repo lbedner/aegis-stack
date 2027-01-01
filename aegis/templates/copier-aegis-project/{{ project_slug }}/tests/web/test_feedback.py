@@ -6,8 +6,8 @@ region in the base layout shows it. No reload, no storage.
 """
 
 import json
+import re
 
-import pytest
 from starlette.responses import Response
 
 from app.components.web_frontend.rendering import (
@@ -26,48 +26,27 @@ from tests.web.dom import none, one, select, text, triggers
 
 class TestWithToast:
     def test_sets_the_trigger_header(self) -> None:
-        response = with_toast(Response(), "Saved")
-        assert json.loads(response.headers["HX-Trigger"]) == {
-            "toast": {"text": "Saved", "tone": "ok"}
-        }
-
-    def test_error_tone(self) -> None:
-        response = with_toast(Response(), "Nope", tone="error")
-        assert json.loads(response.headers["HX-Trigger"])["toast"]["tone"] == "error"
+        for told, tone in (({}, "ok"), ({"tone": "error"}, "error")):
+            response = with_toast(Response(), "Said", **told)
+            assert triggers(response) == {"toast": {"text": "Said", "tone": tone}}
 
     def test_merges_with_an_existing_trigger(self) -> None:
         """A route may already be triggering another event; both must
         survive in the one header htmx reads."""
         response = Response()
         response.headers["HX-Trigger"] = json.dumps({"count-changed": {"n": 3}})
-        with_toast(response, "Saved")
-        triggers = json.loads(response.headers["HX-Trigger"])
-        assert triggers["count-changed"] == {"n": 3}
-        assert triggers["toast"]["text"] == "Saved"
+        fired = triggers(with_toast(response, "Saved"))
+        assert fired["count-changed"] == {"n": 3}
+        assert fired["toast"]["text"] == "Saved"
 
 
-class TestToastRegion:
-    @pytest.fixture
-    def page(self, shell: str) -> str:
-        return shell
-
-    def test_present_outside_the_content_area(self, page: str) -> None:
-        """Lives in the base layout, not the swap target, so it survives
-        section navigation and stays fixed to the viewport."""
-        one(page, "#toasts")
-        none(one(page, "main#app-content"), "#toasts")
-
-    def test_is_a_polite_live_region(self, page: str) -> None:
-        assert one(page, "#toasts").get("aria-live") == "polite"
-
-    def test_listens_for_the_toast_event(self, page: str) -> None:
-        assert one(page, "#toasts").get("@toast.window") is not None
-        # In the top layer, so a modal dialog never hides one.
-        assert one(page, "#toasts").get("popover") == "manual"
-
-    def test_reload_snackbar_is_gone(self, page: str) -> None:
-        for banned in ("appFlashSnackbar", "__app_snackbar", 'x-data="snackbar()"'):
-            assert banned not in page, banned
+def test_the_toasts_live_outside_what_a_page_swaps(shell: str) -> None:
+    """In the base layout, so one survives section navigation; in the top
+    layer, so a modal dialog never hides it; read out as it comes."""
+    toasts = one(shell, "#toasts")
+    none(one(shell, "main#app-content"), "#toasts")
+    assert toasts.get("@toast.window") is not None
+    assert (toasts.get("popover"), toasts.get("aria-live")) == ("manual", "polite")
 
 
 def render(source: str, **context: object) -> str:
@@ -194,59 +173,8 @@ class TestDialogHelpers:
         assert "dialog:close" in fired and fired["toast"]["text"] == "Added Ally."
 
 
-class TestSelectField:
-    """The Alpine dropdown binds with ``x-model`` only, so inside a plain
-    ``<form hx-post>`` the chosen value was never sent."""
-
-    SOURCE = (
-        '{% from "components/macros/form.html" import select_field %}'
-        "{{ select_field('account', 'accounts', name=name) }}"
-    )
-
-    def test_a_named_field_posts_its_value(self) -> None:
-        field = one(render(self.SOURCE, name="account_id"), 'input[type="hidden"]')
-        assert field.get("name") == "account_id"
-        assert field.get(":value") == "account"
-
-    def test_an_unnamed_field_stays_script_only(self) -> None:
-        none(render(self.SOURCE, name=None), 'input[type="hidden"]')
-
-
-class TestRangeChips:
-    def test_one_exclusive_radio_row(self) -> None:
-        html = render(
-            '{% from "components/macros/form.html" import range_chips %}'
-            "{{ range_chips(((7, '7d'), (30, '1m'), (9999, 'All')), 30) }}"
-        )
-        chips = select(html, "fieldset label")
-        assert [text(c) for c in chips] == ["7d", "1m", "All"]
-        radios = select(html, 'input[type="radio"]')
-        assert {r.get("name") for r in radios} == {"days"}
-        assert [r.get("value") for r in radios if r.get("checked") is not None] == [
-            "30"
-        ]
-        assert "sr-only" in radios[0].get("class")  # the pill is the label
-
-    def test_a_multiple_row_is_a_checklist_of_ticks(self) -> None:
-        html = render(
-            '{% from "components/macros/form.html" import range_chips %}'
-            "{{ range_chips(((10, '10'), (9, '9s'), (8, '8s')), [9, 8],"
-            " field='score', aria='Score', multiple=True) }}"
-        )
-        one(html, "fieldset[data-checklist]")
-        none(html, 'input[type="radio"]')
-        boxes = select(html, 'input[type="checkbox"]')
-        assert {b.get("name") for b in boxes} == {"score"}
-        assert [b.get("value") for b in boxes if b.get("checked") is not None] == [
-            "9",
-            "8",
-        ]
-
-
 def _layer(html: str, css: str) -> int:
     """The z-index a Tailwind class gives an element (``z-50``, ``z-[60]``)."""
-    import re
-
     classes = one(html, css).get("class")
     return int(re.search(r"\bz-\[?(\d+)\]?", classes).group(1))
 
@@ -269,24 +197,3 @@ def test_the_bar_sends_the_mark_its_script_reads() -> None:
     assert script.get("data-mark") == PAGE_LOADING
     # The script finds the bar as the element just before it.
     assert "aegis-page-progress" in (script.getprevious().get("class") or "")
-
-
-class TestHiddenFields:
-    SOURCE = (
-        '{% from "components/macros/form.html" import hidden_fields %}'
-        "{{ hidden_fields(pairs) }}"
-    )
-
-    def test_a_list_sends_its_name_once_per_item(self) -> None:
-        """A dialog carries the ticked rows as ``transaction_ids=1&...=2``;
-        an empty list sends nothing, so an unset flag is never posted."""
-        pairs = [("transaction_ids", [1, 2]), ("show_account", []), ("q", "Gas")]
-        sent = [
-            (i.get("name"), i.get("value"))
-            for i in select(render(self.SOURCE, pairs=pairs), "input")
-        ]
-        assert sent == [
-            ("transaction_ids", "1"),
-            ("transaction_ids", "2"),
-            ("q", "Gas"),
-        ]

@@ -305,4 +305,4 @@ if (typeof document !== 'undefined') {
   window.addEventListener('pagehide', flush);
 }
 
-if (typeof module !== 'undefined') module.exports = { load, seeded };
+if (typeof module !== 'undefined') module.exports = { load, keep, seeded };

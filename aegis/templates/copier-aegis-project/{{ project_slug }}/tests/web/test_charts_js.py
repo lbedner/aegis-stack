@@ -6,8 +6,7 @@ a generic macro must not read jobs per hour as dollars.
 
 import json
 from pathlib import Path
-
-import pytest
+from typing import Any
 
 from tests.test_formatting import CHART_FORMATS
 from tests.web.node import STORAGE, call, run
@@ -15,17 +14,18 @@ from tests.web.node import STORAGE, call, run
 CHARTS_JS = Path("app/components/web_frontend/static/js/charts.js")
 
 
-def _format(value: float, fmt: str | None) -> object:
-    return call(CHARTS_JS, f"c.formatValue({value}, {json.dumps(fmt)})")
+def _js(expression: str) -> Any:
+    return call(CHARTS_JS, expression)
 
 
-@pytest.mark.parametrize(("value", "fmt", "expected"), CHART_FORMATS)
-def test_a_value_reads_the_same_in_the_browser(
-    value: float, fmt: str | None, expected: str
-) -> None:
+def test_a_value_reads_the_same_in_the_browser() -> None:
     """Chart.js formats its own ticks, so the browser keeps a twin of
     ``format_value``; both are held to one table (``CHART_FORMATS``)."""
-    assert _format(value, fmt) == expected
+    asked = json.dumps([[value, fmt] for value, fmt, _ in CHART_FORMATS])
+    said = _js(f"{asked}.map(([value, fmt]) => c.formatValue(value, fmt))")
+    assert dict(zip(map(str, CHART_FORMATS), said, strict=True)) == {
+        str(row): row[2] for row in CHART_FORMATS
+    }
 
 
 REFRESH = """
@@ -56,37 +56,67 @@ def test_a_chart_whose_data_arrives_again_updates_in_place() -> None:
     }
 
 
+# A live time chart holding ``DATASETS``, its data arriving again as ``DATA``.
 TIME_REFRESH = """
 const c = require(CHARTS_JS);
 const empty = { hidden: false };
 const canvas = { dataset: { chart: 'line' }, parentElement: { querySelector: () => (
   { classList: { toggle: (c, on) => { empty.hidden = on; } } }) } };
 let mode = 'unset';
-const kept = { x: 2000, y: 2 };
-const points = [{ x: 1000, y: 1 }, kept];
-// The newest bucket fills as the tick goes on: its point moves, not a new one.
-const chart = { data: { datasets: [{ label: 'a', data: points }] },
-                options: { scales: { x: {} } },
+const datasets = DATASETS;
+const points = datasets[0].data, newest = points[points.length - 1];
+const chart = { data: { datasets }, options: { scales: { x: {} } },
                 update: (m) => { mode = m ?? null; } };
+global.getComputedStyle = () => ({ getPropertyValue: () => '0 0 0' });
 global.document = { querySelector: () => canvas };
 const Chart = { getChart: () => chart };
-const script = { id: 'chart-x-data', textContent: JSON.stringify(
-  { labels: [2000, 3000], series: [{ label: 'a', values: [2.5, 5] }], x: 'time',
-    window: [1500, 3500], points: 2 }) };
-c.refresh(Chart, script);
-const data = chart.data.datasets[0].data;
-console.log(JSON.stringify({ same_array: data === points, kept: data[0] === kept,
-  data, window: [chart.options.scales.x.min, chart.options.scales.x.max], mode,
-  empty_hidden: empty.hidden }));
+c.refresh(Chart, { id: 'chart-x-data', textContent: JSON.stringify(DATA) });
+const now = chart.data.datasets;
+console.log(JSON.stringify({ label: now[0].label, data: now[0].data,
+  same_array: now[0].data === points, kept: now[0].data.includes(newest),
+  guide: now[1]?.data ?? null, mode, empty_hidden: empty.hidden,
+  window: [chart.options.scales.x.min, chart.options.scales.x.max] }));
 """
+LEVEL = {"value": 9, "tone": "warn"}
+
+
+def _points(*pairs: tuple[int, float]) -> list[dict[str, float]]:
+    return [{"x": x, "y": y} for x, y in pairs]
+
+
+def _refreshed(
+    held: list[dict[str, float]],
+    guide: list[dict[str, float]] | None = None,
+    label: str = "a",
+    **data: Any,
+) -> dict[str, Any]:
+    """The chart after its data came again: two ticks, over ``data``."""
+    drawn: list[dict[str, Any]] = [{"label": "a", "data": held}]
+    if guide:
+        drawn.append({"guide": True, "data": guide})
+    sent = {
+        "labels": [2000, 3000],
+        "series": [{"label": label, "values": [2.5, 5]}],
+        "x": "time",
+        "window": [1500, 3500],
+        "points": 2,
+    }
+    script = TIME_REFRESH.replace("DATASETS", json.dumps(drawn)).replace(
+        "DATA)", json.dumps(sent | data) + ")"
+    )
+    return run(script, CHARTS_JS=CHARTS_JS)
 
 
 def test_a_time_chart_slides_on_to_its_new_points() -> None:
     """Real time: the oldest point leaves and the new one joins the same
     array, so every other point (and a hovered tooltip) stays put. Drawn
     without animation: a tick moves the line under a pixel, and an animated
-    new point swoops in from the axis, so the line's end redraws itself."""
-    assert run(TIME_REFRESH, CHARTS_JS=CHARTS_JS) == {
+    new point swoops in from the axis, so the line's end redraws itself.
+    The newest bucket fills as the tick goes on: its point moves, not a new
+    one beside it."""
+    assert _refreshed(_points((1000, 1), (2000, 2))) == {
+        "label": "a",
+        "guide": None,
         "same_array": True,
         "kept": True,
         "data": [{"x": 2000, "y": 2.5}, {"x": 3000, "y": 5}],
@@ -107,95 +137,74 @@ def test_time_ticks_land_on_the_clock() -> None:
     assert len(call(CHARTS_JS, f"c.timeTicks({start}, {start + 3_600_000})")) == 6
 
 
-def test_byte_axes_step_in_round_units() -> None:
-    """18.6 GB tops out on 5 GB steps, not 0.2 GB ones."""
-    gb = 1024**3
-    assert call(CHARTS_JS, f"c.byteStep({18.6 * gb})") == 5 * gb
-    assert call(CHARTS_JS, f"c.byteStep({300 * 1024**2})") == 50 * 1024**2
-
-
-def test_a_byte_axis_under_one_byte_steps_by_one() -> None:
-    """A quiet disk (0.3 B/s): ticks at 0 and 1 B/s, not ten that all read
-    "0 B/s"."""
-    assert call(CHARTS_JS, "c.byteStep(0.3)") == 1
-
-
-GUIDE_REFRESH = (
-    TIME_REFRESH.replace(
-        "data: { datasets: [{ label: 'a', data: points }] }",
-        "data: { datasets: [{ label: 'a', data: points },"
-        " { guide: true, data: [{ x: 1000, y: 9 }, { x: 3000, y: 9 }] }] }",
-    )
-    .replace(
-        "window: [1500, 3500], points: 2 }",
-        "window: [1500, 3500], points: 2, thresholds: [{ value: 9, tone: 'warn' }] }",
-    )
-    .replace(
-        "console.log(JSON.stringify({ same_array",
-        "console.log(JSON.stringify({ guide: chart.data.datasets[1].data, same_array",
-    )
-)
-
-
 def test_a_threshold_spans_the_window_as_it_moves() -> None:
     """A threshold is a level across the whole window: when the window
     moves on, the guide follows, and the series still slide."""
-    found = run(GUIDE_REFRESH, CHARTS_JS=CHARTS_JS)
-    assert found["guide"] == [{"x": 1500, "y": 9}, {"x": 3500, "y": 9}]
+    found = _refreshed(
+        _points((1000, 1), (2000, 2)), _points((1000, 9), (3000, 9)), thresholds=[LEVEL]
+    )
+    assert found["guide"] == _points((1500, 9), (3500, 9))
     assert found["same_array"] is True
-
-
-DELTA_REFRESH = (
-    TIME_REFRESH.replace(
-        "const points = [{ x: 1000, y: 1 }, kept];",
-        "const points = [{ x: 500, y: 1 }, { x: 1000, y: 8 }, kept];",
-    )
-    .replace(
-        "data: { datasets: [{ label: 'a', data: points }] }",
-        "data: { datasets: [{ label: 'a', data: points },"
-        " { guide: true, data: [{ x: 500, y: 12 }, { x: 2000, y: 12 }] }] }",
-    )
-    .replace(
-        "window: [1500, 3500], points: 2 }",
-        "window: [900, 3000], points: 3, thresholds: [{ value: 12, tone: 'warn' }] }",
-    )
-    .replace(
-        "console.log(JSON.stringify({ same_array",
-        "console.log(JSON.stringify({ guide: chart.data.datasets[1].data, same_array",
-    )
-)
 
 
 def test_a_frame_of_new_points_keeps_the_rest_of_the_window() -> None:
     """A tick sends only the newest points: the chart keeps what it has back
     to the window's start, and its guides go by everything it shows (the
     alert at 12 stays in reach of the 8 earlier on)."""
-    found = run(DELTA_REFRESH, CHARTS_JS=CHARTS_JS)
-    assert found["data"] == [
-        {"x": 1000, "y": 8},
-        {"x": 2000, "y": 2.5},
-        {"x": 3000, "y": 5},
-    ]
-    assert found["guide"] == [{"x": 900, "y": 12}, {"x": 3000, "y": 12}]
-
-
-RENAMED_REFRESH = (
-    "global.getComputedStyle = () => ({ getPropertyValue: () => '0 0 0' });\n"
-    + TIME_REFRESH.replace(
-        "series: [{ label: 'a', values: [2.5, 5] }]",
-        "series: [{ label: 'b', values: [2.5, 5] }]",
-    ).replace(
-        "console.log(JSON.stringify({ same_array",
-        "console.log(JSON.stringify({ label: chart.data.datasets[0].label, same_array",
+    found = _refreshed(
+        _points((500, 1), (1000, 8), (2000, 2)),
+        _points((500, 12), (2000, 12)),
+        window=[900, 3000],
+        points=3,
+        thresholds=[LEVEL | {"value": 12}],
     )
-)
+    assert found["data"] == _points((1000, 8), (2000, 2.5), (3000, 5))
+    assert found["guide"] == _points((900, 12), (3000, 12))
 
 
 def test_a_chart_whose_lines_are_renamed_is_drawn_again() -> None:
     """The server sends a chart whole when its lines change (a container
     replaced by one of another name), and the page redraws it by the same
     rule: the names, not only how many."""
-    assert run(RENAMED_REFRESH, CHARTS_JS=CHARTS_JS)["label"] == "b"
+    assert _refreshed(_points((1000, 1), (2000, 2)), label="b")["label"] == "b"
+
+
+GB = 1024**3
+LEGEND = "{datasets: [{label: 'Spent', data: [3, 2]}, {label: 'Limit', guide: true}]}"
+AXES = "{x: 'labels', y: 'values'}"
+
+
+LAID_OUT: dict[str, object] = {
+    # A byte axis steps in round units: 18.6 GB on 5 GB steps, and a
+    # quiet disk (0.3 B/s) at 0 and 1 B/s, not ten that all read "0 B/s".
+    f"c.byteStep({18.6 * GB})": 5 * GB,
+    f"c.byteStep({300 * 1024**2})": 50 * 1024**2,
+    "c.byteStep(0.3)": 1,
+    # A bar's height is its value, so it measures from zero (190 and 199
+    # MB drew one bar as nothing); a time chart too; a line by labels
+    # keeps the range its values span.
+    "c.fromZero('bar', {})": True,
+    "c.fromZero('line', {x: 'time'})": True,
+    "c.fromZero('line', {})": False,
+    # A doughnut's legend items carry ``index``, not ``datasetIndex``:
+    # reading a guide flag off no dataset threw, and the chart stayed
+    # blank. A guide line is still left out.
+    f"c.legendShows({{text: 'Voice', index: 0}}, {LEGEND})": True,
+    f"c.legendShows({{text: 'Spent', datasetIndex: 0}}, {LEGEND})": True,
+    f"c.legendShows({{text: 'Limit', datasetIndex: 1}}, {LEGEND})": False,
+    # Beside it a legend squeezes a phone's doughnut to nothing.
+    "c.legendPosition('doughnut', 360)": "bottom",
+    "c.legendPosition('doughnut', 800)": "right",
+    "c.legendPosition('bar', 360)": "top",
+    # Laid flat (a service's load cost): the values along the bottom.
+    f"c.oriented({{horizontal: true}}, {AXES})": {"x": "values", "y": "labels"},
+    f"c.oriented({{}}, {AXES})": {"x": "labels", "y": "values"},
+}
+
+
+def test_how_a_chart_is_laid_out() -> None:
+    said = _js(f"[{', '.join(LAID_OUT)}]")
+    assert dict(zip(LAID_OUT, said, strict=True)) == LAID_OUT
 
 
 STACKED = """
@@ -219,54 +228,6 @@ def test_a_stacked_chart_fills_each_line_on_the_one_below() -> None:
     assert (server["color"], server["fill"]) == ("--aegis-chart-3", "origin")
     assert (cache["color"], cache["fill"]) == ("--aegis-chart-6", "-1")
     assert host["fill"] is False and host["dash"] and host["stack"] == "dashed"
-
-
-LEGEND = """
-const c = require(CHARTS_JS);
-const data = { datasets: [{ label: 'Spent', data: [3, 2] }, { label: 'Limit', guide: true }] };
-console.log(JSON.stringify({
-  slice: c.legendShows({ text: 'Voice', index: 0 }, data),
-  line: c.legendShows({ text: 'Spent', datasetIndex: 0 }, data),
-  guide: c.legendShows({ text: 'Limit', datasetIndex: 1 }, data),
-  phone: c.legendPosition('doughnut', 360),
-  wide: c.legendPosition('doughnut', 800),
-  bar: c.legendPosition('bar', 360),
-}));
-"""
-
-
-def test_a_doughnut_legend_names_its_slices() -> None:
-    """A doughnut's legend items carry ``index``, not ``datasetIndex``:
-    reading a guide flag off ``datasets[undefined]`` threw, and the chart
-    (a pie card) stayed blank. A guide line is still left out. Beside the
-    chart a legend squeezes a phone's doughnut to nothing, so there it goes
-    below."""
-    assert run(LEGEND, CHARTS_JS=CHARTS_JS) == {
-        "slice": True,
-        "line": True,
-        "guide": False,
-        "phone": "bottom",
-        "wide": "right",
-        "bar": "top",
-    }
-
-
-ZERO = """
-const c = require(CHARTS_JS);
-console.log(JSON.stringify({
-  bar: c.fromZero('bar', {}),
-  time: c.fromZero('line', { x: 'time' }),
-  line: c.fromZero('line', {}),
-}));
-"""
-
-
-def test_a_bar_measures_from_zero() -> None:
-    """A bar's height is its value: two workers at 190 and 199 MB drew one
-    bar as nothing beside the other when the axis started at 190
-    (2026-10-24). A time chart measures from zero too; a line by labels
-    keeps the range its values span."""
-    assert run(ZERO, CHARTS_JS=CHARTS_JS) == {"bar": True, "time": True, "line": False}
 
 
 HIDDEN = (
@@ -300,23 +261,6 @@ def test_a_legend_toggle_survives_a_redraw() -> None:
         "kept": [True, False],
         "other": [False, True],
         "blocked": [False, True],
-    }
-
-
-ORIENTED = """
-const c = require(CHARTS_JS);
-const axes = { x: 'labels', y: 'values' };
-console.log(JSON.stringify({ flat: c.oriented({ horizontal: true }, axes),
-  upright: c.oriented({}, axes) }));
-"""
-
-
-def test_a_horizontal_chart_lays_its_values_along_the_bottom() -> None:
-    """``"horizontal": true`` (a service's load cost): a bar a row, its
-    label on the left, the values' axis (and its format) along the bottom."""
-    assert run(ORIENTED, CHARTS_JS=CHARTS_JS) == {
-        "flat": {"x": "values", "y": "labels"},
-        "upright": {"x": "labels", "y": "values"},
     }
 
 

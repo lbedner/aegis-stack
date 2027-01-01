@@ -28,11 +28,14 @@ from app.services.meetings.models import (
     NoteItem,
     Notes,
 )
-from app.services.meetings.service import MeetingsService
+from app.services.meetings.service import MeetingsService, email_of
 from tests._meetings import (
     MEET,
+    OTHER,
     STANDUP,
+    THEIRS,
     Calendar,
+    a_meeting,
     at,
     ended,
     hold_the_bot,
@@ -40,10 +43,9 @@ from tests._meetings import (
     parts_are,
 )
 from tests._session import statements
+from tests.web.conftest import HX
 from tests.web.dom import location, none, one, select, text
 from tests.web.overseer import page_html
-
-HX = {"HX-Request": "true"}
 
 
 @pytest.fixture
@@ -191,17 +193,19 @@ async def test_what_the_bot_did_on_meets_page_shows_with_what_it_saw(
     assert [t.get("data-tone") for t in select(steps, "[data-tone]")] == ["error"]
 
 
-async def test_picking_who_i_am_changes_my_items(
+async def test_picking_who_i_am_changes_my_items_and_only_them(
     authenticated_client: TestClient, finished: Callable[..., Any]
 ) -> None:
     meeting_id, _ = await finished(me=None)
+    url = f"/meetings/{meeting_id}"
 
+    form = one(page_html(authenticated_client, url), "#my-items form")
     html = _ok(
-        authenticated_client.post(
-            f"/meetings/{meeting_id}/me", data={"name": "Ada"}, headers=HX
-        )
+        authenticated_client.post(form.get("hx-post"), data={"name": "Ada"}, headers=HX)
     )
 
+    # The rest of the page stays where it is.
+    assert form.get("hx-target") == form.get("hx-select") == "#my-items"
     assert "Write the docs" in text(one(html, "#my-items"))
     assert "Book the room" not in text(one(html, "#my-items"))
 
@@ -354,22 +358,35 @@ async def test_the_transcript_is_quick_to_get_up_and_down(
     ]
 
 
-async def test_picking_who_i_am_redraws_only_my_items(
-    authenticated_client: TestClient, finished: Callable[..., Any]
-) -> None:
-    """The page stays where it is."""
-    meeting_id, _ = await finished(me=None)
-
-    form = one(
-        page_html(authenticated_client, f"/meetings/{meeting_id}"), "#my-items form"
-    )
-
-    assert form.get("hx-target") == "#my-items"
-    assert form.get("hx-select") == "#my-items"
-
-
 def test_an_unknown_meeting_is_not_found(authenticated_client: TestClient) -> None:
     assert authenticated_client.get("/meetings/987654").status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", ""),
+        ("GET", "/body"),
+        ("GET", "/events?since=0"),
+        ("POST", "/leave"),
+        ("POST", "/me"),
+        ("POST", "/notes"),
+    ],
+)
+async def test_someone_elses_meeting_is_not_found(
+    authenticated_client: TestClient,
+    async_db_session: AsyncSession,
+    acting_owner_user_id: int | None,
+    method: str,
+    path: str,
+) -> None:
+    if acting_owner_user_id is None:
+        pytest.skip("nobody signs in: every meeting is the install's")
+    meeting_id = await a_meeting(async_db_session, THEIRS)
+
+    answer = authenticated_client.request(method, f"/meetings/{meeting_id}{path}")
+
+    assert answer.status_code == 404
 
 
 def test_the_navbar_links_the_page(authenticated_client: TestClient) -> None:
@@ -384,8 +401,14 @@ async def test_the_page_has_the_calendar_of_the_meetings_i_am_invited_to(
 ) -> None:
     """A month of the agents' calendars in my time zone, moved a month at a
     time: every meeting on them without auth, else the invites I am on
-    (this one is Dana's and Leo's)."""
-    calendar = Calendar(monkeypatch, STANDUP)
+    alone (the standup is Dana's and Leo's)."""
+    me = await email_of(async_db_session, acting_owner_user_id)
+    mine = (
+        STANDUP.replace("standup@", "review@")
+        .replace("SUMMARY:Standup", "SUMMARY:Review")
+        .replace(MEET, OTHER)
+    ) + f"ATTENDEE:mailto:{me or 'someone@example.com'}\n"
+    calendar = Calendar(monkeypatch, STANDUP, mine)
     await read_calendars(async_db_session, calendar.read, at(18, 0))
     authenticated_client.cookies.set(TZ_COOKIE, "America/New_York")
 
@@ -394,9 +417,10 @@ async def test_the_page_has_the_calendar_of_the_meetings_i_am_invited_to(
     days = select(html, "#meetings-calendar [data-day]")
     assert len(days) == 35
     entries = select(html, '#meetings-calendar [data-day="2026-10-19"] [data-entry]')
-    assert len(entries) == (1 if acting_owner_user_id is None else 0)
-    if entries:
-        assert "09:00" in text(entries[0])
+    shown = {"Standup", "Review"} if acting_owner_user_id is None else {"Review"}
+    said = " ".join(map(text, entries))
+    assert {name for name in ("Standup", "Review") if name in said} == shown
+    assert all("09:00" in text(entry) for entry in entries)
     [later] = select(html, "#meetings-calendar a[data-month-later]")
     assert "month=2026-11" in (later.get("href") or "")
 
@@ -546,7 +570,7 @@ async def test_the_card_she_draws_shows_in_her_answer(
     from app.components.web_frontend.routes import meetings as page
     from app.core.db import get_async_session
     from app.services.meetings.models import LineAbout
-    from tests.web.test_chat_cards import PAYLOADS
+    from tests.web.cards import PAYLOADS
 
     async with get_async_session() as session:
         card = chat_card.ChatCard(

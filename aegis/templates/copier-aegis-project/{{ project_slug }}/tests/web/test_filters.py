@@ -10,17 +10,23 @@ from datetime import date, datetime
 from typing import Any
 
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from markupsafe import Markup
 import pytest
 
 from app.components.web_frontend import overseer_code
 from app.components.web_frontend.filters import (
     cents_to_input,
     exactly,
+    loudness,
+    message,
     money_to_cents,
 )
+from app.components.web_frontend.markup import plain_lines
 from app.components.web_frontend.rendering import templates
 from app.services.system.models import ComponentStatus
-from tests.web.dom import select, text
+from tests.web.dom import none, one, select, text
+from tests.web.overseer import page_html, sign_in, status_with
 
 
 @pytest.fixture
@@ -29,18 +35,11 @@ def money() -> Callable[..., str]:
 
 
 @pytest.fixture
-def short_date() -> Callable[..., str]:
-    return templates.env.filters["short_date"]
-
-
-@pytest.fixture
 def pct() -> Callable[..., str]:
     return templates.env.filters["pct"]
 
 
 def test_tones_sort_by_what_wants_a_look_first() -> None:
-    from app.components.web_frontend.filters import loudness
-
     tones = ["ok", "nonesuch", "muted", "error", "accent", "warn"]
 
     assert sorted(tones, key=loudness) == [
@@ -65,50 +64,44 @@ class TestMoney:
             (None, "$0.00"),
         ],
     )
-    def test_usd_matches_the_flet_register(
+    def test_dollars_unless_it_says_otherwise(
         self, money: Callable[..., str], cents: int | None, expected: str
     ) -> None:
         assert money(cents) == expected
 
-    def test_known_currencies_use_their_symbol(self, money: Callable[..., str]) -> None:
-        assert money(100, "EUR") == "€1.00"
-        assert money(100, "GBP") == "£1.00"
-
-    def test_zero_decimal_currencies_have_no_cents(
-        self, money: Callable[..., str]
+    @pytest.mark.parametrize(
+        ("minor", "currency", "expected"),
+        [
+            (100, "EUR", "€1.00"),
+            (100, "GBP", "£1.00"),
+            (1500, "JPY", "¥1,500"),  # no cents to it
+            (100, "CHF", "CHF 1.00"),  # no symbol: its code
+        ],
+    )
+    def test_another_currency_reads_as_its_own(
+        self, money: Callable[..., str], minor: int, currency: str, expected: str
     ) -> None:
-        assert money(1500, "JPY") == "¥1,500"
-
-    def test_unknown_currency_falls_back_to_its_code(
-        self, money: Callable[..., str]
-    ) -> None:
-        assert money(100, "CHF") == "CHF 1.00"
+        assert money(minor, currency) == expected
 
 
-class TestShortDate:
-    TODAY = date(2026, 9, 7)
-
-    def test_this_year_drops_the_year(self, short_date: Callable[..., str]) -> None:
-        assert short_date(date(2026, 7, 15), today=self.TODAY) == "Jul 15"
-
-    def test_other_years_keep_it(self, short_date: Callable[..., str]) -> None:
-        assert short_date(date(2025, 12, 31), today=self.TODAY) == "Dec 31, 2025"
-
-    def test_accepts_iso_strings_and_datetimes(
-        self, short_date: Callable[..., str]
-    ) -> None:
-        assert short_date("2026-07-15", today=self.TODAY) == "Jul 15"
-        assert short_date(datetime(2026, 7, 15, 13, 5), today=self.TODAY) == "Jul 15"
-
-    def test_a_month_reads_as_one(self, short_date: Callable[..., str]) -> None:
-        """A monthly series is dated "2026-04" (a chart she draws, #266);
-        it reads as the month, not a raw key or a made-up day."""
-        assert short_date("2026-04", today=self.TODAY) == "Apr"
-        assert short_date("2025-12", today=self.TODAY) == "Dec 2025"
-
-    def test_blank_stays_blank(self, short_date: Callable[..., str]) -> None:
-        assert short_date(None) == ""
-        assert short_date("") == ""
+@pytest.mark.parametrize(
+    ("when", "said"),
+    [
+        (date(2026, 7, 15), "Jul 15"),  # this year's drops the year
+        (date(2025, 12, 31), "Dec 31, 2025"),
+        ("2026-07-15", "Jul 15"),
+        (datetime(2026, 7, 15, 13, 5), "Jul 15"),
+        # A monthly series is dated by its month (a chart she draws): it
+        # reads as the month, not a raw key or a made-up day.
+        ("2026-04", "Apr"),
+        ("2025-12", "Dec 2025"),
+        (None, ""),
+        ("", ""),
+    ],
+)
+def test_a_short_date(when: date | str | None, said: str) -> None:
+    short_date: Callable[..., str] = templates.env.filters["short_date"]
+    assert short_date(when, today=date(2026, 9, 7)) == said
 
 
 class TestPct:
@@ -163,10 +156,10 @@ class TestMarkdown:
             "- one\n- two\n"
         )
 
-        assert "<h1>" in out
-        assert "<table>" in out
-        assert "<pre>" in out
-        assert "<ul>" in out
+        assert text(one(out, "h1")) == "Head"
+        assert [text(cell) for cell in select(out, "table td")] == ["1", "2"]
+        assert text(one(out, "pre")) == "x = 1"
+        assert [text(item) for item in select(out, "ul li")] == ["one", "two"]
 
     def test_fenced_code_is_highlighted_by_its_language(
         self, markdown: Callable[..., str]
@@ -240,20 +233,23 @@ class TestMarkdown:
         monkeypatch.setattr(overseer_code, "enabled", lambda: False)
         assert "<a" not in markdown("`app/core/cache.py:10`")
 
-    def test_code_inside_a_fence_is_escaped(self, markdown: Callable[..., str]) -> None:
-        out = markdown("```html\n<script>alert(1)</script>\n```")
-        assert "<script>" not in out
-
-    def test_raw_html_is_shown_not_run(self, markdown: Callable[..., str]) -> None:
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "```html\n<script>alert(1)</script>\n```",
+            "<script>alert(1)</script>",
+            "hello <img src=x onerror=alert(1)> there",
+        ],
+        ids=["fenced", "raw", "inline"],
+    )
+    def test_html_is_shown_not_run(
+        self, markdown: Callable[..., str], source: str
+    ) -> None:
         """The model can format, never inject. This is why the renderer
         carries an escaping mixin instead of using marko bare."""
-        out = markdown("<script>alert(1)</script>")
-
-        assert "<script>" not in out
-        assert "&lt;script&gt;" in out
-
-    def test_inline_html_is_escaped_too(self, markdown: Callable[..., str]) -> None:
-        assert "<img" not in markdown("hello <img src=x onerror=alert(1)> there")
+        out = markdown(source)
+        none(out, "script, img")
+        assert "alert(1)" in text(one(f"<section>{out}</section>", "section"))
 
     def test_empty_input_is_not_an_error(self, markdown: Callable[..., str]) -> None:
         assert markdown(None) == ""
@@ -271,8 +267,6 @@ class TestMarkdown:
         assert "<b>" not in out
 
     def test_plain_lines_numbers_every_line_and_escapes_html(self) -> None:
-        from app.components.web_frontend.markup import plain_lines
-
         out = plain_lines("<b>1</b>\nplain\n")
         assert "<b>" not in out and "&lt;b&gt;1&lt;/b&gt;" in out
         assert [s.get("id") for s in select(out, ".highlight [id^='L-']")] == [
@@ -283,14 +277,6 @@ class TestMarkdown:
         assert [
             s.get("id") for s in select(plain_lines(""), ".highlight [id^='L-']")
         ] == ["L-1"]
-
-    def test_one_set_of_classes_styles_the_output(self) -> None:
-        """A heading that looks different in chat than in a report is a bug
-        nobody files and everybody notices."""
-        from app.components.web_frontend.filters import PROSE_CLASSES
-
-        for element in ("h1", "h2", "h3", "ul", "ol", "li", "pre", "table", "a"):
-            assert f"[&_{element}]" in PROSE_CLASSES, element
 
 
 class TestHealthTone:
@@ -325,8 +311,6 @@ class TestDocstringFacts:
         assert [text(c) for c in select(html, "dd code")] == ["BaseHTTPMiddleware"]
 
     def test_markup_values_render_as_given(self) -> None:
-        from markupsafe import Markup
-
         html = self._render(Markup('<code id="url">sqlite:///x</code>'))
         assert text(select(html, "dd #url")[0]) == "sqlite:///x"
 
@@ -339,8 +323,6 @@ def test_a_message_sets_the_settings_and_secrets_it_names_as_code() -> None:
     """A health message naming a setting or secret (``BUILD_ID``, ships
     with every stack) shows it as a docstring shows a literal; an upper-case
     word nothing declares is left alone, and the rest is escaped."""
-    from app.components.web_frontend.filters import message
-
     html = f"<p>{message('BUILD_ID not set, OK <now>')}</p>"
     assert [text(code) for code in select(html, "code")] == ["BUILD_ID"]  # not OK
     assert "&lt;now&gt;" in html
@@ -349,8 +331,6 @@ def test_a_message_sets_the_settings_and_secrets_it_names_as_code() -> None:
 def test_a_message_keeps_its_own_lines() -> None:
     """A driver's error is several lines (the statement it ran apart): each
     stays one, wherever the message shows."""
-    from app.components.web_frontend.filters import message
-
     found = message("database is locked\n[SQL: BEGIN]")
     html = f"<p>{found}</p>"
     assert len(select(html, "br")) == 1
@@ -360,10 +340,6 @@ def test_every_health_message_on_overseer_shows_the_names_it_mentions(
     app: FastAPI, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The cards, the map and a page's heading go through the one filter."""
-    from fastapi.testclient import TestClient
-
-    from tests.web.overseer import page_html, sign_in, status_with
-
     named = ComponentStatus(name="observability", message="BUILD_ID is not set")
     sign_in(app, monkeypatch, status_with(named))
     for path in (

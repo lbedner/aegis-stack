@@ -9,13 +9,13 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.components.web_frontend import overseer_meetings
 from app.services.meetings.domains.accounts.service import DEFAULT_AGENT
 from tests._meetings import docs_meeting
+from tests.web.conftest import HX
 from tests.web.dom import none, one, text
 from tests.web.dom import select as select_all
 from tests.web.overseer import MEETINGS, overseer_with, page_html
 
 PARTIALS = overseer_meetings.PARTIALS
 AGENTS = f"{overseer_meetings.PAGE}/agents"
-HX = {"HX-Request": "true"}
 
 overseer = overseer_with(services=[MEETINGS])
 

@@ -15,9 +15,9 @@ from typing import Any
 
 import yaml
 
-from ..constants import AIFrameworks, AnswerKeys
+from ..constants import AnswerKeys
 from .option_spec import answer_on
-from .stack_rules import persisted
+from .stack_rules import on_pydantic_ai, persisted
 
 # Constants
 PROJECT_SLUG_PLACEHOLDER = "{{ project_slug }}"
@@ -312,32 +312,18 @@ def dependent_files(
 
     specs = {**SERVICES, **COMPONENTS}
     key = AnswerKeys.include_key(component)
-    paths = [
-        path
-        for name, spec in specs.items()
-        if name != component and answers.get(AnswerKeys.include_key(name))
-        for path in (spec.files.extras or {}).get(key, [])
-        if _other_gates_hold(spec, key, path, answers)
-    ]
-    return _expand_directories_to_files(paths) if expand else paths
-
-
-def _other_gates_hold(spec: Any, key: str, path: str, answers: dict[str, Any]) -> bool:
-    """Whether every *other* gate on ``path`` is also enabled.
-
-    A spec may list one file under two answer keys, meaning it needs both:
-    deploy's off-site copy sits under ``include_database`` and
-    ``include_scheduler``, since it is the scheduled backup sent onwards;
-    ai's voice partials under ``include_htmx`` and ``ai_voice``.
-    Honouring only the group that brought the file in wrote ``offsite.py``
-    into a deploy stack with no scheduler, where the backup module it
-    imports renders empty (aegis issue #1873).
-    """
-    for group, files in (spec.files.extras or {}).items():
-        gates_this = group != key and path in files
-        if gates_this and not group_on(group, answers):
-            return False
-    return True
+    found: list[str] = []
+    for name, spec in specs.items():
+        if name == component or not answers.get(AnswerKeys.include_key(name)):
+            continue
+        paths = (spec.files.extras or {}).get(key, [])
+        if expand and paths:
+            # What another gate leaves out stays out: a file listed under two,
+            # or inside a folder listed whole.
+            has = set(get_component_files(name, answers=answers))
+            paths = [f for f in _expand_directories_to_files(paths) if f in has]
+        found += paths
+    return found
 
 
 # What a part keeps in a database: off on its memory backend.
@@ -345,16 +331,17 @@ AI_PERSISTENCE = "ai_persistence"
 SCHEDULER_PERSISTENCE = "scheduler_persistence"
 # What a live call runs through (``_holds_calls``).
 AI_LIVE_CALLS = "ai_live_calls"
+# What imports ``pydantic_ai``, which LangChain does not install.
+AI_PYDANTIC = "ai_pydantic"
 
 
 def _holds_calls(answers: Mapping[str, Any]) -> bool:
     """A live call is a Pydantic AI realtime session, on engines and voice
     profiles that are rows: LangChain builds no agent to run one."""
-    framework = answers.get(AnswerKeys.AI_FRAMEWORK, AIFrameworks.PYDANTIC_AI)
     return (
-        answer_on(answers, AnswerKeys.AI_VOICE)
+        on_pydantic_ai(answers)
+        and answer_on(answers, AnswerKeys.AI_VOICE)
         and persisted(AnswerKeys.AI_BACKEND)(answers)
-        and framework == AIFrameworks.PYDANTIC_AI
     )
 
 
@@ -362,6 +349,7 @@ def _holds_calls(answers: Mapping[str, Any]) -> bool:
 DERIVED_GATES: dict[str, Callable[[Mapping[str, Any]], bool]] = {
     AI_PERSISTENCE: persisted(AnswerKeys.AI_BACKEND),
     AI_LIVE_CALLS: _holds_calls,
+    AI_PYDANTIC: on_pydantic_ai,
     SCHEDULER_PERSISTENCE: persisted(AnswerKeys.SCHEDULER_BACKEND),
 }
 

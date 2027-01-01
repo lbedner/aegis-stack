@@ -21,7 +21,7 @@ from app.core.runtime import (
     parse_log_line,
 )
 from app.core.time import utcnow
-from app.services.system import health_probes, load_cost, ui_runtime
+from app.services.system import health_probes, hosting, load_cost, ui_runtime
 from app.services.system.models import ComponentStatus, LoadCosts
 
 MiB = 2**20
@@ -246,3 +246,18 @@ def worker_status(
         metadata=meta,
         sub_components={"queues": group},
     )
+
+
+def off_cloud(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No cloud's metadata service answers: the app is on this machine."""
+
+    async def local() -> dict[str, Any]:
+        return {
+            "key": None,
+            "name": "Local",
+            "logo": None,
+            "facts": [],
+            "console": None,
+        }
+
+    monkeypatch.setattr(hosting, "running_on", local)

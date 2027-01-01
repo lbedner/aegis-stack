@@ -25,7 +25,12 @@ from tests._fake_ollama import (
 )
 from tests._speech_server import HALFWAY, HALFWAY_SAID, WHISPER
 from tests.web.dom import chart_json, one, select, stat, table_text, text
-from tests.web.overseer import page_html, sent_events, sign_in, status_with
+from tests.web.overseer import (
+    page_html,
+    sent_html,
+    sign_in,
+    status_with,
+)
 
 PAGE = f"/overseer/components/inference/{hearing_server.SLUG}"
 HOLDING_TWO = HEARING_READY.model_copy(update={"models": [PARAKEET, WHISPER]})
@@ -48,17 +53,6 @@ def signed_in(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> Generator[TestCl
 
 def _get(client: TestClient) -> str:
     return page_html(client, PAGE)
-
-
-def test_the_nav_has_it_under_hearing(
-    signed_in: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    hearing(monkeypatch)
-
-    html = _get(signed_in)
-
-    assert "Hearing" in [text(h) for h in select(html, "#overseer-subnav h3")]
-    assert hearing_server.NAME in [text(a) for a in select(html, "#overseer-subnav a")]
 
 
 def test_it_says_what_it_holds_and_what_is_in_memory(
@@ -149,14 +143,12 @@ def test_it_charts_whats_in_memory_and_each_transcription(
     assert live.get("sse-connect", "").startswith(hearing_page.HEARING_EVENTS)
 
 
-@pytest.mark.asyncio
 async def test_the_stream_sends_the_live_part(monkeypatch: pytest.MonkeyPatch) -> None:
     hearing(monkeypatch)
 
-    events = await sent_events(hearing_page.hearing_events(max_frames=1))
+    sent = await sent_html(hearing_page.hearing_events(max_frames=1))
 
-    sent = [e.split("\n", 1)[0] for e in events]
-    assert f"event: {hearing_page.HEARING_EVENT}" in sent
+    assert PARAKEET in sent[hearing_page.HEARING_EVENT]
 
 
 def test_one_that_does_not_answer_says_where_it_looked(

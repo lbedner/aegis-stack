@@ -2,24 +2,18 @@
 newest first, and one with its hops; admins only, open on a stack without
 auth, as every operator route is. Its own reads are not kept."""
 
-from collections.abc import AsyncIterator
-
 from fastapi.testclient import TestClient
-import pytest
 
-from app.core import edges, replays
+from app.core import edges
 from app.core.replays import Hop
+from tests import _replays
 from tests._audit import as_admin, as_stranger
 from tests._replays import kept
 
 URL = "/api/v1/requests"
 
 
-@pytest.fixture(autouse=True)
-async def fresh() -> AsyncIterator[None]:
-    await replays.reset()
-    yield
-    await replays.reset()
+fresh = _replays.fresh
 
 
 async def _served(path: str, route: str, *hops: Hop) -> str:

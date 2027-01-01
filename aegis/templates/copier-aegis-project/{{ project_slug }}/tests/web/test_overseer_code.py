@@ -19,10 +19,12 @@ from app.core.config import settings
 from app.core.constants import AppEnv
 from app.services.system.models import ComponentStatus
 from tests._files import write_tree
+from tests.web.conftest import HX
 from tests.web.dom import none, one, select, text
 from tests.web.overseer import CACHE, page_html, reported_only, sign_in, status_with
 
 PAGE = "/overseer/code"
+SYMBOL = overseer_code.SYMBOL
 HIDDEN = "SECRET_KEY=hunter2"
 # A project: its source, and what the tree never shows.
 FILES = {
@@ -185,9 +187,7 @@ def test_a_click_in_the_tree_swaps_only_the_file(client: TestClient) -> None:
     assert link.get("href") == with_query(PAGE, file="app/main.py")
     assert link.get("hx-target") == link.get("hx-select") == "#code-file"
     # The swap is the file alone: the tree is not walked into the answer.
-    swap = client.get(
-        link.get("href"), headers={"HX-Request": "true", "HX-Target": "code-file"}
-    ).text
+    swap = client.get(link.get("href"), headers=HX | {"HX-Target": "code-file"}).text
     one(swap, "#code-file .highlight")
     none(swap, "[data-code-tree]")
 
@@ -205,6 +205,21 @@ def test_only_what_the_tree_shows_can_be_opened(
     assert HIDDEN not in html
 
 
+@pytest.mark.parametrize(
+    "source",
+    [b"x = 1\n" * (overseer_code.MAX_BYTES // 6 + 1), b"caf\xe9 = 1\n"],
+    ids=["too large", "not UTF-8"],
+)
+def test_a_file_nobody_reads_here_says_so(
+    client: TestClient, project: Path, source: bytes
+) -> None:
+    """Listed in the tree, opened as one it cannot show."""
+    (project / "app" / "odd.py").write_bytes(source)
+    html = page_html(client, f"{PAGE}?file=app/odd.py")
+    assert "app/odd.py" in _tree(html)
+    one(html, "#code-file [data-code-missing]")
+
+
 def test_a_link_out_of_the_project_is_not_followed(
     client: TestClient, project: Path
 ) -> None:
@@ -215,23 +230,35 @@ def test_a_link_out_of_the_project_is_not_followed(
     assert HIDDEN not in html
 
 
+@pytest.mark.parametrize(
+    ("env", "turned_on", "there"),
+    [
+        (AppEnv.PROD, False, False),
+        (AppEnv.PROD, True, True),
+        # What the rest of the app reads as dev (``settings.is_dev``).
+        ("local", False, True),
+    ],
+)
 def test_off_outside_dev_until_it_is_turned_on(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    env: str,
+    turned_on: bool,
+    there: bool,
 ) -> None:
-    """The source is a map of the app: outside dev, an admin turns it on."""
-    monkeypatch.setattr(settings, "APP_ENV", AppEnv.PROD)
-    none(page_html(client, "/overseer"), f'#overseer-nav a[href="{PAGE}"]')
-    assert client.get(PAGE).status_code == 404
-    monkeypatch.setattr(settings, "OVERSEER_CODE_ENABLED", True)
-    one(page_html(client, "/overseer"), f'#overseer-nav a[href="{PAGE}"]')
+    """The source is a map of the app: outside dev, an admin turns it on.
+    Off, its page, its link and its names are all gone."""
+    monkeypatch.setattr(settings, "APP_ENV", env)
+    monkeypatch.setattr(settings, "OVERSEER_CODE_ENABLED", turned_on)
+    monkeypatch.setattr(settings, "AUTH_ENABLED", True)  # see ``exposure``
+    status = 200 if there else 404
 
+    links = select(page_html(client, "/overseer"), f'#overseer-nav a[href="{PAGE}"]')
+    symbol = with_query(SYMBOL, file="app/main.py", line="5", col="11")
 
-def test_dev_by_any_of_its_names(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """What the rest of the app reads as dev (``settings.is_dev``)."""
-    monkeypatch.setattr(settings, "APP_ENV", "local")
-    one(page_html(client, "/overseer"), f'#overseer-nav a[href="{PAGE}"]')
+    assert len(links) == there
+    assert client.get(PAGE).status_code == status
+    assert client.get(symbol).status_code == status
 
 
 # A service's files, spread over the project, and the cache's (whose page,
@@ -311,7 +338,12 @@ SYMBOLS = {
         "    return os.sep\n"
     ),
 }
-SYMBOL = overseer_code.SYMBOL
+
+
+@pytest.fixture
+def symbols(project: Path) -> Path:
+    write_tree(project, SYMBOLS)
+    return project
 
 
 def _symbol(client: TestClient, path: str, line: int, col: int) -> str:
@@ -320,12 +352,10 @@ def _symbol(client: TestClient, path: str, line: int, col: int) -> str:
     )
 
 
-def test_a_name_leads_to_its_definition_and_every_use(
-    client: TestClient, project: Path
-) -> None:
+@pytest.mark.usefixtures("symbols")
+def test_a_name_leads_to_its_definition_and_every_use(client: TestClient) -> None:
     """Click ``put`` where it is called: where it is defined, and each line
     that names it, imported or through its module."""
-    write_tree(project, SYMBOLS)
     html = _symbol(client, "app/services/use.py", 7, 4)
     defined = one(html, "[data-symbol-definition] a")
     assert defined.get("href") == overseer_code.line_url("app/core/store.py", 1)
@@ -346,27 +376,25 @@ def test_a_name_leads_to_its_definition_and_every_use(
     assert len(select(from_def, "[data-symbol-references] a")) == 4
 
 
-def test_a_module_name_leads_to_its_file(client: TestClient, project: Path) -> None:
-    write_tree(project, SYMBOLS)
+@pytest.mark.usefixtures("symbols")
+def test_a_module_name_leads_to_its_file(client: TestClient) -> None:
     html = _symbol(client, "app/services/use.py", 2, 5)
     link = one(html, "[data-symbol-definition] a")
     assert link.get("href") == overseer_code.line_url("app/core/store.py", 1)
 
 
-def test_a_name_from_outside_the_project_says_so(
-    client: TestClient, project: Path
-) -> None:
-    write_tree(project, SYMBOLS)
+@pytest.mark.usefixtures("symbols")
+def test_a_name_from_outside_the_project_says_so(client: TestClient) -> None:
     html = _symbol(client, "app/services/use.py", 9, 11)
     none(html, "[data-symbol-definition] a")
     one(html, "[data-symbol-outside]")
 
 
-def test_a_python_file_offers_its_names(client: TestClient, project: Path) -> None:
+@pytest.mark.usefixtures("symbols")
+def test_a_python_file_offers_its_names(client: TestClient) -> None:
     """Its names can be clicked (``app.js`` asks where the click was), the
     answer peeking beside the name, not in the drawer; a file that is not
     Python has none to offer."""
-    write_tree(project, SYMBOLS)
     pane = one(page_html(client, f"{PAGE}?file=app/services/use.py"), "#code-file")
     assert pane.get("data-code-symbol") == with_query(
         SYMBOL, file="app/services/use.py"
@@ -387,7 +415,7 @@ def test_opening_the_page_warms_the_index_and_a_swap_does_not(
     assert started == [True]
     client.get(
         with_query(PAGE, file="app/main.py"),
-        headers={"HX-Request": "true", "HX-Target": overseer_code.PANE},
+        headers=HX | {"HX-Target": overseer_code.PANE},
     )
     assert started == [True]
 
@@ -409,12 +437,12 @@ async def test_a_warm_up_cut_short_starts_again(
     await again
 
 
+@pytest.mark.usefixtures("symbols")
 def test_a_click_after_warming_reads_nothing(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, project: Path
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The first click's every-use look-up reads the whole source: warming
     has read it already."""
-    write_tree(project, SYMBOLS)
     overseer_code.warm()
 
     def unread(*_: object, **__: object) -> str:
@@ -423,15 +451,6 @@ def test_a_click_after_warming_reads_nothing(
     monkeypatch.setattr(Path, "read_text", unread)
     html = _symbol(client, "app/services/use.py", 7, 4)
     assert len(select(html, "[data-symbol-references] a")) == 4
-
-
-def test_no_symbol_while_code_is_off(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, project: Path
-) -> None:
-    write_tree(project, SYMBOLS)
-    monkeypatch.setattr(settings, "APP_ENV", AppEnv.PROD)
-    url = with_query(SYMBOL, file="app/services/use.py", line="7", col="4")
-    assert client.get(url).status_code == 404
 
 
 def test_a_module_opens_as_its_file_or_its_package(
@@ -501,7 +520,7 @@ async def test_highlighting_a_file_does_not_block_other_requests(
         slow = asyncio.create_task(
             http.get(
                 f"{PAGE}?file=app/main.py",
-                headers={"HX-Request": "true", "HX-Target": overseer_code.PANE},
+                headers=HX | {"HX-Target": overseer_code.PANE},
             )
         )
         for _ in range(50):

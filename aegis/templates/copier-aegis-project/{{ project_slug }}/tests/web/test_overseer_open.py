@@ -33,40 +33,24 @@ def nothing_sent(request: pytest.FixtureRequest) -> None:
 
 
 @pytest.mark.queryspy(allow_n_plus_one=True)  # one request per route walked
-def test_nothing_refuses_the_local_dev_build(
+def test_nothing_refuses_or_fails_the_local_dev_build(
     app: FastAPI, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Its writes included: at localhost the real rule (nothing overridden)
-    lets every page, partial and action through."""
+    lets every page, partial and action through. A component's partials are
+    there only when it is, so none crashes (500) in a stack without it; an
+    unreachable runtime is a 503."""
     sign_in(app, monkeypatch, status_with(), admin=False)
-    # A 500 is not a refusal; this walk asks only who may get in.
     client = at_localhost(app, raise_server_exceptions=False)
     calls = [(m, p) for m, p in overseer_calls(app) if "/events" not in p]
     assert ("GET", "/overseer") in calls
-    refused = []
+    wrong = []
     for method, path in calls:
         response = client.request(method, path, follow_redirects=False)
         to_login = "login" in response.headers.get("location", "")
-        if response.status_code in (401, 403) or to_login:
-            refused.append((method, path, response.status_code))
-    assert not refused, f"refused without auth: {refused}"
-
-
-@pytest.mark.queryspy(allow_n_plus_one=True)  # one request per route walked
-def test_nothing_fails_for_a_missing_component(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A component's partials are there only when it is, so none crashes
-    (500) in a stack without it; an unreachable runtime is a 503."""
-    sign_in(app, monkeypatch, status_with())
-    client = TestClient(app, raise_server_exceptions=False)
-    calls = [(m, p) for m, p in overseer_calls(app) if "/events" not in p]
-    failed = [
-        (method, path)
-        for method, path in calls
-        if client.request(method, path, follow_redirects=False).status_code == 500
-    ]
-    assert not failed
+        if response.status_code in (401, 403, 500) or to_login:
+            wrong.append((method, path, response.status_code))
+    assert not wrong
 
 
 def test_the_home_page_opens(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> None:

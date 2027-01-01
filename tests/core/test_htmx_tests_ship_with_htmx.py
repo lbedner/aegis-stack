@@ -5,24 +5,43 @@ so ``aegis add scheduler`` on a project without htmx copied in
 ``tests/web/test_overseer_scheduler.py``, which imports
 ``app.components.web_frontend`` and broke the project's test collection.
 Services already gate theirs on ``include_htmx``; every spec does now, and
-the scheduler's add path honours the same gates as everyone else's.
+the scheduler's add path honours the same gates as everyone else's. Asked
+with every other option on: the voice pages' tests were listed under voice
+alone, so ``aegis add ai[sqlite,voice]`` copied them in.
 """
 
 from __future__ import annotations
 
 import pytest
 
+from aegis.constants import AnswerKeys
 from aegis.core.component_files import get_component_files
 from aegis.core.components import COMPONENTS
 from aegis.core.services import SERVICES
+from tests.core.conftest import maximal_answers
 
-SPECS = sorted(name for name in {**COMPONENTS, **SERVICES} if name != "htmx")
+ALL = {**COMPONENTS, **SERVICES}
+SPECS = sorted(name for name in ALL if name != "htmx")
+# A project with everything but htmx.
+WITHOUT_HTMX = (
+    maximal_answers("htmx")
+    | {group: True for spec in ALL.values() for group in spec.files.extras}
+    | {AnswerKeys.HTMX: False}
+)
+
+
+WEB = ("app/components/web_frontend", "tests/web", "tests/js")
 
 
 @pytest.mark.parametrize("name", SPECS)
-def test_no_htmx_test_ships_without_htmx(name: str) -> None:
-    added = get_component_files(name, answers={"include_htmx": False})
-    assert not [p for p in added if p.startswith("tests/web/")]
+def test_no_file_of_the_web_frontend_ships_without_it(name: str) -> None:
+    added = get_component_files(name, answers=WITHOUT_HTMX)
+    assert not [p for p in added if p.startswith(WEB)]
+
+
+def test_the_web_frontend_owns_its_folders() -> None:
+    """A file no spec lists ships to every project."""
+    assert set(WEB) <= set(COMPONENTS["htmx"].files.primary)
 
 
 @pytest.mark.parametrize("name", ["scheduler", "worker"])

@@ -9,56 +9,54 @@ check follows is to put ``subtitle`` (and optionally ``version``) in its
 metadata; these are the surfaces that have to read it.
 """
 
+from collections.abc import Callable
+
+import pytest
+
 from app.components.frontend.dashboard.diagram.diagram_node import DiagramNode
 from app.components.frontend.dashboard.status_overview import (
     get_component_display_info,
 )
 from app.services.system.models import ComponentStatus, ComponentStatusType
 from app.services.system.ui import get_component_subtitle
+from tests.components.frontend._tree import texts
 
 PLUGIN_ID = "service_Crawler"
-PLUGIN_METADATA = {"subtitle": "Crawl4AI", "version": "0.9.3"}
 
 
-def _status(metadata: dict[str, object]) -> ComponentStatus:
-    return ComponentStatus(
+def _stack_view(status: ComponentStatus) -> list[str]:
+    return [get_component_display_info(PLUGIN_ID, status)[1]]
+
+
+def _diagram(status: ComponentStatus) -> list[str]:
+    return texts(DiagramNode(PLUGIN_ID, status))
+
+
+@pytest.mark.parametrize("surface", [_stack_view, _diagram])
+@pytest.mark.parametrize(
+    ("metadata", "shown"),
+    [
+        ({"subtitle": "Crawl4AI", "version": "0.9.3"}, "Crawl4AI 0.9.3"),
+        ({"subtitle": "Crawl4AI"}, "Crawl4AI"),
+        # Nothing declared: read from its health id, never the id itself.
+        ({}, "Service Crawler"),
+    ],
+    ids=["named", "no version", "nameless"],
+)
+def test_every_surface_shows_the_name_a_plugin_declares(
+    surface: Callable[[ComponentStatus], list[str]],
+    metadata: dict[str, object],
+    shown: str,
+) -> None:
+    status = ComponentStatus(
         name="Crawler",
         status=ComponentStatusType.HEALTHY,
         message="OK",
         metadata=metadata,
     )
+    assert shown in surface(status)
+    assert get_component_display_info(PLUGIN_ID, status)[0] == "Crawler"
 
 
-def test_helper_prefers_the_name_health_metadata_declares() -> None:
-    assert get_component_subtitle(PLUGIN_ID, PLUGIN_METADATA) == "Crawl4AI 0.9.3"
-
-
-def test_helper_falls_back_to_the_registry_label() -> None:
-    """An in-tree component names nothing in metadata and is unaffected."""
+def test_a_component_that_declares_nothing_has_its_registry_label() -> None:
     assert get_component_subtitle("cache", {}) == "Redis"
-
-
-def test_stack_view_shows_the_declared_name() -> None:
-    title, subtitle = get_component_display_info(PLUGIN_ID, _status(PLUGIN_METADATA))
-    assert title == "Crawler"
-    assert subtitle == "Crawl4AI 0.9.3"
-
-
-def test_diagram_shows_the_declared_name() -> None:
-    # ``_get_subtitle`` reads only its arguments, so it needs no node.
-    subtitle = DiagramNode._get_subtitle(None, PLUGIN_ID, _status(PLUGIN_METADATA))
-    assert subtitle == "Crawl4AI 0.9.3"
-
-
-def test_surfaces_agree_without_a_version() -> None:
-    status = _status({"subtitle": "Crawl4AI"})
-    assert get_component_display_info(PLUGIN_ID, status)[1] == "Crawl4AI"
-    assert DiagramNode._get_subtitle(None, PLUGIN_ID, status) == "Crawl4AI"
-
-
-def test_plugin_with_no_declared_name_never_shows_the_raw_id() -> None:
-    status = _status({})
-    title, subtitle = get_component_display_info(PLUGIN_ID, status)
-    assert title == "Crawler"
-    assert "service_" not in subtitle
-    assert "service_" not in DiagramNode._get_subtitle(None, PLUGIN_ID, status)

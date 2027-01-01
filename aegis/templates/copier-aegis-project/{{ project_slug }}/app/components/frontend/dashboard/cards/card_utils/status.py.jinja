@@ -1,16 +1,12 @@
 """What a component's health looks like: colour, tag, detail."""
 
 import flet as ft
-from app.components.frontend.controls import (
-    H3Text,
-    LabelText,
-    PrimaryText,
-    SecondaryText,
-    StatusTag,
-)
+from app.components.frontend.controls import StatusTag
 from app.components.frontend.theme import SERIES
 from app.components.frontend.theme import AegisTheme as Theme
 from app.services.system.models import ComponentStatus, ComponentStatusType
+
+from ..card_metadata import metadata_text
 
 PROVIDER_COLORS = {
     "groq": SERIES[1],
@@ -81,7 +77,7 @@ def get_ai_engine_display(metadata: dict) -> str:
     Returns:
         Formatted engine name (e.g., "Pydantic AI", "LangChain")
     """
-    engine = metadata.get("engine", "AI Engine")
+    engine = metadata_text(metadata, "engine", "AI Engine")
     engine_display_map = {
         "pydantic-ai": "Pydantic AI",
         "langchain": "LangChain",

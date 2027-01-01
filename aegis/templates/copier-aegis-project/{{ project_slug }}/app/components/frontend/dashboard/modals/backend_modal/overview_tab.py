@@ -20,6 +20,7 @@ from app.core import runtime
 from app.services.system import ui_backend, ui_runtime
 from app.services.system.models import ComponentStatus
 
+from ...cards.card_metadata import metadata_number
 from ...cards.card_utils import create_progress_indicator, get_status_color
 from ..container_section import ContainerSection
 from ..modal_sections import (
@@ -42,11 +43,11 @@ class OverviewTab(ft.Container):
         sub_components = backend_component.sub_components or {}
 
         # Extract metrics
-        total_routes = metadata.get("total_routes", 0)
-        total_endpoints = metadata.get("total_endpoints", 0)
-        total_middleware = metadata.get("total_middleware", 0)
-        security_count = metadata.get("security_count", 0)
-        deprecated_count = metadata.get("deprecated_count", 0)
+        total_routes = metadata_number(metadata, "total_routes")
+        total_endpoints = metadata_number(metadata, "total_endpoints")
+        total_middleware = metadata_number(metadata, "total_middleware")
+        security_count = metadata_number(metadata, "security_count")
+        deprecated_count = metadata_number(metadata, "deprecated_count")
 
         # Build metric cards; endpoints only apart from routes
         endpoints = ui_backend.endpoints_apart(total_routes, total_endpoints)
@@ -135,8 +136,8 @@ def _host_meters(sub_components: dict[str, ComponentStatus]) -> list[ft.Control]
 
     # CPU metric
     if cpu_data and cpu_data.metadata:
-        cpu_percent = cpu_data.metadata.get("percent_used", 0.0)
-        cpu_cores = cpu_data.metadata.get("cpu_count", 0)
+        cpu_percent = metadata_number(cpu_data.metadata, "percent_used")
+        cpu_cores = metadata_number(cpu_data.metadata, "cpu_count")
         cpu_color = get_status_color(cpu_data.status.value)
         system_metrics.append(
             create_progress_indicator(
@@ -149,9 +150,9 @@ def _host_meters(sub_components: dict[str, ComponentStatus]) -> list[ft.Control]
 
     # Memory metric
     if memory_data and memory_data.metadata:
-        memory_percent = memory_data.metadata.get("percent_used", 0.0)
-        memory_total = memory_data.metadata.get("total_gb", 0.0)
-        memory_available = memory_data.metadata.get("available_gb", 0.0)
+        memory_percent = metadata_number(memory_data.metadata, "percent_used")
+        memory_total = metadata_number(memory_data.metadata, "total_gb")
+        memory_available = metadata_number(memory_data.metadata, "available_gb")
         memory_used = memory_total - memory_available
         memory_color = get_status_color(memory_data.status.value)
         system_metrics.append(
@@ -165,9 +166,9 @@ def _host_meters(sub_components: dict[str, ComponentStatus]) -> list[ft.Control]
 
     # Disk metric
     if disk_data and disk_data.metadata:
-        disk_percent = disk_data.metadata.get("percent_used", 0.0)
-        disk_free = disk_data.metadata.get("free_gb", 0.0)
-        disk_total = disk_data.metadata.get("total_gb", 0.0)
+        disk_percent = metadata_number(disk_data.metadata, "percent_used")
+        disk_free = metadata_number(disk_data.metadata, "free_gb")
+        disk_total = metadata_number(disk_data.metadata, "total_gb")
         disk_color = get_status_color(disk_data.status.value)
         system_metrics.append(
             create_progress_indicator(

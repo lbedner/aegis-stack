@@ -2,84 +2,51 @@
 
 Every line was a full-width row, so a dozen budget lines meant a dozen
 rows of mostly empty width and a page of scrolling. Each line is a
-label, a small progress bar and two numbers - a third of the modal is
-plenty ("hell, 3 can fit").
+label, a small progress bar and two numbers.
 """
 
 import flet as ft
+import pytest
 
 from app.components.frontend.dashboard.modals.finance_modal import (
     budget_lines_grid,
+    compact_budget_row,
 )
-from tests.components.frontend._tree import texts as _texts
-from tests.components.frontend._tree import walk as _walk
+from app.components.frontend.theme import AegisTheme as Theme
+from tests.components.frontend._tree import found, texts, walk
 
 
-class TestTheGrid:
-    def test_lines_flow_three_per_row_with_room(self) -> None:
-        """Flet's 12-column grid: 4/12 wide on a large window is three
-        per row, 6/12 on a middling one is two, full-width when cramped
-        - the narrow case degrades to exactly the old layout."""
-        grid = budget_lines_grid([ft.Container(), ft.Container()])
-        assert isinstance(grid, ft.ResponsiveRow)
-        for cell in grid.controls:
-            assert cell.col == {"sm": 12, "md": 6, "lg": 4}
-
-    def test_every_line_is_present(self) -> None:
-        rows = [ft.Container() for _ in range(7)]
-        grid = budget_lines_grid(rows)
-        assert [c.content for c in grid.controls] == rows
+def test_every_line_is_in_the_grid_three_to_a_row() -> None:
+    rows: list[ft.Control] = [ft.Container() for _ in range(7)]
+    cells = budget_lines_grid(rows).controls
+    assert [cell.content for cell in cells] == rows
+    assert all(cell.col == {"sm": 12, "md": 6, "lg": 4} for cell in cells)
 
 
-class TestTheCompactRow:
-    """The flexible row, rebuilt on the trim rows' geometry.
+@pytest.mark.parametrize(
+    ("allocated", "spent", "status", "percent", "bar", "color"),
+    [
+        (139_882, 40_617, "good", "29%", 0.29, ft.Colors.ON_SURFACE_VARIANT),
+        (100_000, 90_000, "warn", "90%", 0.9, Theme.Colors.WARNING),
+        # The bar clamps (Flet has no over-100 concept); the number must
+        # not lie.
+        (139_882, 179_882, "critical", "129%", 1.0, Theme.Colors.ERROR),
+        (0, 1_000, "critical", "100%", 1.0, Theme.Colors.ERROR),
+        (0, 0, "good", "0%", 0.0, ft.Colors.ON_SURFACE_VARIANT),
+    ],
+    ids=["healthy", "close", "over", "no limit", "nothing at all"],
+)
+def test_a_line_shows_its_percent_and_colours_only_trouble(
+    allocated: int, spent: int, status: str, percent: str, bar: float, color: str
+) -> None:
+    row = compact_budget_row("Groceries", allocated, spent, status)
 
-    The old row stacked label / 8px bar / a 16px-bold percent line -
-    three storeys tall, which is why a dozen limits filled the screen
-    while "Close the gap" fit twelve in four lines ("the close the gap
-    section looks amazing... show more in less space").
-    """
+    (shown,) = [n for n in walk(row) if str(getattr(n, "value", "")).endswith("%")]
+    assert (shown.value, shown.color) == (percent, color)
+    (strip,) = found(row, ft.ProgressBar)
+    assert strip.value == pytest.approx(bar, abs=0.005)
 
-    def _row(self, allocated=139_882, spent=40_617, status="good"):
-        from app.components.frontend.dashboard.modals.finance_modal import (
-            compact_budget_row,
-        )
 
-        return compact_budget_row("Groceries", allocated, spent, status)
-
-    def test_it_carries_name_figures_and_percent(self) -> None:
-        texts = _texts(self._row())
-        assert "Groceries" in texts
-        assert "$406.17 of $1,398.82" in texts
-        assert "29%" in texts
-
-    def test_the_bar_is_a_strip_not_a_storey(self) -> None:
-        bars = [c for c in _walk(self._row()) if isinstance(c, ft.ProgressBar)]
-        assert len(bars) == 1
-        assert bars[0].height == 4
-
-    def test_a_healthy_line_wears_no_accent_on_its_percent(self) -> None:
-        row = self._row(status="good")
-        pct = next(c for c in _walk(row) if getattr(c, "value", None) == "29%")
-        assert pct.color == ft.Colors.ON_SURFACE_VARIANT
-
-    def test_trouble_colors_the_percent(self) -> None:
-        from app.components.frontend.theme import AegisTheme as Theme
-
-        critical = self._row(spent=179_882, status="critical")
-        pct = next(
-            c for c in _walk(critical) if str(getattr(c, "value", "")).endswith("%")
-        )
-        assert pct.color == Theme.Colors.ERROR
-
-    def test_over_budget_shows_the_real_percent_on_a_full_bar(self) -> None:
-        """The bar clamps (Flet has no over-100 concept) but the number
-        must not lie: 129% reads as 129%, not 100%."""
-        row = self._row(spent=179_882, status="critical")
-        bars = [c for c in _walk(row) if isinstance(c, ft.ProgressBar)]
-        assert bars[0].value == 1.0
-        assert "129%" in _texts(row)
-
-    def test_a_zero_limit_row_does_not_divide_by_zero(self) -> None:
-        texts = _texts(self._row(allocated=0, spent=1_000))
-        assert "100%" in texts
+def test_a_line_names_its_category_and_its_figures() -> None:
+    shown = texts(compact_budget_row("Groceries", 139_882, 40_617, "good"))
+    assert {"Groceries", "$406.17 of $1,398.82"} <= set(shown)

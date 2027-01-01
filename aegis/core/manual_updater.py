@@ -2175,6 +2175,9 @@ class ManualUpdater:
         - Code is auto-formatted
         - Imports are organized
         """
+        from .catalog_docs import fill_readme
+
+        fill_readme(self.project_path)
         print(f"\n{t('updater.running_postgen')}")
 
         # The secrets component encrypts with ENCRYPTION_KEY and has no

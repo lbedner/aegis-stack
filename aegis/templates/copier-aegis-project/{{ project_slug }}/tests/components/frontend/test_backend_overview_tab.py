@@ -18,8 +18,14 @@ from app.components.frontend.theme import AegisTheme as Theme
 from app.core import series
 from app.services.system import ui_runtime
 from app.services.system.models import ComponentStatus, ComponentStatusType
-from tests._fake_runtime import SERVER, FakeRuntime, use_runtime
-from tests.components.frontend._tree import walk
+from tests._fake_runtime import (
+    HOSTILE_VALUES,
+    SERVER,
+    FakeRuntime,
+    component_status,
+    use_runtime,
+)
+from tests.components.frontend._tree import found, texts, walk
 
 CPU = ComponentStatus(
     name="cpu",
@@ -58,3 +64,23 @@ async def test_with_containers_it_charts_the_server_not_the_host(
     await section.load()
     assert not [n for n in walk(tab) if isinstance(n, DataTable)]
     assert len([n for n in walk(tab) if isinstance(n, LineChartCard)]) == 2
+
+
+@pytest.mark.parametrize("bad", HOSTILE_VALUES, ids=repr)
+def test_a_meter_reads_nothing_used_from_a_value_of_the_wrong_type(
+    monkeypatch: pytest.MonkeyPatch, bad: object
+) -> None:
+    use_runtime(monkeypatch, FakeRuntime(backend_name="none"))
+    backend = component_status("backend")
+    figures = dict.fromkeys(
+        ("percent_used", "cpu_count", "total_gb", "available_gb", "free_gb"), bad
+    )
+    backend.sub_components = {
+        part: component_status(part, **figures) for part in ("cpu", "memory", "disk")
+    }
+
+    shown = texts(OverviewTab(backend))
+
+    assert len(found(OverviewTab(backend), ft.ProgressBar)) == 3
+    if not isinstance(bad, int):
+        assert {"CPU Usage (0 cores)", "0.0 / 0.0 GB"} <= set(shown)

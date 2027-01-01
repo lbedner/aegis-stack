@@ -10,8 +10,16 @@ gap fails here instead.
 import pytest
 
 from app.components.frontend.dashboard import cards
+from app.components.frontend.dashboard.cards.card_utils.modals import (
+    create_modal_for_component,
+)
 from app.components.frontend.dashboard.modal_registry import modal_registry
+from app.components.frontend.dashboard.modals.backend_modal.routes_tab import (
+    RouteTableRow,
+)
 from app.services.system.models import ComponentStatus, ComponentStatusType
+from tests._fake_runtime import HOSTILE_VALUES, Answers, component_status
+from tests.components.frontend._fakes import FakePage
 from tests.components.frontend._tree import rendered
 
 # The aggregate card expands the services group in place; it has no modal.
@@ -66,3 +74,35 @@ async def test_every_installed_component_has_a_card_of_its_own(
         assert "Unknown component" not in rendered(
             create_component_card(name, status)
         ), name
+
+
+@pytest.mark.parametrize("bad", HOSTILE_VALUES, ids=repr)
+@pytest.mark.parametrize("name", ["backend", "scheduler", "service_ai"])
+def test_a_modal_opens_on_values_of_the_wrong_type(name: str, bad: object) -> None:
+    """One that raises is a click that does nothing."""
+    if name not in modal_registry():
+        pytest.skip(f"no {name} in this stack")
+    status = component_status(name)
+    status.metadata = Answers(bad)
+    assert create_modal_for_component(name, status, FakePage()) is not None
+
+    routes = [
+        {"path": "/x", "tags": held, "methods": held, "dependencies": held}
+        for held in (bad, [bad], ["api"])
+    ]
+    inside = {
+        "backend": {"routes": routes},
+        "scheduler": {"upcoming_tasks": [{"schedule": bad, "next_run": bad}]},
+    }
+    if name in inside:
+        status = component_status(name, **inside[name])
+        assert create_modal_for_component(name, status, FakePage()) is not None
+
+
+@pytest.mark.parametrize("bad", HOSTILE_VALUES, ids=repr)
+def test_a_route_opens_on_values_of_the_wrong_type(bad: object) -> None:
+    """Its details are built on the click, not with the modal."""
+    for held in (bad, [bad]):
+        row = RouteTableRow({"path": "/x", "path_params": held, "dependencies": held})
+        row._build_details()
+        assert row._details_built

@@ -27,6 +27,7 @@ from app.services.system import ui_scheduler
 from app.services.system.models import ComponentStatus
 from app.services.system.ui import get_component_subtitle, get_component_title
 
+from ..cards.card_metadata import metadata_list, metadata_text
 from ..cards.card_utils import (
     format_schedule_human_readable,
     get_status_detail,
@@ -155,7 +156,7 @@ def _build_job_row(task: dict, page: ft.Page) -> ExpandableRow:
     """
     job_name = task.get("name", task.get("id", "Unknown"))
     next_run = task.get("next_run", "")
-    schedule = task.get("schedule", "Unknown schedule")
+    schedule = metadata_text(task, "schedule", "Unknown schedule")
     status = task.get("status", "active")
 
     next_run_display, status_text, color_name = ui_scheduler.job_state(status, next_run)
@@ -194,7 +195,7 @@ class JobsSection(ft.Container):
         """
         super().__init__()
 
-        upcoming_tasks = metadata.get("upcoming_tasks", [])
+        upcoming_tasks = metadata_list(metadata, "upcoming_tasks")
 
         # Define columns
         columns = [
@@ -205,7 +206,11 @@ class JobsSection(ft.Container):
         ]
 
         # Build expandable rows
-        rows = [_build_job_row(task, page) for task in upcoming_tasks]
+        rows = [
+            _build_job_row(task, page)
+            for task in upcoming_tasks
+            if isinstance(task, dict)
+        ]
 
         # Build table
         self.content = ExpandableDataTable(

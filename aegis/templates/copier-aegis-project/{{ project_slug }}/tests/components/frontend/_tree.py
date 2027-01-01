@@ -32,9 +32,14 @@ def walk(node: Any) -> Iterator[Any]:
         yield from walk(tab)
 
 
+def found(node: Any, kind: type) -> list[Any]:
+    """Every ``kind`` control in the tree, in walk order."""
+    return [n for n in walk(node) if isinstance(n, kind)]
+
+
 def tabs_in(node: Any) -> ft.Tabs:
     """The one tab bar in the tree."""
-    (tabs,) = [n for n in walk(node) if isinstance(n, ft.Tabs)]
+    (tabs,) = found(node, ft.Tabs)
     return tabs
 
 

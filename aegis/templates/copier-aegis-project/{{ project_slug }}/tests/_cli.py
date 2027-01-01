@@ -3,9 +3,11 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 import inspect
+import json
 import subprocess
 import sys
 from types import SimpleNamespace
+from typing import Any
 
 import click
 from typer.testing import CliRunner
@@ -75,6 +77,13 @@ def printed(*args: str, code: int = 0) -> str:
 async def said(*args: str, code: int = 0, input: str | None = None) -> str:
     """``printed`` in the test's own loop (``invoked``)."""
     return _told(await invoked(*args, input=input), code)
+
+
+def last_json(output: str) -> Any:
+    """What a command printed for a program to read: its last line. A log
+    line after it is this process's alone; ``main()`` logs to stderr."""
+    lines = [line for line in output.splitlines() if line.startswith(("{", "["))]
+    return json.loads(lines[-1])
 
 
 def alone(*args: str) -> str:

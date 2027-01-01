@@ -173,7 +173,8 @@
 
 ### Fixed
 
-- **Stacks without migrations no longer ship unimportable `app/cli/migrate_*.py` tools.** `aegis init` removes all eight migration CLI tools alongside `alembic/` when nothing migrates, `aegis add` leaves them out until `alembic/` exists and bootstraps them with the first migration-bearing part, and generated `tests/test_every_module_imports.py` no longer needs a `SKIPPED` workaround (#1448).
+- Generated READMEs now build the project structure from folders on disk and refresh it when the stack changes.
+
 - The inference overview and `inference status` show download progress while
   the hearing server fetches its first model at startup.
 
@@ -253,6 +254,7 @@
   `database[neon]` is accepted (neon is postgres). Services that bring
   different databases, such as `ai[sqlite],auth[postgres]`, are refused by
   the same rule.
+- **Stacks without migrations no longer ship unimportable `app/cli/migrate_*.py` tools.** `aegis init` removes all eight migration CLI tools alongside `alembic/` when nothing migrates, `aegis add` leaves them out until `alembic/` exists and bootstraps them with the first migration-bearing part, and generated `tests/test_every_module_imports.py` no longer needs a `SKIPPED` workaround (#1448).
 - **`init --blueprint` builds the blueprint in every terminal.** With `--quick`,
   or where the full-screen setup cannot open, it was dropped without a word and
   every question asked.
@@ -757,6 +759,12 @@
   each time.
 - **A refused proposal names only its own type's contract**, not every type's:
   putting one field right no longer means reading the whole list.
+- **A wrongly typed health value no longer costs a card or the stack view**:
+  a number, a list or text where another type was expected drew "Error loading"
+  in place of the AI, Comms, Database, Inference, Scheduler, Server, Services
+  or Worker card, and kept the stack view and the architecture diagram from
+  redrawing. Each now shows its fallback, and the AI, Scheduler and Server
+  details open.
 
 ## [0.23.0] - 2026-12-23
 

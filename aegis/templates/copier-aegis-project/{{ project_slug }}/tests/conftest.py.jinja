@@ -1146,7 +1146,12 @@ DEFAULT_USER_PASSWORD = "password123"
 
 @pytest.fixture
 async def user_factory(async_db_session: AsyncSession):
-    """Build distinct users via repeated calls. Auto-unique email by default."""
+    """Build distinct users via repeated calls. Auto-unique email by default.
+
+    ``await user_factory()`` is a saved user; keyword arguments pin a field
+    (``await user_factory(email="exact@example.com")``). Use it when the
+    user is plumbing, and write the row out when its shape is the point.
+    """
     import uuid
 
     from app.models.user import UserCreate
@@ -1171,7 +1176,11 @@ async def user_factory(async_db_session: AsyncSession):
 
 @pytest.fixture
 async def org_factory(async_db_session: AsyncSession):
-    """Build distinct organizations via repeated calls. Auto-unique slug."""
+    """Build distinct organizations via repeated calls. Auto-unique slug.
+
+    As ``user_factory``. An org starts with no members; ``owner_with_org``
+    is one with its owner.
+    """
     import uuid
 
     from app.models.org import OrgCreate

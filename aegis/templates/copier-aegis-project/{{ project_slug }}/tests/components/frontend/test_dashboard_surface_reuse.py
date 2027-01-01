@@ -26,18 +26,10 @@ import pytest
 
 from app.components.frontend.dashboard.diagram.diagram_view import DiagramView
 from app.components.frontend.dashboard.status_overview import StatusOverviewPanel
-from app.services.system.models import ComponentStatus
+from app.core.constants import ComponentName, ServiceName
+from tests._fake_runtime import HOSTILE_VALUES, Answers
+from tests._fake_runtime import component_status as st
 from tests.components.frontend._tree import texts, walk
-
-
-def st(name: str, state: str = "healthy", **metadata: object) -> ComponentStatus:
-    return ComponentStatus(
-        name=name,
-        status=state,
-        message="ok",
-        response_time_ms=1.0,
-        metadata=dict(metadata),
-    )
 
 
 COMPONENTS = {
@@ -129,3 +121,19 @@ class TestAChangedRefreshStillRedraws:
         view.update_components(dict(COMPONENTS, database=st("database", size="13 MB")))
 
         assert survivors(before, list(walk(view))) < len(before)
+
+
+@pytest.mark.parametrize("hostile", HOSTILE_VALUES, ids=repr)
+def test_a_value_of_the_wrong_type_costs_no_component_its_place(
+    view: View, hostile: object
+) -> None:
+    """These two are drawn whole, so one component that raised would leave
+    every other as it was."""
+    names = [*ComponentName, *(f"service_{name}" for name in ServiceName)]
+    board = {str(name): st(str(name)) for name in names}
+    for status in board.values():
+        status.metadata = Answers(hostile)
+
+    view.update_components(board)
+
+    assert any("worker" in text.lower() for text in texts(view))

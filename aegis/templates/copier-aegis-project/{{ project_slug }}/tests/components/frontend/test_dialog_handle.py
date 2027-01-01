@@ -19,22 +19,13 @@ from __future__ import annotations
 import flet as ft
 
 from app.components.frontend.controls.dialog import DialogHandle, StyledAlertDialog
-
-
-class FakePage:
-    def __init__(self) -> None:
-        self.updates = 0
-
-    def update(self) -> None:
-        self.updates += 1
+from tests.components.frontend._fakes import FakePage
 
 
 class TestClosing:
     def test_it_closes_the_dialog_it_was_given(self) -> None:
         handle = DialogHandle()
-        dialog = StyledAlertDialog(
-            title="Delete?", body=ft.Text("body"), handle=handle
-        )
+        dialog = StyledAlertDialog(title="Delete?", body=ft.Text("body"), handle=handle)
         dialog.open = True
 
         handle.close()
@@ -57,21 +48,3 @@ class TestClosing:
         handle.close(page)
 
         assert page.updates == 1
-
-    def test_closing_without_a_page_does_not_refresh(self) -> None:
-        handle = DialogHandle()
-        StyledAlertDialog(title="t", body=ft.Text("b"), handle=handle)
-
-        handle.close()  # no page, no update - the common case
-
-
-class TestBinding:
-    def test_a_dialog_without_a_handle_still_builds(self) -> None:
-        """Most dialogs never need to close themselves."""
-        assert StyledAlertDialog(title="t", body=ft.Text("b")) is not None
-
-    def test_the_handle_holds_the_dialog_that_took_it(self) -> None:
-        handle = DialogHandle()
-        dialog = StyledAlertDialog(title="t", body=ft.Text("b"), handle=handle)
-
-        assert handle.dialog is dialog

@@ -15,6 +15,7 @@ import pytest
 from app.components.storage import s3
 from app.components.storage.s3 import S3Storage
 from app.core.storage import content_key
+from tests._storage import keeps_what_it_is_given, refuses_a_key_it_never_gave
 
 
 def _s3(**where: str) -> S3Storage:
@@ -46,6 +47,10 @@ def bucket(store: S3Storage) -> S3Storage:
     """One whose bucket is there."""
     store._ensure_bucket()
     return store
+
+
+def test_its_name_is_the_one_rows_were_saved_under() -> None:
+    assert S3Storage.backend_name == "s3"
 
 
 class _FakeClientError(Exception):
@@ -131,27 +136,11 @@ class TestEnsureBucket:
 
 
 class TestS3Storage:
-    async def test_put_then_get_round_trips_under_the_content_key(
-        self, store: S3Storage
-    ) -> None:
-        key = await store.put(b"renewal request", content_type="text/plain")
+    async def test_it_keeps_what_it_is_given(self, store: S3Storage) -> None:
+        await keeps_what_it_is_given(store)
 
-        assert key == content_key(b"renewal request")
-        assert await store.get(key) == b"renewal request"
-        assert store.backend_name == "s3"
-
-    async def test_absence_is_an_answer(self, store: S3Storage) -> None:
-        missing = content_key(b"never stored")
-
-        assert await store.get(missing) is None
-        assert await store.exists(missing) is False
-        assert await store.delete(missing) is False
-
-    async def test_delete_removes_and_reports(self, store: S3Storage) -> None:
-        key = await store.put(b"short lived")
-
-        assert await store.delete(key) is True
-        assert await store.exists(key) is False
+    async def test_it_refuses_a_key_it_never_gave(self, store: S3Storage) -> None:
+        await refuses_a_key_it_never_gave(store)
 
     async def test_an_empty_store_is_reachable_and_gets_its_bucket(
         self, store: S3Storage
@@ -168,12 +157,6 @@ class TestS3Storage:
         url = await store.presigned_url(key, expires_seconds=60)
 
         assert url is not None and key in url and "X-Amz-Signature" in url
-
-    async def test_a_bad_key_is_refused_before_any_request(
-        self, store: S3Storage
-    ) -> None:
-        with pytest.raises(ValueError):
-            await store.get("../../etc/passwd")
 
 
 class TestListing:

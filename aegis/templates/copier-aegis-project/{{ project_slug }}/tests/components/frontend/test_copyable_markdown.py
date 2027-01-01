@@ -9,109 +9,46 @@ markdown that was built to display it.
 One control owns that, so no modal grows its own copy logic.
 """
 
-from __future__ import annotations
+from types import SimpleNamespace
 
 import flet as ft
+import pytest
 
 from app.components.frontend.controls.markdown import CODE_THEME, copyable_markdown
-
-
-def _find(control: ft.Control, kind: type) -> list[ft.Control]:
-    """Every descendant of a given type, depth first."""
-    found: list[ft.Control] = []
-    if isinstance(control, kind):
-        found.append(control)
-    for attr in ("controls", "content"):
-        child = getattr(control, attr, None)
-        if child is None:
-            continue
-        for item in child if isinstance(child, list) else [child]:
-            if isinstance(item, ft.Control):
-                found.extend(_find(item, kind))
-    return found
-
-
-class FakePage:
-    """Enough page for the copy handler."""
-
-    def __init__(self) -> None:
-        self.clipboard: str | None = None
-        self.opened: list[object] = []
-
-    def set_clipboard(self, value: str) -> None:
-        self.clipboard = value
-
-    def open(self, control: object) -> None:
-        self.opened.append(control)
-
-    def update(self) -> None:
-        pass
-
-
-class FakeEvent:
-    def __init__(self, page: FakePage) -> None:
-        self.page = page
-        self.control = None
-
+from tests.components.frontend._fakes import FakePage
+from tests.components.frontend._tree import found
 
 SCHEMA = "CREATE TABLE user (\n    id INTEGER NOT NULL\n);"
 RENDERED = f"```sql\n{SCHEMA}\n```"
 
 
-class TestWhatGetsCopied:
-    def test_the_clipboard_receives_the_raw_source(self) -> None:
-        """Not the fences. Pasting ```sql into a SQL client is useless."""
-        page = FakePage()
-        control = copyable_markdown(RENDERED, copy_text=SCHEMA)
+@pytest.mark.parametrize(
+    ("value", "copy_text", "copied"),
+    [(RENDERED, SCHEMA, SCHEMA), ("# Just markdown", None, "# Just markdown")],
+    ids=["fenced", "plain"],
+)
+def test_the_button_copies_the_raw_source_and_says_so(
+    value: str, copy_text: str | None, copied: str
+) -> None:
+    """Pasting ```sql into a SQL client is useless, and a button with no
+    feedback gets pressed twice."""
+    page = FakePage()
+    control = copyable_markdown(value, copy_text=copy_text)
 
-        button = _find(control, ft.IconButton)[0]
-        button.on_click(FakeEvent(page))
+    (button,) = found(control, ft.IconButton)
+    button.on_click(SimpleNamespace(page=page))
 
-        assert page.clipboard == SCHEMA
-        assert "```" not in (page.clipboard or "")
-
-    def test_copying_confirms_it_happened(self) -> None:
-        """A copy button with no feedback leaves you pressing it twice."""
-        page = FakePage()
-        control = copyable_markdown(RENDERED, copy_text=SCHEMA)
-
-        _find(control, ft.IconButton)[0].on_click(FakeEvent(page))
-
-        assert page.opened, "clicking copy gave no feedback"
-
-    def test_the_markdown_still_renders_the_fenced_body(self) -> None:
-        """The display value and the copied value are different strings,
-        which is the whole point; neither may leak into the other."""
-        control = copyable_markdown(RENDERED, copy_text=SCHEMA)
-
-        markdown = _find(control, ft.Markdown)
-        assert len(markdown) == 1
-        assert markdown[0].value == RENDERED
-
-    def test_copy_text_defaults_to_the_rendered_value(self) -> None:
-        """For bodies that are already plain markdown, there is nothing
-        to strip and the caller should not have to say so twice."""
-        page = FakePage()
-        control = copyable_markdown("# Just markdown")
-
-        _find(control, ft.IconButton)[0].on_click(FakeEvent(page))
-
-        assert page.clipboard == "# Just markdown"
+    assert page.clipboard == copied
+    assert len(page.opened) == 1
 
 
-class TestItStaysAMarkdownControl:
-    def test_its_code_follows_the_mode(self) -> None:
-        """The dashboard renders in either mode, so code is coloured by
-        theme role, never by one mode's named highlight theme."""
-        control = copyable_markdown(RENDERED, copy_text=SCHEMA)
+def test_the_body_is_the_house_markdown_and_still_selectable() -> None:
+    """The dashboard renders in either mode, so code is coloured by theme
+    role, never by one mode's named highlight theme."""
+    control = copyable_markdown(RENDERED, copy_text=SCHEMA)
 
-        markdown = _find(control, ft.Markdown)[0]
-        assert markdown.code_theme is CODE_THEME
-        assert markdown.md_style_sheet is not None
-
-    def test_it_is_still_selectable(self) -> None:
-        """Copy is an addition, not a replacement: selecting a single
-        line has to keep working."""
-        control = copyable_markdown(RENDERED, copy_text=SCHEMA)
-
-        assert _find(control, ft.Markdown)[0].selectable is True
+    (body,) = found(control, ft.Markdown)
+    assert body.value == RENDERED
+    assert body.code_theme is CODE_THEME
+    assert body.md_style_sheet is not None
+    assert body.selectable is True

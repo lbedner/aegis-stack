@@ -19,7 +19,7 @@ from app.components.frontend.dashboard.modals.voice_settings import (  # noqa: E
     voice_search,
 )
 from app.services.ai.domains.voice.delivery import TUNING_NOTE  # noqa: E402
-from tests.components.frontend._tree import walk  # noqa: E402
+from tests.components.frontend._tree import found  # noqa: E402
 
 MARIN = {
     "id": "marin",
@@ -87,7 +87,12 @@ VIEW: dict[str, Any] = {
         "limit": 50,
     },
     "locked": [
-        {"provider_name": "Gemini", "voices": 30, "needs": "GOOGLE_API_KEY missing"}
+        {
+            "provider": "gemini",
+            "provider_name": "Gemini",
+            "voices": 30,
+            "needs": "GOOGLE_API_KEY missing",
+        }
     ],
     "logos": {},
     "styles": {
@@ -143,9 +148,11 @@ def _editor(view: dict[str, Any] = VIEW) -> designer.VoiceEditor:
     return editor
 
 
-def _found(control: Any, kind: type) -> list[Any]:
-    """Every ``kind`` control under ``control`` (``walk``)."""
-    return [node for node in walk(control) if isinstance(node, kind)]
+def test_the_view_here_is_one_the_server_sends() -> None:
+    design = pytest.importorskip(
+        "app.services.ai.domains.voice.design", reason="no database to design in"
+    )
+    design.DesignView.model_validate(VIEW)
 
 
 def test_a_pick_or_a_filter_is_the_query_the_server_reads() -> None:
@@ -239,14 +246,14 @@ def test_a_profile_row_is_the_htmx_tabs_and_says_why_it_cannot_be_picked() -> No
 def test_the_voice_step_pins_the_chosen_and_draws_the_search() -> None:
     who = _editor()._who()
 
-    assert [r.value for r in _found(who, ft.Radio)] == ["marin", "cedar"]
-    assert [d.value for d in _found(who, ft.Dropdown)][:4] == [
+    assert [r.value for r in found(who, ft.Radio)] == ["marin", "cedar"]
+    assert [d.value for d in found(who, ft.Dropdown)][:4] == [
         "openai",
         "",
         "",
         "accent_of:General American",
     ]
-    said = [t.value for t in _found(who, ft.Text) if t.visible]
+    said = [t.value for t in found(who, ft.Text) if t.visible]
     assert any("The first 1 of 40" in (v or "") for v in said)
 
 
@@ -263,11 +270,11 @@ def test_delivery_on_a_model_that_ignores_it_is_off_and_says_which_would_follow(
     how = _editor(VIEW | {"ignores": said})._how()
 
     ignores = next(c for c in how.controls if c.data == "ignores")
-    writes = next(d for d in _found(how, NativeDropdown) if d.label == "Writes")
+    writes = next(d for d in found(how, NativeDropdown) if d.label == "Writes")
 
     assert (ignores.visible, ignores.value) == (True, said)
-    assert all(g.disabled for g in _found(how, ft.RadioGroup))
-    assert not any(f.visible for f in _found(how, ft.TextField))
+    assert all(g.disabled for g in found(how, ft.RadioGroup))
+    assert not any(f.visible for f in found(how, ft.TextField))
     assert not writes.disabled  # how she words things holds on any model
 
 
@@ -275,7 +282,7 @@ def test_every_step_plays_the_design_as_chosen_so_far() -> None:
     editor = _editor()
 
     for step in (editor._who(), editor._how()):
-        assert [c for c in _found(step, ft.IconButton) if c.data == "hear"]
+        assert [c for c in found(step, ft.IconButton) if c.data == "hear"]
 
 
 def test_a_voice_one_model_says_is_spoken_on_it_without_a_choice() -> None:
@@ -290,28 +297,28 @@ def test_a_voice_one_model_says_is_spoken_on_it_without_a_choice() -> None:
     editor._step = "model"
 
     editor._show(alone)
-    spoken = [t for t in _found(editor._who(), ft.Text) if t.data == "spoken_on"]
+    spoken = [t for t in found(editor._who(), ft.Text) if t.data == "spoken_on"]
 
     assert editor._step == "delivery"  # where the server says it lands
     assert [(t.value, t.visible) for t in spoken] == [(said, True)]
 
 
 def test_the_model_step_lists_each_model_with_its_facts() -> None:
-    facts = [t.value for t in _found(_editor()._model(), ft.Text) if t.data == "facts"]
+    facts = [t.value for t in found(_editor()._model(), ft.Text) if t.data == "facts"]
 
     assert facts == [m["facts"] for m in VIEW["models"]]
 
 
 def test_speed_is_offered_only_where_the_model_takes_one() -> None:
-    assert _found(_editor()._how(), ft.Slider)
-    assert not _found(_editor(VIEW | {"speed_range": None})._how(), ft.Slider)
+    assert found(_editor()._how(), ft.Slider)
+    assert not found(_editor(VIEW | {"speed_range": None})._how(), ft.Slider)
 
 
 def test_fine_tune_stays_open_as_the_editor_redraws() -> None:
     editor = _editor()
 
     def tile() -> Any:
-        return _found(editor._how(), ft.ExpansionTile)[0]
+        return found(editor._how(), ft.ExpansionTile)[0]
 
     assert tile().initially_expanded is False
     tile().on_change(type("Event", (), {"data": "true"})())
@@ -332,7 +339,7 @@ async def test_editing_opens_fine_tune_on_what_was_tuned(
 
     await editor.load({})
 
-    assert _found(editor._how(), ft.ExpansionTile)[0].initially_expanded is True
+    assert found(editor._how(), ft.ExpansionTile)[0].initially_expanded is True
 
 
 def test_each_voice_wears_its_providers_mark() -> None:
@@ -342,7 +349,7 @@ def test_each_voice_wears_its_providers_mark() -> None:
         VIEW | {"logos": {"openai": {"org": "openai", "icon": "iVBORw0KGgo="}}}
     )
 
-    marks = _found(editor._who(), ProviderIcon)
+    marks = found(editor._who(), ProviderIcon)
     assert len(marks) == 2  # the chosen one and the one listed
 
 
@@ -351,7 +358,7 @@ def test_each_voice_plays_on_the_model_picked(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(designer, "play", lambda page, held, path: played.append(path))
     editor = _editor()
 
-    buttons = [b for b in _found(editor._who(), ft.IconButton) if b.data != "hear"]
+    buttons = [b for b in found(editor._who(), ft.IconButton) if b.data != "hear"]
     buttons[-1].on_click(None)  # Cedar's Listen
 
     assert played == ["/api/v1/voice/preview/cedar?model=gpt-realtime-2.1-mini"]

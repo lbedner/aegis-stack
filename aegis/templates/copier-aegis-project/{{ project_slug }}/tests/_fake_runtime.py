@@ -214,6 +214,36 @@ def use_load_costs(monkeypatch: pytest.MonkeyPatch, found: LoadCosts | None) -> 
     monkeypatch.setattr(load_cost, "costs", costs)
 
 
+def component_status(name: str, state: str = "healthy", **meta: Any) -> ComponentStatus:
+    """A component as its health check reports it, ``meta`` its metadata."""
+    return ComponentStatus(
+        name=name, status=state, message="ok", response_time_ms=1.0, metadata=meta
+    )
+
+
+# Values a health check could plausibly publish where a surface expects
+# another type: text for a number ("12.4%" or "unknown" after an upgrade),
+# a number for text, a list for a dict.
+HOSTILE_VALUES = ["unexpected-string", 7, None, [], {}, ["a"], {"a": 1}]
+
+
+class Answers(dict[str, Any]):
+    """Metadata holding one value under every key a surface could ask for."""
+
+    def __init__(self, value: object) -> None:
+        super().__init__(any=value)
+        self.value = value
+
+    def get(self, key: object, default: object = None, /) -> Any:
+        return self.value
+
+    def __getitem__(self, key: object, /) -> Any:
+        return self.value
+
+    def __contains__(self, key: object, /) -> bool:
+        return True
+
+
 def queue_status(name: str, message: str = "", **meta: Any) -> ComponentStatus:
     """A worker queue as its health check reports it: alive, idle, one
     consumer of ten slots, unless ``meta`` says otherwise."""

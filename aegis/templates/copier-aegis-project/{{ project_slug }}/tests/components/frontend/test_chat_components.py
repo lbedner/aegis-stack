@@ -24,12 +24,13 @@ from app.components.frontend.controls.chat.components import (
 )
 from app.components.frontend.controls.chat.drawn_card import DrawnCard
 from app.components.frontend.controls.chat.message import ChatMessageBubble
+from app.components.frontend.controls.chat.model_picker import ModelPickerDialog
 from app.components.frontend.controls.chat.panel import ChatPanel
 from app.components.frontend.dashboard.modals.modal_sections.chart_line import (
     LineChartCard,
 )
 from app.components.frontend.theme import AegisTheme as Theme
-from tests.components.frontend._tree import accent_texts, rendered, texts, walk
+from tests.components.frontend._tree import accent_texts, found, rendered, texts, walk
 
 pytestmark = pytest.mark.usefixtures("card_tools")
 
@@ -481,7 +482,7 @@ def test_a_staged_images_chip_shows_the_image_itself() -> None:
     chip = ChatPanel()._attachment_chip(
         {"media_type": "image/png", "data_b64": "aGk=", "name": "order.png"}
     )
-    (image,) = [n for n in walk(chip) if isinstance(n, ft.Image)]
+    (image,) = found(chip, ft.Image)
     assert image.src_base64 == "aGk="
     assert "order.png" in rendered(chip)
     (opens,) = [
@@ -549,3 +550,31 @@ class TestDrawnCards:
         card = DrawnCard("abc", fetch)
         await card.load()
         assert not card.visible
+
+
+async def test_a_pick_moves_the_mark_and_leaves_the_picker_open() -> None:
+    """Comparing two models, and switching twice, costs no reopen; a click
+    outside is what closes it."""
+    dialog = ModelPickerDialog(
+        models=[
+            {"model_id": "a-1", "title": "A One", "vendor": "acme"},
+            {"model_id": "b-2", "title": "B Two", "vendor": "acme"},
+        ],
+        active_id="a-1",
+        on_pick=_noop_action,
+        on_close=_noop_action,
+    )
+
+    def marked() -> list[str]:
+        """The rows drawn as the one in use."""
+        rows = found(dialog._list_host, ft.Row)
+        return [
+            texts(row)[0]
+            for row in rows
+            if any(getattr(c, "name", None) == ft.Icons.CHECK for c in row.controls)
+        ]
+
+    assert dialog.modal is False
+    before = marked()
+    dialog.set_active("b-2")
+    assert (before, marked()) == (["A One"], ["B Two"])

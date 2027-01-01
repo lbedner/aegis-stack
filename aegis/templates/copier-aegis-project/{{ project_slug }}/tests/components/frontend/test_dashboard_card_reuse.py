@@ -14,23 +14,12 @@ costs a full replacement on the wire.
 
 from __future__ import annotations
 
-from typing import Any
-
 import flet as ft
 import pytest
 
 from app.components.frontend.main import SystemDashboard
 from app.services.system.models import ComponentStatus
-
-
-def status(name: str, state: str = "healthy", **metadata: Any) -> ComponentStatus:
-    return ComponentStatus(
-        name=name,
-        status=state,
-        message="ok",
-        response_time_ms=1.0,
-        metadata=dict(metadata),
-    )
+from tests._fake_runtime import component_status as status
 
 
 def make_card(name: str, data: ComponentStatus) -> ft.Container:

@@ -20,6 +20,7 @@ from ..models import (
     ProviderInfo,
     STTProvider,
     TranscriptionResult,
+    answered,
     server_url,
 )
 from .providers import OpenAIWhisperProvider
@@ -95,8 +96,15 @@ class ServerSTTProvider(OpenAIWhisperProvider):
     async def transcribe(self, audio: AudioInput) -> TranscriptionResult:
         """What was said, charted with how long it took (its Inference page)."""
         started = time.perf_counter()
+        with answered(self.provider_type, self.base_url):
+            heard = await self._heard(audio)
+        await series.record({hearing_server.LATENCY: time.perf_counter() - started})
+        return heard
+
+    async def _heard(self, audio: AudioInput) -> TranscriptionResult:
+        """What was said, or the server's own reason why it was not heard."""
         try:
-            heard = await super().transcribe(audio)
+            return await super().transcribe(audio)
         except RuntimeError as failed:
             # Its model still arriving is why, said for whoever asked.
             if arriving := hearing_server.fetching():
@@ -112,8 +120,6 @@ class ServerSTTProvider(OpenAIWhisperProvider):
                     f"{hearing_server.NAME}: {reason}"
                 ) from failed
             raise
-        await series.record({hearing_server.LATENCY: time.perf_counter() - started})
-        return heard
 
 
 async def fill(url: str) -> None:

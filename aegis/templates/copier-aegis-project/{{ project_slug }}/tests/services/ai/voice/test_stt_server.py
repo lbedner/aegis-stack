@@ -168,14 +168,41 @@ async def test_fetching_wins_over_an_error_body(
     )
 
 
-async def test_an_unreachable_server_still_raises_runtime_error(
+def _refused_connection() -> httpx.Response:
+    raise httpx.ConnectError("Connection refused")
+
+
+async def test_one_that_is_not_running_says_where_and_what_to_set(
     heard: BaseSTTProvider,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def refused_connection() -> httpx.Response:
-        raise httpx.ConnectError("Connection refused")
+    openai_answering(monkeypatch, _refused_connection)
 
-    openai_answering(monkeypatch, refused_connection)
+    with pytest.raises(speech_server.SpeechServerError) as refused:
+        await heard.transcribe(CLIP)
+
+    assert str(refused.value) == (
+        f"No hearing server answered at {URL}. Start it, or check HEARING_BASE_URL."
+    )
+
+
+async def test_fetching_wins_over_no_answer(
+    heard: BaseSTTProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """speaches answers nothing while it fetches its first model."""
+    monkeypatch.setattr(hearing_server, "fetching", lambda: {PARAKEET: HALFWAY})
+    openai_answering(monkeypatch, _refused_connection)
+
+    with pytest.raises(speech_server.SpeechServerError, match="is downloading"):
+        await heard.transcribe(CLIP)
+
+
+async def test_any_other_failure_is_not_the_servers(
+    heard: BaseSTTProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    openai_answering(monkeypatch, lambda: httpx.Response(200, json=["not a reply"]))
 
     with pytest.raises(RuntimeError, match="Transcription failed"):
         await heard.transcribe(CLIP)

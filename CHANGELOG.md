@@ -216,6 +216,10 @@
   `finance.import.finished` with those counts. A preview logs none of them,
   and the log leaves out payees, memos, amounts, account names and file
   names (#2697).
+- **A finance import no longer loads an account's whole history.** Finding
+  duplicates reads only the columns it compares, and only the transactions the
+  file edits are loaded in full. What an import adds, edits and skips is
+  unchanged (#2698).
 - **A meeting question answered in the app now records what the answer cost**,
   so Overseer's Runner page shows it and counts it in the 7-day figure. An
   action of your own that runs in the app now returns `AppAnswer` (from

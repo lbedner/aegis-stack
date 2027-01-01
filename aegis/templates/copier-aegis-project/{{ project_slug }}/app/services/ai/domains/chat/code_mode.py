@@ -24,7 +24,7 @@ for issue in found.get("issues", []):
     by_page[issue["page"]] = by_page.get(issue["page"], 0) + 1
 print(by_page)"""
 
-SANDBOX_RULES = f"""\
+_RULES_HEAD = f"""\
 {HEADING}
 
 run_code is NOT a REPL. Every call carries a COMPLETE script - fetch,
@@ -82,15 +82,29 @@ result whatever you would check next (a read's `total` or `note`, a row \
 count), never confirm it in a second run.
 - Asked about one thing (an account, a card, a payee), read every tool \
 that knows it in that first script - its account, its bills, its \
-transactions - not one tool a run. A later run never fetches again what \
-an earlier one fetched: its variables are still set.
+transactions - not one tool a run."""
+
+_PERSISTENT_VARS_RULE = (
+    " A later run never fetches again what an earlier one fetched: "
+    "its variables are still set."
+)
+
+_TOTAL_RULE = """\
 - A total a tool returns (net worth, a month's spending) is the answer. \
 Never recompute it or adjust it in another run with a figure from memory \
-or the conversation; say that figure beside it instead.
+or the conversation; say that figure beside it instead."""
+
+_DRAW_CARD_RULE = """\
 - If `draw_card` is among your functions, end that same script with it, \
 printing what it answers (its description shows how), from the figures \
 that script fetched: \
 decide the card before you run, never skip it, never draw in a later run."""
+
+MCP_SANDBOX_RULES = f"{_RULES_HEAD}\n{_TOTAL_RULE}"
+
+SANDBOX_RULES = (
+    f"{_RULES_HEAD}{_PERSISTENT_VARS_RULE}\n{_TOTAL_RULE}\n{_DRAW_CARD_RULE}"
+)
 
 
 def with_sandbox_rules(prompt: str, *, code_mode: bool) -> str:

@@ -182,6 +182,7 @@
 
 ### Fixed
 
+- **MCP `run_code` now includes the applicable sandbox rules in its tool description.** Shared `SANDBOX_RULES` in `code_mode.py` is split so MCP clients receive the Monty rules without the chat-only persistent-variable and `draw_card` rules (#2657).
 - Generated READMEs now build the project structure from folders on disk and refresh it when the stack changes.
 - Closing an Overseer drawer now cleans up its live stream immediately.
 

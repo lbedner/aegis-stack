@@ -6,7 +6,8 @@ with distinct FITIDs, and a messy payee; ``sample_quicken.qif`` has 8, with a
 split, a transfer and an identical same-day pair.
 """
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from datetime import date, timedelta
 import os
 from pathlib import Path
@@ -15,6 +16,8 @@ import threading
 from typing import Any
 
 import pytest
+from sqlalchemy import event
+from sqlalchemy.orm import Session
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -30,8 +33,10 @@ from app.services.finance.adapters.importers.base import (
     ParsedTransaction,
     compute_import_hash,
 )
+from app.services.finance.adapters.importers.classify import plan_transactions
 from app.services.finance.adapters.importers.csv_profiles import UnknownCsvLayoutError
 from app.services.finance.adapters.importers.ofx import parse_ofx
+from app.services.finance.adapters.importers.plan import ImportPlan
 from app.services.finance.adapters.importers.qif import _parse_qif_date, parse_qif
 from app.services.finance.models import (
     FinanceAccount,
@@ -100,6 +105,22 @@ async def _ingest(
         default_account_id=account.id if account else None,
         auto_create_accounts=account is None,
     )
+
+
+@contextmanager
+def _loaded(model: type[Any]) -> Iterator[list[Any]]:
+    """The ``model`` rows made into objects from the database in the block."""
+    rows: list[Any] = []
+
+    def keep(_session: Any, instance: Any) -> None:
+        if isinstance(instance, model):
+            rows.append(instance)
+
+    event.listen(Session, "loaded_as_persistent", keep)
+    try:
+        yield rows
+    finally:
+        event.remove(Session, "loaded_as_persistent", keep)
 
 
 def _whose(
@@ -440,6 +461,39 @@ class TestImportPipeline:
         # independent of row count.
         assert 0 < small
         assert large <= small + 1, f"query count grew with rows: {small} -> {large}"
+
+    async def test_planning_loads_only_the_rows_it_edits(
+        self, account: FinanceAccount, async_db_session: AsyncSession
+    ) -> None:
+        """An account holds years of rows and a statement touches few: finding
+        duplicates reads columns, and only an edited row becomes an object."""
+        history = [_row(amount=-100 - i, name=f"Payee {i}") for i in range(200)]
+        await _ingest(async_db_session, history, account)
+        stored = await rows_of(async_db_session, FinanceTransaction)
+        (renamed_id,) = [row.id for row in stored if row.name == "Payee 0"]
+
+        async def _plan(rows: list[ParsedTransaction]) -> tuple[ImportPlan, list[int]]:
+            # Or the session hands back the rows it holds, and loads none.
+            async_db_session.expunge_all()
+            with _loaded(FinanceTransaction) as loaded:
+                plan = await plan_transactions(
+                    async_db_session,
+                    owner_user_id=1,
+                    parsed=rows,
+                    default_account_id=account_id,
+                )
+            return plan, [row.id for row in loaded]
+
+        account_id = account.id
+        again = [row.model_copy() for row in history[1:4]]
+        plan, loaded = await _plan([*again, _row(amount=-9_999)])
+        assert (plan.count("duplicate"), plan.count("inserted")) == (3, 1)
+        assert loaded == []
+
+        plan, loaded = await _plan([*again, _row(amount=-100, name="Renamed")])
+        assert (plan.count("duplicate"), plan.count("updated")) == (3, 1)
+        assert loaded == [renamed_id]
+        assert set(plan.existing_by_id) == {renamed_id}
 
 
 class TestImportHashRecipe:

@@ -57,6 +57,13 @@ def test_by_kind_until_the_viewer_picks_concern(client: TestClient) -> None:
     assert _grouping(html) == {overseer_sections.Grouping.KIND}
 
 
+def test_live_status_dots_keep_their_sse_listener(client: TestClient) -> None:
+    html = page_html(client, "/overseer")
+    dots = select(html, '#overseer-sidebar a[hx-swap="outerHTML"] [sse-swap]')
+    assert dots
+    assert all(dot.get("hx-swap") == "innerHTML" for dot in dots)
+
+
 def test_by_concern_every_page_in_its_section_at_its_own_address(
     client: TestClient,
 ) -> None:

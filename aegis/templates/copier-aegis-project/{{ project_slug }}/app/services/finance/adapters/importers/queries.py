@@ -7,6 +7,9 @@ writes.
 
 from __future__ import annotations
 
+from datetime import date as date_cls
+from typing import NamedTuple
+
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -60,16 +63,52 @@ async def account_ref(db: AsyncSession, account_id: int) -> FinanceAccount | Non
     return await live_row(db, FinanceAccount, account_id, None, with_deleted=True)
 
 
+class DedupKeys(NamedTuple):
+    """What finding a duplicate compares of a stored transaction."""
+
+    id: int
+    account_id: int
+    source: str
+    external_id: str | None
+    external_id_source: str | None
+    import_hash: str | None
+    date: date_cls
+    amount: int
+
+
 async def live_transactions_for_accounts(
     db: AsyncSession, account_ids: list[int] | set[int]
-) -> list[FinanceTransaction]:
-    """Every live row on the touched accounts - the dedup-lane preload."""
+) -> list[DedupKeys]:
+    """Every live row on the touched accounts - the dedup-lane preload. Only
+    the columns compared: an account holds years of rows, a file edits few."""
     if not account_ids:
         return []
-    query = live(FinanceTransaction, None).where(
-        FinanceTransaction.account_id.in_(account_ids)
+    query = select(
+        FinanceTransaction.id,
+        FinanceTransaction.account_id,
+        FinanceTransaction.source,
+        FinanceTransaction.external_id,
+        FinanceTransaction.external_id_source,
+        FinanceTransaction.import_hash,
+        FinanceTransaction.date_,
+        FinanceTransaction.amount,
+    ).where(
+        *live_filters(FinanceTransaction, None),
+        FinanceTransaction.account_id.in_(account_ids),
     )
-    return list((await db.exec(query)).all())
+    return [DedupKeys(*row) for row in (await db.exec(query)).all()]
+
+
+async def transactions_by_id(
+    db: AsyncSession, transaction_ids: set[int]
+) -> dict[int, FinanceTransaction]:
+    """The live rows an import edits, whole."""
+    if not transaction_ids:
+        return {}
+    query = live(FinanceTransaction, None).where(
+        FinanceTransaction.id.in_(transaction_ids)
+    )
+    return {row.id: row for row in (await db.exec(query)).all()}
 
 
 async def deleted_transactions_for_accounts(

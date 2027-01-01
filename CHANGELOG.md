@@ -183,6 +183,8 @@
 ### Fixed
 
 - **MCP `run_code` now includes the applicable sandbox rules in its tool description.** Shared `SANDBOX_RULES` in `code_mode.py` is split so MCP clients receive the Monty rules without the chat-only persistent-variable and `draw_card` rules (#2657).
+- Overseer sidebar health dots continue updating after their first status change.
+
 - Generated READMEs now build the project structure from folders on disk and refresh it when the stack changes.
 - Closing an Overseer drawer now cleans up its live stream immediately.
 
@@ -226,6 +228,10 @@
   `finance.import.finished` with those counts. A preview logs none of them,
   and the log leaves out payees, memos, amounts, account names and file
   names (#2697).
+- **A finance import no longer loads an account's whole history.** Finding
+  duplicates reads only the columns it compares, and only the transactions the
+  file edits are loaded in full. What an import adds, edits and skips is
+  unchanged (#2698).
 - **A meeting question answered in the app now records what the answer cost**,
   so Overseer's Runner page shows it and counts it in the 7-day figure. An
   action of your own that runs in the app now returns `AppAnswer` (from

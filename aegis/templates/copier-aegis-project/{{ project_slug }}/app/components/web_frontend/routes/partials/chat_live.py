@@ -50,6 +50,7 @@ from app.services.shared.deps import get_optional_owner_user_id
 
 from .chat_live_lines import CUES, SEEN_CHARS, TIME_UP, allowed, opening, say
 from .chat_live_relay import send, staging, tell
+from .chat_surface import voice_for
 
 # A mount's longest call (``ChatSurface.longest_call``): this long before
 # it, the assistant is cued to wrap up; at it, the call ends and the page
@@ -260,7 +261,7 @@ def live_router(
             subject=bound.subject,
             surface=bound.surface,
             agent_slug=_answers(bound),
-            voice=settings,
+            voice=await voice_for(bound, owner_user_id, engine) or settings,
             admin=admin,
         )
 

@@ -189,8 +189,14 @@ if TYPE_CHECKING:
         clips,
         design,
         live_engines,
+        own_voice,
         profiles,
         pronunciations,
+    )
+    from app.services.ai.domains.voice.own_voice import (
+        SetVoiceResult,
+        get_user_voice,
+        set_user_voice,
     )
 {%- endif %}
 {%- if ai_voice and ai_backend != "memory" and ai_framework == "pydantic-ai" %}
@@ -271,6 +277,7 @@ if TYPE_CHECKING:
 {%- if ai_voice and ai_backend != "memory" %}
     from app.services.ai.models.voice import (
         LiveEngine,
+        UserVoiceChoice,
         VoiceClip,
         VoiceProfile,
         VoicePronunciation,

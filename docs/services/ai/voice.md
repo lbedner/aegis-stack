@@ -510,6 +510,41 @@ call and a tool to end it.
   the socket too, not only shown no phone. A `bind` may depend on what a socket carries (the session cookie or a
   bearer header) and never on `Request`, which a socket does not have.
 
+### A voice of a user's own
+
+By default everyone hears the install's active voice profile. To let an app's
+own users choose, list the voice profile names they may pick in `.env`:
+
+```bash
+AI_USER_VOICES=["Nova","Kore"]
+```
+
+Empty (the default), nobody picks. `set_user_voice` saves a user's choice and
+`get_user_voice` reads it, both from `app.services.ai.service`. Each takes your
+route's session (`db`), and you commit:
+
+```python
+result = await set_user_voice(db, user.id, "Nova")
+if not result.success:
+    print(result.message)  # not on the list, or not a saved profile
+
+await set_user_voice(db, user.id, None)  # back to the install's voice
+```
+
+- It applies to a signed-in user on a chat page of the app's own (a mount with
+  `operator_controls=False`): both replies read aloud (`/speech/say` and
+  `/messages/.../speech`) and live calls (realtime engines and local chains).
+- Each user's voice resolves to an isolated copy of settings without mutating
+  the shared settings, so concurrent users each keep their own voice.
+- Guests have no choice: they all share one account, so do not call
+  `set_user_voice` for one.
+- Overseer's chat, the JSON API and the CLI speak as before. Meetings speak the
+  active voice profile, on a local chain too.
+- On a live call, if the active realtime engine cannot speak the user's chosen
+  voice, the call speaks the install's voice instead.
+- Deleting a voice profile removes any user choices that name it; a choice
+  whose profile has left `AI_USER_VOICES` is ignored until it is back.
+
 ---
 
 ## Pronunciation
@@ -604,6 +639,7 @@ The Flet Overseer's voice tab has the same two views, over the API.
 | `TTS_MODEL` | `gpt-realtime-2.1-mini` | TTS model (Gemini: `gemini-3.8-flash-tts`) |
 | `TTS_VOICE` | `alloy` | Default voice |
 | `TTS_SPEED` | `1.0` | Speed multiplier (0.25-4.0) |
+| `AI_USER_VOICES` | `[]` | JSON list of voice profile names an app's own users may pick (empty: nobody picks) |
 | `SPEECH_BASE_URL` | unset | A speech server's address (`http://host.docker.internal:8880/v1`) |
 | `SPEECH_SERVER` | `kokoro_fastapi` | Which speech server it is |
 | `HEARING_BASE_URL` | `http://speaches:8000/v1` with `inference[speaches]`, else unset | A hearing server's address |

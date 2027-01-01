@@ -25,7 +25,7 @@ from app.services.ai.models.providers import AIProvider
 
 from ..live_engines import split_model
 from ..models import AudioFormat, AudioInput, SpeechRequest
-from ..tts import realtime
+from ..tts import TTSService, realtime
 from . import turns
 from .connection import CascadeConnection
 from .unsaid import Check
@@ -144,12 +144,14 @@ async def for_call(
     model: str,
     *,
     user_id: str | None,
+    voice: Any = None,
     check: Check | None = None,
 ) -> CascadeRealtimeModel:
     """The cascade on ``model`` ("llamacpp:<id>", "anthropic:<id>"), hearing
-    and speaking in the voice profile's own STT and TTS (``ai.stt``,
-    ``ai.tts``), what they spend recorded against the caller (``user_id``).
-    ``check``: what her answers are held to (``unsaid``)."""
+    and speaking in ``voice`` (or the install's ``ai.tts`` when None /
+    unchanged) and the profile's STT (``ai.stt``), what they spend recorded
+    against the caller (``user_id``). ``check``: what her answers are held
+    to (``unsaid``)."""
     from app.core.config import settings
     from app.services.ai.domains.llm import providers
     from app.services.ai.domains.llm.config import AIServiceConfig
@@ -157,6 +159,9 @@ async def for_call(
     provider, name = split_model(model)
     config = AIServiceConfig(provider=AIProvider(provider), model=name)
     brain, _ = await providers.model_for(config, settings)
+
+    voice_settings = voice if voice is not None else settings
+    tts = None if voice is None or voice is settings else TTSService(voice)
 
     async def hear(pcm: bytes) -> str:
         audio = AudioInput(
@@ -168,13 +173,13 @@ async def for_call(
 
     def say(sentence: str) -> AsyncIterator[bytes]:
         line = SpeechRequest(text=sentence, format=AudioFormat.WAV)
-        return pcm_at(OUTPUT_RATE, ai.tts.synthesize_stream(line, user_id))
+        return pcm_at(OUTPUT_RATE, (tts or ai.tts).synthesize_stream(line, user_id))
 
     return CascadeRealtimeModel(
         brain,
         hear=hear,
         say=say,
-        down=_down(settings),
+        down=_down(voice_settings),
         deaf=_deaf(settings),
         rules_last=provider in LOCAL_PROVIDERS,
         check=check,
@@ -187,7 +192,7 @@ def _down(settings: Any) -> str:
     from ..catalog import get_tts_provider
 
     engine = get_tts_provider(settings.TTS_PROVIDER)
-    who = settings.VOICE_PROFILE or "her voice"
+    who = getattr(settings, "VOICE_PROFILE", None) or "her voice"
     return f"{engine.name if engine else settings.TTS_PROVIDER} stopped: {who} cannot speak"
 
 

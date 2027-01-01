@@ -977,3 +977,62 @@ async def test_what_follows_the_sound_in_a_wav_is_not_played() -> None:
     pieces = [one async for one in call.pcm_at(realtime.RATE, answered())]
 
     assert b"".join(pieces) == bytes(8)
+
+
+async def test_a_chain_call_speaks_in_the_calls_voice_not_the_installs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each chain call given its own voice settings builds its own TTS
+    without touching ``ai.tts`` or shared settings."""
+    from app.core.config import settings
+
+    heard_tts: list[tuple[str, str, str | None]] = []
+
+    class _FakeTTS:
+        def __init__(self, voice_settings: Any) -> None:
+            self._voice = voice_settings.TTS_VOICE
+
+        async def synthesize_stream(
+            self, line: Any, user_id: str | None = None
+        ) -> AsyncIterator[bytes]:
+            heard_tts.append((self._voice, line.text, user_id))
+            yield realtime.wav(bytes(2 * 12_000), 12_000)
+
+    async def install_tts(line: Any, user_id: str | None = None) -> AsyncIterator[bytes]:
+        heard_tts.append(("install", line.text, user_id))
+        yield realtime.wav(bytes(2 * 12_000), 12_000)
+
+    monkeypatch.setattr(call, "TTSService", _FakeTTS)
+    ai = SimpleNamespace(
+        stt=SimpleNamespace(),
+        tts=SimpleNamespace(synthesize_stream=install_tts),
+    )
+    voice_a = SimpleNamespace(
+        TTS_PROVIDER="openai", TTS_VOICE="nova", VOICE_PROFILE="Nova"
+    )
+    voice_b = SimpleNamespace(
+        TTS_PROVIDER="gemini", TTS_VOICE="Kore", VOICE_PROFILE="Kore"
+    )
+
+    m_a, m_b, m_install = await asyncio.gather(
+        for_call(ai, "ollama:qwen3.8:27b", user_id="u1", voice=voice_a),
+        for_call(ai, "ollama:qwen3.8:27b", user_id="u2", voice=voice_b),
+        for_call(ai, "ollama:qwen3.8:27b", user_id="u3"),
+    )
+
+    assert m_a.down == "OpenAI stopped: Nova cannot speak"
+    assert m_b.down == "Gemini stopped: Kore cannot speak"
+
+    async def speak(model: CascadeRealtimeModel, text: str) -> bytes:
+        return b"".join([piece async for piece in model._say(text)])
+
+    await asyncio.gather(
+        speak(m_a, "One."), speak(m_b, "Two."), speak(m_install, "Three.")
+    )
+
+    assert set(heard_tts) == {
+        ("nova", "One.", "u1"),
+        ("Kore", "Two.", "u2"),
+        ("install", "Three.", "u3"),
+    }
+    assert settings.TTS_VOICE != "nova"

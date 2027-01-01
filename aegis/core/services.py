@@ -906,6 +906,7 @@ SERVICES: dict[str, ServiceSpec] = {
                     "tests/services/ai/_agents.py",
                     # Seeded rows are never put back by a boot.
                     "tests/services/ai/voice/test_seeded_rows_survive_boot.py",
+                    "app/services/ai/domains/voice/own_voice.py",
                     "app/services/ai/domains/voice/profiles.py",
                     "app/services/ai/domains/voice/engine_use.py",
                     "tests/services/ai/voice/test_engine_use.py",
@@ -1008,6 +1009,7 @@ SERVICES: dict[str, ServiceSpec] = {
                     "tests/services/ai/voice/test_realtime_calls.py",
                     "tests/services/ai/voice/test_call_setup.py",
                     "tests/services/ai/voice/test_speech_costs.py",
+                    "tests/services/ai/voice/test_own_voice.py",
                     "tests/services/ai/voice/test_voice_design.py",
                     "tests/services/ai/voice/test_voice_profiles.py",
                     "tests/services/rag/test_knowledge_sync.py",

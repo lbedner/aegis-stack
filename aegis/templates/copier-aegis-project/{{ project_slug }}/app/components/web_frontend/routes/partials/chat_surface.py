@@ -62,6 +62,24 @@ def chooses_model(bound: ChatSurface, owner_user_id: int | None) -> bool:
     return signed_in and not bound.operator_controls
 
 
+async def voice_for(
+    bound: ChatSurface, owner_user_id: int | None, engine: Any | None = None
+) -> Any:
+    """The caller's own voice settings (``AI_USER_VOICES``), or None for the
+    install's voice: whoever may choose a model may choose a voice. On a
+    call, ``engine`` is what has to speak it."""
+    if (
+        not chat.PERSISTED
+        or owner_user_id is None
+        or not chooses_model(bound, owner_user_id)
+    ):
+        return None
+    from app.core.config import settings
+    from app.services.ai.service import own_voice
+
+    return await own_voice.settings_for_user(owner_user_id, settings, engine=engine)
+
+
 def live_sockets(
     mount: ChatSurface, socket_guard: Callable[..., Any], *, admin: bool = False
 ) -> APIRouter | None:
@@ -335,21 +353,39 @@ def chat_router(mount: ChatSurface, guard: Callable[..., Any]) -> APIRouter:
                 return JSONResponse({"error": NOTHING_HEARD}, status_code=422)
             return JSONResponse({"text": text})
 
+        async def _speak(
+            words: str, bound: ChatSurface, owner_user_id: int | None
+        ) -> Response:
+            voice = await voice_for(bound, owner_user_id)
+            said = await (
+                chat.synthesize(words)
+                if voice is None
+                else chat.synthesize(words, voice)
+            )
+            return _audio(said)
+
         @router.get("/speech/say")
-        async def say(text: str = "") -> Response:
+        async def say(
+            bound: Mount,
+            owner_user_id: Annotated[int | None, Depends(get_optional_owner_user_id)],
+            text: str = "",
+        ) -> Response:
             """One sentence said aloud, as a reply streams in."""
             words = chat.spoken(text)
             if not words:
                 raise HTTPException(status_code=422)
-            return _audio(await chat.synthesize(words))
+            return await _speak(words, bound, owner_user_id)
 
         @router.get("/messages/{conversation_id}/{message_id}/speech")
         async def speak(
-            bound: Mount, conversation_id: str, message_id: str
+            bound: Mount,
+            owner_user_id: Annotated[int | None, Depends(get_optional_owner_user_id)],
+            conversation_id: str,
+            message_id: str,
         ) -> Response:
             """A stored answer said aloud."""
             found = await stored(bound, conversation_id, message_id)
-            return _audio(await chat.synthesize(chat.spoken(found.content)))
+            return await _speak(chat.spoken(found.content), bound, owner_user_id)
 
     # A drawn card and the paste index are rows: neither without a database.
     if chat.PERSISTED:

@@ -5,6 +5,7 @@ A package of their own, so ``ai_voice``
 owns their migration."""
 
 from .call_setup import CallSetup
+from .choice import UserVoiceChoice
 from .clip import VoiceClip
 from .delivery import (
     VoiceAccent,
@@ -22,6 +23,7 @@ from .pronunciation import VoicePronunciation
 __all__ = [
     "CallSetup",
     "LiveEngine",
+    "UserVoiceChoice",
     "VoiceAccent",
     "VoiceClip",
     "VoiceEmotion",

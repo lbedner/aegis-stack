@@ -200,6 +200,166 @@ def test_only_a_signed_in_user_of_the_app_answers_on_a_model_of_their_own(
     assert [turn["own_model"] for turn in turns] == [own]
 
 
+@pytest.mark.skipif(
+    not (chat_surface.HAS_VOICE and chat_surface.PERSISTED),
+    reason="per-user voice requires voice and a database",
+)
+@pytest.mark.parametrize(
+    ("operator", "user", "owner", "offered", "expected_voice"),
+    [
+        (False, "7", 7, ["Nova"], "nova"),
+        (True, "7", 7, ["Nova"], "install"),
+        (False, "guest:a", 7, ["Nova"], "install"),
+        (False, "7", None, ["Nova"], "install"),
+        (False, "7", 7, [], "install"),
+    ],
+)
+def test_only_a_signed_in_user_of_the_app_hears_a_voice_of_their_own(
+    turns: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    operator: bool,
+    user: str,
+    owner: int | None,
+    offered: list[str],
+    expected_voice: str,
+) -> None:
+    from app.core.config import settings as app_settings
+    from app.services.ai.models.voice import VoiceProfile
+    from app.services.ai.service import own_voice, profiles
+
+    nova = VoiceProfile(
+        name="Nova", tts_provider="openai", tts_model="tts-1", voice="nova"
+    )
+    heard: list[str] = []
+
+    async def settings_for_user(
+        uid: int, base: Any, *, engine: Any = None
+    ) -> Any | None:
+        if not base.AI_USER_VOICES or uid != 7:
+            return None
+        return profiles.settings_for(nova, base)
+
+    async def fake_synthesize(text: str, voice: Any = None) -> Any:
+        heard.append(voice.TTS_VOICE if voice is not None else "install")
+        return SimpleNamespace(audio=b"WAV", media_type="audio/wav")
+
+    async def fake_conversation(
+        conversation_id: str, user_id: str | None = None
+    ) -> Conversation | None:
+        return _conversation(conversation_id, user_id or user, "3")
+
+    monkeypatch.setattr(ai_service, "get_conversation", fake_conversation)
+    monkeypatch.setattr(own_voice, "settings_for_user", settings_for_user)
+    monkeypatch.setattr(chat_surface, "synthesize", fake_synthesize)
+    monkeypatch.setattr(app_settings, "AI_USER_VOICES", offered)
+    monkeypatch.setattr(app_settings, "TTS_VOICE", "alloy")
+
+    async def bound() -> ChatSurface:
+        return replace(MOUNT, user=user, subject="3", operator_controls=operator)
+
+    app = FastAPI()
+    app.include_router(chat_router(replace(MOUNT, bind=bound), allow))
+    app.dependency_overrides[get_optional_owner_user_id] = lambda: owner
+    client = TestClient(app)
+
+    assert client.get("/chat/speech/say", params={"text": "Hello."}).status_code == 200
+    assert client.get("/chat/messages/mine/a1/speech").status_code == 200
+    assert heard == [expected_voice, expected_voice]
+    assert app_settings.TTS_VOICE == "alloy"
+
+
+@pytest.mark.skipif(
+    not (chat_surface.HAS_VOICE and chat_surface.PERSISTED),
+    reason="per-user voice requires voice and a database",
+)
+@pytest.mark.asyncio
+async def test_two_users_reading_aloud_at_once_keep_their_own_voice(
+    turns: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from httpx import ASGITransport, AsyncClient
+    from app.core.config import settings as app_settings
+    from app.services.ai.domains.voice.tts.service import TTSService
+    from app.services.ai.models.voice import VoiceProfile
+    from app.services.ai.service import AudioFormat, SpeechResult, own_voice, profiles
+
+    choices = {
+        7: VoiceProfile(
+            name="Nova", tts_provider="openai", tts_model="tts-1", voice="nova"
+        ),
+        8: VoiceProfile(
+            name="Kore",
+            tts_provider="gemini",
+            tts_model="gemini-3.8-flash-tts",
+            voice="Kore",
+        ),
+    }
+
+    async def settings_for_user(
+        uid: int, base: Any, *, engine: Any = None
+    ) -> Any | None:
+        return profiles.settings_for(choices[uid], base) if uid in choices else None
+
+    class _FakeProvider:
+        def __init__(self, provider: Any, voice: str) -> None:
+            self.provider_type = provider
+            self._voice = voice
+
+        async def synthesize(self, request: Any) -> SpeechResult:
+            await asyncio.sleep(0.01)
+            return SpeechResult(
+                audio=f"{self._voice}:{request.text}".encode(),
+                format=AudioFormat.WAV,
+                provider=self.provider_type,
+            )
+
+    def fake_provider(*, provider: Any, voice: str, **_: Any) -> _FakeProvider:
+        return _FakeProvider(provider, voice)
+
+    monkeypatch.setattr(own_voice, "settings_for_user", settings_for_user)
+    monkeypatch.setattr(
+        "app.services.ai.domains.voice.tts.service.get_tts_provider", fake_provider
+    )
+    monkeypatch.setattr(
+        TTSService, "_record_usage", lambda *_, **__: asyncio.sleep(0)
+    )
+    monkeypatch.setattr(app_settings, "AI_USER_VOICES", ["Nova", "Kore"])
+    monkeypatch.setattr(app_settings, "TTS_VOICE", "alloy")
+
+    async def bound(request: Request) -> ChatSurface:
+        return replace(
+            MOUNT, user=request.headers["x-user"], operator_controls=False
+        )
+
+    async def owner(request: Request) -> int:
+        return int(request.headers["x-user"])
+
+    app = FastAPI()
+    app.include_router(chat_router(replace(MOUNT, bind=bound), allow))
+    app.dependency_overrides[get_optional_owner_user_id] = owner
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        r7, r8 = await asyncio.gather(
+            client.get(
+                "/chat/speech/say",
+                params={"text": "Hi seven."},
+                headers={"x-user": "7"},
+            ),
+            client.get(
+                "/chat/speech/say",
+                params={"text": "Hi eight."},
+                headers={"x-user": "8"},
+            ),
+        )
+
+    assert r7.content == b"nova:Hi seven."
+    assert r8.content == b"Kore:Hi eight."
+    assert app_settings.TTS_VOICE == "alloy"
+
+
 def test_a_turn_continues_only_the_mounts_own_conversation(
     client: TestClient, turns: list[dict[str, Any]]
 ) -> None:

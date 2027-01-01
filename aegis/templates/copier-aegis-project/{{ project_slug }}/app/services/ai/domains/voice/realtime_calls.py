@@ -201,6 +201,7 @@ async def realtime_for(
             ai,
             model,
             user_id=user_id,
+            voice=voice,
             check=Check(
                 brief=config.call_length == DEFAULT_CALL_LENGTH,
                 draws=DRAW_CARD in config.tool_names,

@@ -4266,6 +4266,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#a-steps-board" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A steps board
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -7308,6 +7319,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#a-steps-board" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A steps board
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -7362,6 +7384,30 @@
 <h2 id="the-bugs-board">The bugs board</h2>
 <p>With the <a href="../../tracker/">tracker service</a>, a page can show how the bugs are going: <code>--board bugs</code>, <code>"board": "bugs"</code>, or <strong>Shows</strong> in Overseer. It draws three large numbers, open, new in the last seven days and closed in them, each over the figure for the week before; open is red when it has risen. Under them are new and closed bars for the last eight weeks.</p>
 <p>A bug is an issue labelled <code>bug</code> in any tracked repo. The figures come from the tracker's own tables, so no model is asked, and a sync during a call changes the tile.</p>
+<h2 id="a-steps-board">A steps board</h2>
+<p>A page can show how people are moving through a set of steps, from figures sent to it: <code>--board steps</code>, <code>"board": "steps"</code>, or <strong>Shows</strong> in Overseer. Each step is a bar split into parts, with the count in each, and the parts are named above them.</p>
+<p>The app does not fetch the figures. Whatever can read them (a script, a scheduled job, another agent) sends them, and each send replaces the last:</p>
+<div class="language-json highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="p">{</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span><span class="nt">&quot;note&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Jan 4 to Jan 10&quot;</span><span class="p">,</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">  </span><span class="nt">&quot;steps&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">    </span><span class="p">{</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">      </span><span class="nt">&quot;label&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Welcome call&quot;</span><span class="p">,</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">      </span><span class="nt">&quot;parts&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">        </span><span class="p">{</span><span class="nt">&quot;label&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;done&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;count&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">39</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;standing&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;done&quot;</span><span class="p">},</span>
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="w">        </span><span class="p">{</span><span class="nt">&quot;label&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;booked&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;count&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">12</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;standing&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;under_way&quot;</span><span class="p">},</span>
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="w">        </span><span class="p">{</span><span class="nt">&quot;label&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;not yet&quot;</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;count&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">16</span><span class="p">,</span><span class="w"> </span><span class="nt">&quot;standing&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;waiting&quot;</span><span class="p">}</span>
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="w">      </span><span class="p">]</span>
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a><span class="w">    </span><span class="p">}</span>
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="w">  </span><span class="p">]</span>
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="p">}</span>
+</span></code></pre></div>
+<ul>
+<li><strong><code>label</code></strong> is your own word for a part. <strong><code>standing</code></strong> picks its color: <code>done</code>, <code>under_way</code>, <code>check</code>, <code>missed</code> or <code>waiting</code>. Labels that share one are drawn in paler shades of it.</li>
+<li>A part with a count of 0 takes no room in its bar.</li>
+<li>At most 12 steps, and 6 different part labels across them.</li>
+<li><strong><code>note</code></strong> is what the figures cover, drawn under the title, up to 60 characters. Give its dates: the last figures sent stay up, and "this week" would be wrong a week later. <code>figures_at</code> on the page says when they were sent.</li>
+</ul>
+<p>Send them to <code>PUT /api/v1/meetings/pages/{id}/figures</code>, or with <code>my-app meetings pages send &lt;id&gt; figures.json</code>. In the app, an agent with the <code>meeting_pages</code> tool sends them by the page's title, and the page is made if there is none. With auth, a page made in Overseer, from the terminal or by an admin's agent has no owner: send to it from the terminal, or as an admin's agent. Figures sent during a call change the tile without starting the page's turn over.</p>
 <p><strong>Preview</strong> on a page's row draws it as her tile would, without a call. A question page is not asked for its preview.</p>
 
 

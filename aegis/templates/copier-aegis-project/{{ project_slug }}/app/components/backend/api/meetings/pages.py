@@ -13,6 +13,7 @@ from app.services.meetings.service import (
     MeetingPageChoice,
     PageIn,
     PagesService,
+    StepsIn,
     TilePage,
 )
 
@@ -66,6 +67,13 @@ async def clear(meeting_id: int | None = None, svc: PagesService = Pages) -> Res
 async def edit(page_id: int, body: PageIn, svc: PagesService = Pages) -> MeetingPage:
     with as_http():
         return await svc.edit(page_id, body)
+
+
+@router.put("/{page_id}/figures", response_model=MeetingPage)
+async def send(page_id: int, body: StepsIn, svc: PagesService = Pages) -> MeetingPage:
+    """What a steps page draws, in place of what was sent before."""
+    with as_http():
+        return await svc.send(page_id, body)
 
 
 @router.delete("/{page_id}", status_code=status.HTTP_204_NO_CONTENT)

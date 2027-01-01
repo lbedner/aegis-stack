@@ -8,12 +8,11 @@
 // in brief on a panel, or the card it drew there (``focus.card``, its
 // picture handed over once as ``drawn``: tile.py); the others are pills
 // along the foot (``pills``: up next, and earlier). Between requests, a page
-// of hers (``page``: pages.py) takes the place of the question. The bottom right stays empty: Meet lays the host's
-// own picture there. Drawn at twice the size (``SCALE``), for a sharp
-// picture once Meet has compressed it.
+// of hers (``page``: pages.py) takes the place of the question. The bottom
+// right stays empty (but for a card she drew or a page, each as wide as
+// the tile): Meet lays the host's own picture there. Drawn at twice the
+// size (``SCALE``), for a sharp picture once Meet has compressed it.
 (() => {
-  // What a card she draws is laid out smaller by, and so drawn larger.
-  const ZOOM = 1.25;
   const THEME = __THEME__;
   const W = 640, H = 360, TEAL = THEME.primary, DARK = THEME['base-200'];
   const LIGHT = THEME['base-content'], MUTED = THEME.neutral, PANEL = THEME['base-100'];
@@ -21,10 +20,18 @@
   const SCALE = 2;
   // Kept clear of the edges: Meet crops a tile to fit, and lays its own
   // controls over the bot's preview at the bottom.
-  const EDGE = 36, M = 24;
-  // The corner Meet lays the host's own picture over: nothing drawn there.
+  const M = 24;
+  // The corner Meet lays the host's own picture over: a request's words and
+  // pills keep out of it; a page or a card she drew does not.
   const PIP_W = 170, PIP_H = 100;
-  const SAFE = 0.84;
+  const SAFE = 0.92;
+  // A page or a card she drew runs to that margin at the sides, and stops
+  // ``CUT`` short of it above and below: in a wide window Meet cuts there,
+  // and lays her name over the foot. What is left between is ``ROOM``.
+  const CUT = 20, ROOM = H - CUT * 2;
+  // How high a card she draws is laid out, then drawn larger to fill that:
+  // the least a full table or chart fits in (``chat_cards.TILE_ROWS``).
+  const CARD_H = 288;
   // The panel under the question, left of that corner.
   const PANEL_W = W - M * 2 - PIP_W - 12;
   const card = __START__;
@@ -117,6 +124,9 @@
     return out;
   }
 
+  // ``text`` on one line, cut to ``width``.
+  const line1 = (g, text, width) => lines(g, text, width, 1)[0] || '';
+
   function write(g, text, x, y) {
     g.fillText(text, x, y);
     widest = Math.max(widest, x + g.measureText(text).width);
@@ -155,13 +165,13 @@
     return title(g, headline, M + 88, 24, most);
   }
 
-  // A headline in bold, wrapped to ``most`` lines from ``y``: where the
-  // next thing starts.
-  function title(g, text, y, size, most) {
+  // A headline in bold, wrapped to ``most`` lines from ``y``, ``x`` in from
+  // both sides: where the next thing starts.
+  function title(g, text, y, size, most, x = M) {
     g.textAlign = 'left';
     g.fillStyle = LIGHT;
     g.font = `600 ${size}px sans-serif`;
-    for (const line of lines(g, text, W - M * 2, most)) y = write(g, line, M, y) + size + 6;
+    for (const line of lines(g, text, W - x * 2, most)) y = write(g, line, x, y) + size + 6;
     return y;
   }
 
@@ -187,7 +197,7 @@
         g.fillStyle = TEAL;
         g.font = '15px sans-serif';
         const doing = focus.step ? `◌ ${focus.step}` : focus.status;
-        write(g, lines(g, doing, width, 1)[0] || '', M, at);
+        write(g, line1(g, doing, width), M, at);
         at += 30;
       }
       if (focus.voice) {
@@ -203,10 +213,10 @@
   }
 
   // A page of hers while she listens (``page``): the tile is the page's
-  // alone, not her name or state. Its title, then the card she drew for it,
-  // or the board of figures it is (``page.board``), or its text on a panel
-  // down to the foot, left of the host's corner, each of its lines
-  // wrapped and the rest cut where it runs out.
+  // alone, not her name or state, and all of it but what Meet may cut
+  // (``SAFE``, ``CUT``). Its title, then the card she drew for it, or the
+  // board of figures it is (``page.board``), or its text on a panel down to
+  // the foot, each of its lines wrapped and the rest cut where it runs out.
   function paged(g) {
     const page = card.page, pad = 14, step = 23;
     const drawnCard = pictured(page.card);
@@ -214,62 +224,136 @@
       cardPanel(g, drawnCard);
       return;
     }
-    const top = title(g, page.title, M + 30, 28, 1) - 10;
+    g.translate(0, CUT);
+    const top = title(g, page.title, 24, 28, 1, 0) - 10;
     if (page.board) {
-      boardPanel(g, page.board);
+      (page.board.steps.length ? stepsPanel : boardPanel)(g, page.board);
       return;
     }
     if (!page.text) return;
-    const h = H - M - 8 - top;
-    box(g, M, top, PANEL_W, h);
+    const h = ROOM - top;
+    box(g, 0, top, W, h);
     g.fillStyle = LIGHT;
     g.font = '17px sans-serif';
     let y = top + pad + 15, left = Math.floor((h - pad) / step);
     for (const said of page.text.split('\n')) {
       if (left <= 0) break;
-      const wrapped = lines(g, said, PANEL_W - pad * 2, left);
-      for (const line of wrapped) y = write(g, line, M + pad, y) + step;
+      const wrapped = lines(g, said, W - pad * 2, left);
+      for (const line of wrapped) y = write(g, line, pad, y) + step;
       if (!wrapped.length) y += step;
       left -= Math.max(wrapped.length, 1);
     }
   }
 
-  // A board: large numbers across the tile, over the weeks' bars, which
-  // stop left of the host's corner.
+  // How a part of a step stands: its color, how solid, and what its count
+  // is written in.
+  const STANDS = {
+    done: [TEAL, 1, DARK],
+    under_way: [TEAL, 0.5, LIGHT],
+    check: [AMBER, 1, DARK],
+    missed: [RED, 1, DARK],
+    waiting: [BORDER, 1, LIGHT],
+  };
+  // ``pale``: how far toward white, from 0 to 1.
+  function swatch(g, standing, pale, x, y, w, h) {
+    const [color, solid] = STANDS[standing];
+    for (const [fill, alpha] of [[PANEL, 1], [color, solid], [LIGHT, pale]]) {
+      g.fillStyle = fill;
+      g.globalAlpha = alpha;
+      g.fillRect(x, y, w, h);
+    }
+    g.globalAlpha = 1;
+  }
+  // Steps: what each part is called, then a bar each, split into its parts
+  // by how they stand, down to the foot.
+  function stepsPanel(g, board) {
+    g.fillStyle = MUTED;
+    g.font = '14px sans-serif';
+    write(g, line1(g, board.note, W), 0, 46);
+
+    const legend = new Map(board.steps.flatMap(({ parts }) => parts.map((p) => [p.label, p.standing])));
+    const order = Object.keys(STANDS);
+    const called = [...legend].sort(([, a], [, b]) => order.indexOf(a) - order.indexOf(b));
+    // Those that stand alike are told apart by shade, each paler than the last.
+    const pales = new Map(called.map(([label, standing], i) =>
+      [label, 1 - 0.6 ** (i - called.findIndex(([, other]) => other === standing))]));
+    // Side by side; where they run over, the longest are cut until they fit.
+    const mark = 18, gap = 18, space = W + gap - called.length * (mark + gap);
+    const widths = called.map(([label]) => g.measureText(label).width);
+    let cap = W, at = 0;
+    while (widths.reduce((sum, w) => sum + Math.min(w, cap), 0) > space) cap--;
+    called.forEach(([label, standing]) => {
+      swatch(g, standing, pales.get(label), at, 60, 12, 12);
+      const text = line1(g, label, cap);
+      g.fillStyle = LIGHT;
+      write(g, text, at + mark, 71);
+      at += mark + g.measureText(text).width + gap;
+    });
+
+    const top = 86, name = 168, long = W - name;
+    const step = (ROOM - top) / board.steps.length, tall = step - 5;
+    const size = Math.max(12, Math.min(20, step * 0.56));
+    const most = Math.max(1, ...board.steps.map(({ parts }) => parts.reduce((sum, part) => sum + part.count, 0)));
+    board.steps.forEach(({ label, parts }, i) => {
+      const y = top + step * i, base = y + tall / 2 + size * 0.36;
+      g.textAlign = 'left';
+      g.fillStyle = LIGHT;
+      g.font = `${size}px sans-serif`;
+      write(g, line1(g, label, name - 10), 0, base);
+      g.fillStyle = PANEL;
+      g.fillRect(name, y, long, tall);
+      // Each as long as its share, and never too short to read its count.
+      g.font = `600 ${size}px sans-serif`;
+      const counted = parts.filter((part) => part.count);
+      const wide = counted.map(({ count }) => Math.max(g.measureText(count).width + 8, (count / most) * long));
+      const fit = Math.min(1, long / wide.reduce((sum, w) => sum + w, 0));
+      let x = name;
+      g.textAlign = 'center';
+      counted.forEach(({ label, count, standing }, n) => {
+        const w = wide[n] * fit, pale = pales.get(label);
+        swatch(g, standing, pale, x, y, w - 1, tall);
+        g.fillStyle = pale ? DARK : STANDS[standing][2];
+        g.fillText(count, x + w / 2, base, w - 2);
+        x += w;
+      });
+    });
+  }
+
+  // A board: large numbers across the tile, over the weeks' bars.
   function boardPanel(g, board) {
-    const col = (W - M * 2) / board.stats.length;
+    const gap = 8, col = (W + gap) / board.stats.length;
     g.textAlign = 'center';
     board.stats.forEach((stat, i) => {
-      const x = M + col * (i + 0.5);
-      box(g, x - col / 2 + 4, 70, col - 8, 128);
+      const x = col * (i + 0.5) - gap / 2;
+      box(g, x - (col - gap) / 2, 52, col - gap, 128);
       g.fillStyle = stat.alarm ? RED : LIGHT;
       g.font = '700 76px sans-serif';
-      g.fillText(String(stat.value), x, 140);
+      g.fillText(String(stat.value), x, 122);
       g.fillStyle = MUTED;
       g.font = '600 18px sans-serif';
-      g.fillText(stat.label.toUpperCase(), x, 168);
+      g.fillText(stat.label.toUpperCase(), x, 150);
       g.font = '14px sans-serif';
-      g.fillText('was ' + stat.was, x, 190);
+      g.fillText('was ' + stat.was, x, 172);
     });
     g.textAlign = 'left';
     if (board.note) {
       g.fillStyle = MUTED;
       g.font = '17px sans-serif';
-      write(g, board.note, M, 236);
+      write(g, board.note, 0, 218);
       return;
     }
     // One scale for both rows, so they can be compared.
     const most = Math.max(1, ...board.rows.flatMap((row) => row.values));
-    const label = 70, tall = 48, step = (PANEL_W - label) / board.rows[0].values.length;
+    const label = 70, tall = 56, step = (W - label + gap) / board.rows[0].values.length;
     board.rows.forEach((row, i) => {
-      const base = 264 + i * (tall + 14);
+      const base = ROOM - (board.rows.length - 1 - i) * (tall + 12);
       g.fillStyle = MUTED;
       g.font = '600 13px sans-serif';
-      write(g, row.label.toUpperCase(), M, base);
+      write(g, row.label.toUpperCase(), 0, base);
       g.fillStyle = i ? TEAL : AMBER;
       row.values.forEach((value, at) => {
         const h = Math.max(2, (value / most) * tall);
-        g.fillRect(M + label + step * at, base - h, step - 8, h);
+        g.fillRect(label + step * at, base - h, step - gap, h);
       });
     });
   }
@@ -297,7 +381,7 @@
   // The card she drew, the tile's alone and as big as fits: a chart or
   // table is read while she talks through it.
   function cardPanel(g, drawnCard) {
-    const scale = Math.min(W / drawnCard.width, H / drawnCard.height);
+    const scale = Math.min(W / drawnCard.width, ROOM / drawnCard.height);
     const dw = drawnCard.width * scale, dh = drawnCard.height * scale;
     g.drawImage(drawnCard, (W - dw) / 2, (H - dh) / 2, dw, dh);
     widest = Math.max(widest, (W + dw) / 2);
@@ -323,7 +407,7 @@
         g.font = '13px sans-serif';
         const room = Math.min(220, stop - x - 16 - g.measureText(mark).width);
         if (room < 50) break;
-        const text = lines(g, pill.question, room, 1)[0] || '';
+        const text = line1(g, pill.question, room);
         const w = 16 + g.measureText(mark + text).width;
         box(g, x, base - 17, w, 24);
         g.fillStyle = pill.mark === 'answered' ? TEAL : MUTED;
@@ -456,8 +540,9 @@
     picture() { return canvas.toDataURL(); },
     // Whether the card she drew is up on the panel (its picture loaded).
     panelShown() { return drawnCards.has((card.focus ?? card.page)?.card); },
-    // What a card she draws is pictured at: the tile's shape, its scale.
-    panel() { return {width: W / ZOOM, height: H / ZOOM, scale: SCALE * ZOOM * SAFE}; },
+    // What a card she draws is pictured at: the shape it is drawn in, its
+    // scale.
+    panel() { return {width: CARD_H * W / ROOM, height: CARD_H, scale: SCALE * SAFE * ROOM / CARD_H}; },
     typing() { return Boolean(keys?.on); },
     // How far right the last drawing's text reached: never past the card.
     widest() { return widest; },

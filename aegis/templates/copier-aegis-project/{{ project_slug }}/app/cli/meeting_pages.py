@@ -11,6 +11,8 @@ import typer
 
 from app.cli import theme
 from app.core.db import get_async_session
+from app.core.figures import misfit
+from app.core.formatting import counted
 from app.services.meetings.service import (
     BOARDS,
     PAGE_SECONDS,
@@ -19,6 +21,7 @@ from app.services.meetings.service import (
     PageNotFoundError,
     PageRefusedError,
     PagesService,
+    StepsIn,
     choice_line,
     page_kind,
 )
@@ -117,8 +120,29 @@ async def preview(page_id: int = typer.Argument(..., help="The page's id")) -> N
         console.print(f"{stat.label}: {stat.value} (was {stat.was})")
     for row in board.rows:
         console.print(f"{row.label} by week: {' '.join(map(str, row.values))}")
+    for step in board.steps:
+        stand = ", ".join(f"{p.count} {p.label}" for p in step.parts)
+        console.print(f"{step.label}: {stand}")
     if board.note:
         console.print(board.note)
+
+
+@app.command()
+async def send(
+    page_id: int = typer.Argument(..., help="The steps page's id"),
+    file: typer.FileText = typer.Argument("-", help="Its figures as JSON; -: stdin"),
+) -> None:
+    """Send a steps page the figures it draws, in place of the last."""
+    try:
+        figures = StepsIn.model_validate_json(file.read())
+    except ValidationError as exc:
+        theme.fail(misfit(exc, StepsIn))
+    async with get_async_session() as session:
+        try:
+            page = await PagesService(session, None).send(page_id, figures)
+        except (PageNotFoundError, PageRefusedError) as exc:
+            theme.fail(str(exc))
+    theme.good(f"Page {page.id}: {counted(len(figures.steps), 'step')}")
 
 
 @app.command()

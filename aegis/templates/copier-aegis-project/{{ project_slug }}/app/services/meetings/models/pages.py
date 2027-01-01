@@ -5,9 +5,9 @@ shows, held still or in turn."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 from sqlalchemy import JSON, Column, Index, Text, false
 from sqlmodel import Field, SQLModel
 
@@ -24,9 +24,17 @@ LEAST_PAGE_SECONDS = 5
 LEAST_ASK_SECONDS = 60
 MOST_TITLE_CHARS = 80
 # The figures a page can draw in place of text (``domains.pages.boards``).
-BoardName = Literal["", "bugs"]
+BoardName = Literal["", "bugs", "steps"]
 # Each board as it is called where one is chosen or listed.
-BOARDS: dict[str, str] = {"bugs": "Bugs board"}
+BOARDS: dict[str, str] = {"bugs": "Bugs board", "steps": "Steps"}
+
+# How those counted in a part of a step stand, which is its color.
+Standing = Literal["done", "under_way", "check", "missed", "waiting"]
+# The most of each that can be read on a tile.
+MOST_STEPS = 12
+MOST_PARTS = 6
+MOST_LABEL_CHARS = 40
+MOST_NOTE_CHARS = 60
 
 
 class MeetingPage(SQLModel, table=True):
@@ -34,7 +42,8 @@ class MeetingPage(SQLModel, table=True):
     title over its text, or over her answer where the text is a question
     she is asked (``asks``; a page of only a title asks that), again each
     time round or after ``every_seconds``. Or a board of figures
-    (``board``), drawn as they are."""
+    (``board``), drawn as they are: a steps board's are those last sent to
+    it (``figures``, a ``StepsIn``)."""
 
     __tablename__ = "meeting_page"
     __table_args__ = (Index("ix_meeting_page_owner", "owner_user_id"),)
@@ -53,6 +62,8 @@ class MeetingPage(SQLModel, table=True):
     board: str = Field(
         default="", max_length=16, sa_column_kwargs={"server_default": ""}
     )
+    figures: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
+    figures_at: datetime | None = Field(default=None)
     created_at: datetime = Field(default_factory=utcnow)
 
 
@@ -110,14 +121,55 @@ class BoardRow(BaseModel):
     values: list[int]
 
 
-class Board(BaseModel):
-    """What her tile draws for a board page; ``note`` where the figures
-    are not to be taken as read."""
+class StepPart(BaseModel):
+    """How many at a step stand one way, by the sender's word for it
+    ("booked"); ``standing`` picks its color."""
 
     model_config = FIGURES
 
-    stats: list[BoardStat]
-    rows: list[BoardRow]
+    label: str = Field(min_length=1, max_length=MOST_LABEL_CHARS)
+    count: int = Field(ge=0)
+    standing: Standing
+
+
+class BoardStep(BaseModel):
+    """One step, and how everyone counted at it stands."""
+
+    model_config = FIGURES
+
+    label: str = Field(min_length=1, max_length=MOST_LABEL_CHARS)
+    parts: list[StepPart] = Field(min_length=1, max_length=MOST_PARTS)
+
+
+class StepsIn(BaseModel):
+    """A steps page's figures as they are sent: its steps in order, and
+    what they cover, with its dates ("Jan 4 to Jan 10")."""
+
+    model_config = FIGURES
+
+    steps: list[BoardStep] = Field(min_length=1, max_length=MOST_STEPS)
+    note: str = Field(default="", max_length=MOST_NOTE_CHARS)
+
+    @model_validator(mode="after")
+    def _one_legend(self) -> Self:
+        """Every step's parts share the tile's one legend."""
+        stands = {(p.label, p.standing) for step in self.steps for p in step.parts}
+        if len({label for label, _ in stands}) < len(stands):
+            raise ValueError("a label stands for one standing in every step")
+        if len(stands) > MOST_PARTS:
+            raise ValueError(f"at most {MOST_PARTS} different part labels")
+        return self
+
+
+class Board(BaseModel):
+    """What her tile draws for a board page: numbers over bars by week, or
+    steps. ``note``: what the figures cover, or why not to rely on them."""
+
+    model_config = FIGURES
+
+    stats: list[BoardStat] = []
+    rows: list[BoardRow] = []
+    steps: list[BoardStep] = []
     note: str = ""
 
 

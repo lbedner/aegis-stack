@@ -123,6 +123,20 @@ async def test_a_bugs_board_is_chosen_in_the_page_modal(
     assert [p.board for p in pages] == ["bugs"]
 
 
+async def test_a_steps_page_is_made_in_the_page_modal(
+    overseer: TestClient, async_db_session: AsyncSession
+) -> None:
+    _saved(
+        overseer.post(
+            PARTIALS, data={"title": "Onboarding", "board": "steps"}, headers=HX
+        )
+    )
+
+    (page,) = await PagesService(async_db_session, None).pages()
+    modal = overseer.get(f"{PARTIALS}/{page.id}/preview").text
+    assert "No figures sent yet" in one(modal, "iframe").get("srcdoc")
+
+
 async def test_a_page_is_previewed_from_its_row(
     overseer: TestClient, async_db_session: AsyncSession
 ) -> None:

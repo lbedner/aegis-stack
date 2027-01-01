@@ -24,6 +24,8 @@ my-app meetings pages list               # The pages, and what each meeting and 
 my-app meetings pages add "Top bugs" -t "Login loops"   # Make a page (edit <id> --title, remove <id>)
 my-app meetings pages add "Projects" -t "Top 5 projects?" --ask --every 600   # Her answer, asked again after 10 minutes
 my-app meetings pages add "Bugs" --board bugs                                   # Open, new and closed bugs, from the tracker
+my-app meetings pages add "Onboarding" --board steps                            # A bar per step, from figures sent to it
+my-app meetings pages send 4 figures.json                                       # Send them (or pipe the JSON in)
 my-app meetings pages preview 3                                                 # What her tile would draw for it now
 my-app meetings pages show 1 2 -s 20     # The default shows these in turn (-m <id>: one meeting)
 my-app meetings pages stop -m 7          # Meeting 7 shows none (no -m: no default)

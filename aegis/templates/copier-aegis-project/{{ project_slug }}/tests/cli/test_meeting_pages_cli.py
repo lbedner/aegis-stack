@@ -3,6 +3,9 @@
 every meeting, shows. The commands are awaited as they are: the harness
 runs its own loop, and these share the test's database."""
 
+import json
+from pathlib import Path
+
 import click
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -14,7 +17,7 @@ from app.services.meetings.service import (
     choice_line,
     page_kind,
 )
-from tests._meetings import a_meeting
+from tests._meetings import a_meeting, a_step
 from tests._session import opens
 
 
@@ -78,3 +81,22 @@ async def test_a_page_is_previewed_from_the_terminal(
     await cli.preview(made.id)  # type: ignore[arg-type]
 
     assert "Ship pages" in capsys.readouterr().out
+
+
+@pytest.mark.queryspy(allow_n_plus_one=True)  # one flow, read back after each step
+async def test_a_steps_page_is_sent_its_figures_from_a_file(
+    async_db_session: AsyncSession, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    await cli.add("Onboarding", text="", ask=False, every=0, board="steps")
+    (page,) = await PagesService(async_db_session, None).pages()
+    figures, wrong = tmp_path / "figures.json", tmp_path / "wrong.json"
+    figures.write_text(json.dumps({"steps": [a_step(done=51, waiting=16)]}))
+    wrong.write_text("{}")
+
+    with figures.open() as file:
+        await cli.send(page.id, file)  # type: ignore[arg-type]
+    with wrong.open() as file, pytest.raises(click.exceptions.Exit):
+        await cli.send(page.id, file)  # type: ignore[arg-type]
+    await cli.preview(page.id)  # type: ignore[arg-type]
+
+    assert "Logged in: 51 done, 16 waiting" in capsys.readouterr().out

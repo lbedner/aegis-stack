@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import io
-from itertools import count
+from itertools import combinations, count
 import math
 import struct
 import time
@@ -22,6 +22,7 @@ from app.services.meetings.domains.bot import card
 from app.services.meetings.domains.bot.meet import BROWSER_ARGS
 from app.services.meetings.models import (
     IN_THE_APP,
+    MOST_STEPS,
     Going,
     TilePage,
 )
@@ -286,13 +287,31 @@ def test_no_image_shows_initials() -> None:
 # A page at an https address, as Meet's is: the camera and microphone are
 # only offered to a secure page.
 PAGE = "https://meet.test/"
-# A card's picture with something in it, the shape of a full tile.
+# A card's picture with something in it, the shape one is pictured in.
 SOLID = """() => {
   const c = document.createElement('canvas');
-  c.width = 592; c.height = 312;
+  c.width = 640; c.height = 320;
   const g = c.getContext('2d');
   g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
   return c.toDataURL();
+}"""
+
+
+# Whether the edges of a picture of the tile are bare background: the part
+# Meet may cut. In a wide window it cut 5% off the top and the bottom.
+BARE_EDGES = """async (src) => {
+  const image = new Image();
+  image.src = src;
+  await image.decode();
+  const c = document.createElement('canvas'), g = c.getContext('2d');
+  c.width = image.width; c.height = image.height;
+  g.drawImage(image, 0, 0);
+  const bare = g.getImageData(0, 0, 1, 1).data;
+  const x = c.width * 0.035, y = c.height * 0.085;
+  const edges = [[0, 0, c.width, y], [0, c.height - y, c.width, y],
+                 [0, 0, x, c.height], [c.width - x, 0, x, c.height]];
+  return edges.every((edge) => g.getImageData(...edge).data.every(
+    (v, i) => v === bare[i % 4]));
 }"""
 
 
@@ -316,7 +335,7 @@ class Tile:
         return await self.ask("widest") <= 640 and await self.ask("cornerClear")
 
     async def hand_over(self, card_id: str) -> None:
-        """The picture of a card she drew: solid, the shape of a full tile."""
+        """The picture of a card she drew: solid, the shape one is pictured in."""
         picture = await self.page.evaluate(SOLID)
         await self.show(drawn={"id": card_id, "picture": picture})
 
@@ -522,7 +541,17 @@ async def test_a_card_she_drew_takes_the_whole_tile(tile: Tile) -> None:
     await tile.hand_over("c1")
 
     await tile.filled()
-    assert await tile.picture() != in_words
+    drawn = await tile.picture()
+    assert drawn != in_words
+    assert await tile.page.evaluate(BARE_EDGES, drawn)
+
+
+async def test_a_card_is_laid_out_high_enough_for_a_full_one(tile: Tile) -> None:
+    """What does not fit its picture is cut off: a table's 8 rows end at 280
+    (``TILE_ROWS``), and a bar chart of 10 labels them all from 288."""
+    panel = await tile.ask("panel")
+
+    assert panel["height"] >= 288
 
 
 async def test_a_page_of_hers_is_the_card_she_drew_for_it(tile: Tile) -> None:
@@ -542,12 +571,9 @@ async def test_a_page_of_hers_is_the_card_she_drew_for_it(tile: Tile) -> None:
     assert not await tile.ask("panelShown")
 
 
-async def test_a_page_of_hers_is_drawn_and_cut_left_of_the_hosts_corner(
-    tile: Tile,
-) -> None:
-    """A page is the tile alone: its title over its text on a panel, each
-    line wrapped and the rest cut where the panel runs out, the host's
-    corner kept clear; not her name or her status.
+async def test_a_page_of_hers_is_the_tile_alone(tile: Tile) -> None:
+    """Its title over its text on a panel, each line wrapped and the rest
+    cut where the panel runs out; not her name or her status.
     Gone, the card is hers again."""
     idle = await tile.picture()
     text = "Login loops on Safari\n\nSearch is slow\n" + "and more " * 80
@@ -555,7 +581,7 @@ async def test_a_page_of_hers_is_drawn_and_cut_left_of_the_hosts_corner(
 
     await tile.show(status=card.LISTENING, page=shown)
     paged = await tile.picture()
-    assert paged != idle and await tile.fits()
+    assert paged != idle
     await tile.show(status="Thinking", page=shown)
     assert await tile.picture() == paged
 
@@ -617,18 +643,73 @@ async def test_silenced_what_was_playing_stops_and_the_next_plays_at_once(
     assert after == pytest.approx(0.25, abs=0.05)
 
 
-async def test_a_bugs_board_is_drawn_clear_of_the_hosts_corner(tile: Tile) -> None:
-    board = {
-        "stats": [{"label": "Open", "value": 15, "was": 2, "alarm": True}],
-        "rows": [{"label": "New", "values": [1] * 8}],
-        "note": "",
-    }
-    before = await tile.picture()
+BUGS = {
+    "stats": [{"label": "Open", "value": 15, "was": 2, "alarm": True}],
+    "rows": [{"label": "New", "values": [1] * 8}],
+    "steps": [],
+    "note": "",
+}
+# A part too small for its count, one with nobody in it, and as many named
+# at as much length as there may be.
+STEP = {
+    "label": "A step with as long a name as allowed",
+    "parts": [
+        {"label": f"{n} {'long ' * 7}", "count": count, "standing": "done"}
+        for n, count in enumerate([9999, 1, 0, 1, 1, 1])
+    ],
+}
 
-    await tile.show(page={"title": "Bugs", "text": "", "board": board})
 
-    assert await tile.picture() != before
-    assert await tile.ask("cornerClear")
+STEPS = {"steps": [STEP] * MOST_STEPS, "note": "This week " * 12}
+ONE_STEP = {"steps": [STEP], "note": ""}
+
+
+# What a page can draw, under its title.
+DRAWN = pytest.mark.parametrize(
+    "board",
+    [None, BUGS, STEPS, ONE_STEP],
+    ids=["text", "bugs", "steps", "one step"],
+)
+
+
+@DRAWN
+async def test_a_page_takes_the_whole_tile(
+    tile: Tile, board: dict[str, Any] | None
+) -> None:
+    """It runs the tile's width and down to its foot, under the host's
+    corner as a card she drew does; nothing written runs past it."""
+    text = "and more " * 80
+    await tile.show(page={"title": "Board", "text": text, "board": board})
+
+    assert not await tile.ask("cornerClear")
+    assert await tile.ask("widest") <= 640
+
+
+async def test_labels_that_stand_alike_are_told_apart(page: Page) -> None:
+    """Booked and started are both under way: in one color, neither count
+    could be matched to its name. Nor may one pass for another standing."""
+    standings = ["done", "done", "under_way", "under_way", "waiting", "waiting"]
+    parts = [
+        {"label": str(n), "count": 5, "standing": standing}
+        for n, standing in enumerate(standings)
+    ]
+    board = {"steps": [{"label": "Call", "parts": parts}], "note": ""}
+    shown = TilePage.model_validate({"title": "Steps", "text": "", "board": board})
+    await page.set_content(card.preview_document(shown))
+
+    # Just inside each part's left edge, clear of its count.
+    colors = await page.evaluate(
+        """(parts) => {
+          const c = document.querySelector('canvas'), g = c.getContext('2d');
+          return [...Array(parts).keys()].map((n) => {
+            const x = 0.04 + 0.92 * (168 + 472 * (n + 0.15) / parts) / 640;
+            return [...g.getImageData(c.width * x, c.height / 2, 1, 1).data];
+          });
+        }""",
+        len(parts),
+    )
+    for one, other in combinations(colors, 2):
+        assert sum(abs(a - b) for a, b in zip(one, other, strict=True)) > 60
 
 
 async def test_a_preview_draws_the_page_on_its_own(page: Page) -> None:
@@ -671,20 +752,15 @@ async def test_her_tile_wears_the_app_theme(page: Page) -> None:
     assert corner[:3] == [int(dark[i : i + 2], 16) for i in (1, 3, 5)]
 
 
-async def test_nothing_is_drawn_where_meet_crops(page: Page) -> None:
+@DRAWN
+async def test_nothing_is_drawn_where_meet_crops(
+    page: Page, board: dict[str, Any] | None
+) -> None:
     """Meet fills a viewer's window with her tile, cutting its edges: every
     screen keeps a margin of bare background for it to cut."""
     long = "A title long enough to run the whole width of the tile " * 3
-    await page.set_content(card.preview_document(TilePage(title=long, text=long)))
+    shown = TilePage.model_validate({"title": long, "text": long, "board": board})
+    await page.set_content(card.preview_document(shown))
 
-    assert not await page.evaluate(
-        """() => {
-          const c = document.querySelector('canvas'), g = c.getContext('2d');
-          const bare = g.getImageData(0, 0, 1, 1).data;
-          const x = c.width * 0.07, y = c.height * 0.07;
-          const edges = [[0, 0, c.width, y], [0, c.height - y, c.width, y],
-                         [0, 0, x, c.height], [c.width - x, 0, x, c.height]];
-          return edges.some((edge) => g.getImageData(...edge).data.some(
-            (v, i) => v !== bare[i % 4]));
-        }"""
-    )
+    drawn = await page.evaluate("() => document.querySelector('canvas').toDataURL()")
+    assert await page.evaluate(BARE_EDGES, drawn)

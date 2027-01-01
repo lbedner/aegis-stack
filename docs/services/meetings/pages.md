@@ -44,4 +44,33 @@ With the [tracker service](../tracker/index.md), a page can show how the bugs ar
 
 A bug is an issue labelled `bug` in any tracked repo. The figures come from the tracker's own tables, so no model is asked, and a sync during a call changes the tile.
 
+## A steps board
+
+A page can show how people are moving through a set of steps, from figures sent to it: `--board steps`, `"board": "steps"`, or **Shows** in Overseer. Each step is a bar split into parts, with the count in each, and the parts are named above them.
+
+The app does not fetch the figures. Whatever can read them (a script, a scheduled job, another agent) sends them, and each send replaces the last:
+
+```json
+{
+  "note": "Jan 4 to Jan 10",
+  "steps": [
+    {
+      "label": "Welcome call",
+      "parts": [
+        {"label": "done", "count": 39, "standing": "done"},
+        {"label": "booked", "count": 12, "standing": "under_way"},
+        {"label": "not yet", "count": 16, "standing": "waiting"}
+      ]
+    }
+  ]
+}
+```
+
+- **`label`** is your own word for a part. **`standing`** picks its color: `done`, `under_way`, `check`, `missed` or `waiting`. Labels that share one are drawn in paler shades of it.
+- A part with a count of 0 takes no room in its bar.
+- At most 12 steps, and 6 different part labels across them.
+- **`note`** is what the figures cover, drawn under the title, up to 60 characters. Give its dates: the last figures sent stay up, and "this week" would be wrong a week later. `figures_at` on the page says when they were sent.
+
+Send them to `PUT /api/v1/meetings/pages/{id}/figures`, or with `my-app meetings pages send <id> figures.json`. In the app, an agent with the `meeting_pages` tool sends them by the page's title, and the page is made if there is none. With auth, a page made in Overseer, from the terminal or by an admin's agent has no owner: send to it from the terminal, or as an admin's agent. Figures sent during a call change the tile without starting the page's turn over.
+
 **Preview** on a page's row draws it as her tile would, without a call. A question page is not asked for its preview.

@@ -345,7 +345,7 @@ class MeetPage(Steps):
         await card.show(self.page, **update)
 
     async def picture(self, card_id: str) -> bool:
-        """Her card ``card_id`` pictured at her tile's shape (``tile``), and
+        """Her card ``card_id`` pictured to fill her tile (``tile``), and
         handed to the page once, by its id; whether it was."""
         browser = self.page.context.browser
         if browser is None:  # a page not opened by the bot (a test's)

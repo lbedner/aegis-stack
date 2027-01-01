@@ -537,6 +537,13 @@ async def asked_twice(
     return meetings, asked
 
 
+def a_step(**counts: int) -> dict[str, Any]:
+    """A step as a steps page is sent it: ``done=51, waiting=16``, each
+    part called what it stands for."""
+    parts = [{"label": s, "count": n, "standing": s} for s, n in counts.items()]
+    return {"label": "Logged in", "parts": parts}
+
+
 async def a_meeting(session: AsyncSession, owner: int | None = None) -> int:
     """A meeting of ``owner``'s the bot was just asked to join: its id."""
     meeting = await MeetingsService(session, owner).request(MEET, "Notes")

@@ -5,6 +5,7 @@ where none is up."""
 
 import asyncio
 import base64
+import re
 import struct
 from types import SimpleNamespace
 from typing import Any
@@ -97,12 +98,13 @@ async def test_a_long_table_is_cut_to_what_her_tile_can_show(
     """Thirteen issues shrunk into her tile were unreadable: it shows the
     first few, says how many are left, and leaves out columns of words that
     say the same on every row or only repeat the label. A column of figures
-    stays, the same or not."""
+    stays, the same or not. A title too long for its line is cut: wrapped,
+    it pushes the last row off."""
     page = await _card_page(
         monkeypatch,
         "table",
         {
-            "title": "Left to do",
+            "title": "Left to do " + "before the release " * 6,
             "columns": ["", "Milestone", "Open", "State"],
             "figures": [False, True, False],
             "rows": [
@@ -112,10 +114,32 @@ async def test_a_long_table_is_cut_to_what_her_tile_can_show(
         },
     )
 
-    assert "Left to do (+5 more)" in page
+    title = re.search(r"Left to do [^<]*", page)
+    assert title is not None and title[0].strip().endswith("\u2026 (+5 more)")
+    assert len(title[0].strip()) <= 72
     assert "Item 7" in page and "Item 8" not in page
     assert "Open" in page
     assert "State" not in page and "Milestone" not in page
+
+
+async def test_a_tables_title_keeps_to_one_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Short enough to be let be, a title in wide letters still wrapped."""
+    title = "WWWW " * 11
+    payload = {"title": title, "columns": ["", "Open"], "figures": [True]}
+    rows = [{"label": "One", "values": [1]}]
+    html = await _card_page(monkeypatch, "table", payload | {"rows": rows})
+
+    async with live_browser(BROWSER_ARGS) as browser:
+        page = await browser.new_page(viewport={"width": 576, "height": 288})
+        await page.set_content(html, wait_until="domcontentloaded")
+        line = page.get_by_text(title.strip(), exact=True)
+        lines = await line.evaluate(
+            "(el) => { const r = document.createRange(); r.selectNodeContents(el);"
+            " return new Set([...r.getClientRects()].map((b) => b.top)).size; }"
+        )
+    assert lines == 1
 
 
 async def test_a_pie_says_what_each_slice_is(

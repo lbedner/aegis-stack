@@ -13,7 +13,13 @@ from typing import Any
 
 import yaml
 
-from aegis.constants import DOCS_BASE_URL, AnswerKeys
+from aegis.constants import (
+    DOCS_BASE_URL,
+    STOCK_DESCRIPTION,
+    AnswerKeys,
+    ComponentNames,
+    StorageBackends,
+)
 from aegis.core.components import COMPONENTS, ComponentType
 from aegis.core.plugins.spec import PluginSpec
 from aegis.core.services import SERVICES
@@ -108,6 +114,40 @@ def _part_line(spec: PluginSpec) -> str:
     return f"- **{spec.display_title}**: {spec.description}{reach}"
 
 
+def _and(names: list[str]) -> str:
+    return " and ".join(filter(None, [", ".join(names[:-1]), *names[-1:]]))
+
+
+def _mention(spec: PluginSpec, answers: dict[str, Any]) -> str:
+    """``spec`` inside a sentence; a database is named by its engine."""
+    if spec.name == ComponentNames.DATABASE:
+        postgres = answers.get(AnswerKeys.DATABASE_ENGINE) == StorageBackends.POSTGRES
+        return "PostgreSQL" if postgres else "SQLite"
+    return spec.readme.mention or spec.display_title
+
+
+def opening(specs: list[PluginSpec], answers: dict[str, Any]) -> str:
+    """One sentence on what a project is, from what it has: its services,
+    then its optional components."""
+    sentence = "An Aegis Stack application"
+    services = [s.display_title for s in specs if SERVICES.get(s.name) is s]
+    if services:
+        plural = "s" if len(services) > 1 else ""
+        sentence += f" with the {_and(services)} service{plural},"
+    sentence += " on FastAPI"
+    optional = [s for s in specs if COMPONENTS.get(s.name) is s and not _core(s)]
+    if optional:
+        sentence += f" with {_and([_mention(s, answers) for s in optional])}"
+    return f"{sentence}."
+
+
+def _wants_opening(readme: str, answers: dict[str, Any]) -> bool:
+    """Not where the title already has a sentence under it: one the owner
+    typed, or the stock one that earlier versions printed."""
+    typed = answers.get("project_description", STOCK_DESCRIPTION)
+    return typed == STOCK_DESCRIPTION and STOCK_DESCRIPTION not in readme
+
+
 def parts_list(specs: list[PluginSpec]) -> str:
     """A project's README section: its components, then its services, then
     what to do first with each service."""
@@ -129,14 +169,20 @@ def fill_readme(project: Path) -> None:
     """``project``'s README with what it has between its parts markers;
     a README without them (rewritten by its owner) is left alone."""
     readme = project / "README.md"
-    if not readme.exists() or PARTS_START not in readme.read_text(encoding="utf-8"):
+    if not readme.exists():
+        return
+    text = readme.read_text(encoding="utf-8")
+    if PARTS_START not in text:
         return
     block = re.compile(rf"{re.escape(PARTS_START)}.*?{re.escape(PARTS_END)}", re.DOTALL)
-    slug = _answers(project).get("project_slug") or project.name
-    listed = parts_list(installed(project)).replace("<project_slug>", slug)
+    answers = _answers(project)
+    specs = installed(project)
+    slug = answers.get("project_slug") or project.name
+    listed = parts_list(specs).replace("<project_slug>", slug)
+    if _wants_opening(text, answers):
+        listed = f"{opening(specs, answers)}\n\n{listed}"
     filled = f"{PARTS_START}\n{listed}\n{PARTS_END}"
-    text = block.sub(lambda _: filled, readme.read_text(encoding="utf-8"))
-    readme.write_text(text, encoding="utf-8")
+    readme.write_text(block.sub(lambda _: filled, text), encoding="utf-8")
 
 
 def main() -> None:

@@ -177,6 +177,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
     ),
     "worker": ComponentSpec(
         readme=ReadmeWiring(
+            mention="a worker",
             reach="`make logs-worker`; tasks under app/components/worker/tasks",
             env_groups=["WORKER SETTINGS"],
         ),
@@ -282,6 +283,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
     ),
     "scheduler": ComponentSpec(
         readme=ReadmeWiring(
+            mention="a scheduler",
             reach="Runs as its own service; jobs listed on the dashboard",
             cli_groups=["tasks"],
             env_groups=["COMPONENT SETTINGS"],
@@ -480,6 +482,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
     ),
     "storage": ComponentSpec(
         readme=ReadmeWiring(
+            mention="object storage",
             reach="app/core/storage.py; local disk or S3 by backend",
             env_groups=["COMPONENT SETTINGS"],
         ),
@@ -513,6 +516,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
     ),
     "ingress": ComponentSpec(
         readme=ReadmeWiring(
+            mention="a reverse proxy",
             reach="Traefik in front of the app; routes from docker-compose labels",
             env_groups=["COMPONENT SETTINGS"],
         ),
@@ -542,6 +546,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
     ),
     "observability": ComponentSpec(
         readme=ReadmeWiring(
+            mention="observability",
             reach="Logfire tracing; `make logs` for the raw stream",
             env_groups=["COMPONENT SETTINGS"],
         ),
@@ -572,6 +577,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
     ),
     "htmx": ComponentSpec(
         readme=ReadmeWiring(
+            mention="a web frontend",
             reach="Server-rendered pages at /",
         ),
         name="htmx",
@@ -614,6 +620,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
     ),
     "inference": ComponentSpec(
         readme=ReadmeWiring(
+            mention="local inference",
             reach=(
                 "Ollama (OLLAMA_BASE_URL, :11434) or llama.cpp's llama-server "
                 "(LLAMACPP_BASE_URL, :8080), on the host or as a compose "
@@ -763,6 +770,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
     ),
     "secrets": ComponentSpec(
         readme=ReadmeWiring(
+            mention="a secret store",
             reach=(
                 "app.core.secrets: await secrets.get(name); Overseer > Secrets; "
                 "ENCRYPTION_KEY in .env"
@@ -812,6 +820,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
     ),
     "deploy": ComponentSpec(
         readme=ReadmeWiring(
+            mention="a deploy target",
             reach=(
                 "`aegis deploy`; the socket-proxy service answers the Overseer's "
                 "read-only Docker queries"
@@ -875,6 +884,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
     ),
     "mcp": ComponentSpec(
         readme=ReadmeWiring(
+            mention="an MCP server",
             reach=(
                 "`<app> mcp`: the granted tools, over stdio, for Claude "
                 "Desktop, Claude Code or a local model"
@@ -953,6 +963,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
     ),
     ComponentNames.BROWSER: ComponentSpec(
         readme=ReadmeWiring(
+            mention="a browser",
             reach="browser:3000 in the compose network; BROWSER_URL from the host",
             env_groups=["COMPONENT SETTINGS"],
         ),
@@ -987,6 +998,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
     ),
     ComponentNames.RUNNER: ComponentSpec(
         readme=ReadmeWiring(
+            mention="a runner",
             reach="/api/v1/runner and the `runner` CLI; Overseer > Runner",
             cli_groups=["runner"],
         ),

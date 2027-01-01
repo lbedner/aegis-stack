@@ -125,6 +125,11 @@
 
 ### Changed
 
+- **A generated README opens with what the app has.** "An Aegis Stack
+  application with the Blog and Finance services, on FastAPI with a worker and
+  PostgreSQL." in place of one sentence that was the same for every stack, and
+  it follows `aegis add`. A description you typed yourself is printed as it is,
+  and a README from an earlier version keeps its own.
 - **A meeting that did not go to plan says how.** One the bot never got into is
   Missed, one the app stopped or the computer slept through is Cut off, and
   Failed, in red, is only for something that broke. The reason says how long it

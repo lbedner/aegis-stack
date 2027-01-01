@@ -13,7 +13,8 @@
   they may pick in `AI_USER_VOICES`, and save a choice with `set_user_voice`.
   A signed-in user's spoken replies and live calls on the app's own chat page
   then speak in it, isolated per user; the install's voice, guests,
-  Overseer's chat, meetings, the JSON API and the CLI are unchanged. See
+  Overseer's chat, the JSON API and the CLI are unchanged. A meeting on a
+  local chain now speaks the active voice profile, as on the other engines. See
   [Voice](https://docs.aegis-stack.io/services/ai/voice/).
   Adds the `user_voice_choice` table: on an existing project, run
   `make migrate-fix`.

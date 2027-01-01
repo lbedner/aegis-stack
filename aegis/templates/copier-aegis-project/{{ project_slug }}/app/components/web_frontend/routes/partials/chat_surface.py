@@ -62,24 +62,22 @@ def chooses_model(bound: ChatSurface, owner_user_id: int | None) -> bool:
     return signed_in and not bound.operator_controls
 
 
-def chooses_voice(bound: ChatSurface, owner_user_id: int | None) -> bool:
-    """Whether this caller hears a voice of their own choosing
-    (``AI_USER_VOICES``): a signed-in user of the app, never a guest."""
-    return chooses_model(bound, owner_user_id)
-
-
-async def _voice_for(bound: ChatSurface, owner_user_id: int | None) -> Any:
-    """The caller's own voice settings, or None for the install's voice."""
+async def voice_for(
+    bound: ChatSurface, owner_user_id: int | None, engine: Any | None = None
+) -> Any:
+    """The caller's own voice settings (``AI_USER_VOICES``), or None for the
+    install's voice: whoever may choose a model may choose a voice. On a
+    call, ``engine`` is what has to speak it."""
     if (
         not chat.PERSISTED
         or owner_user_id is None
-        or not chooses_voice(bound, owner_user_id)
+        or not chooses_model(bound, owner_user_id)
     ):
         return None
     from app.core.config import settings
     from app.services.ai.service import own_voice
 
-    return await own_voice.settings_for_user(owner_user_id, settings)
+    return await own_voice.settings_for_user(owner_user_id, settings, engine=engine)
 
 
 def live_sockets(
@@ -358,7 +356,7 @@ def chat_router(mount: ChatSurface, guard: Callable[..., Any]) -> APIRouter:
         async def _speak(
             words: str, bound: ChatSurface, owner_user_id: int | None
         ) -> Response:
-            voice = await _voice_for(bound, owner_user_id)
+            voice = await voice_for(bound, owner_user_id)
             said = await (
                 chat.synthesize(words)
                 if voice is None

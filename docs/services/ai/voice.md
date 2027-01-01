@@ -538,7 +538,8 @@ await set_user_voice(db, user.id, None)  # back to the install's voice
   the shared settings, so concurrent users each keep their own voice.
 - Guests have no choice: they all share one account, so do not call
   `set_user_voice` for one.
-- Overseer's chat, meetings, the JSON API and the CLI speak as before.
+- Overseer's chat, the JSON API and the CLI speak as before. Meetings speak the
+  active voice profile, on a local chain too.
 - On a live call, if the active realtime engine cannot speak the user's chosen
   voice, the call speaks the install's voice instead.
 - Deleting a voice profile removes any user choices that name it; a choice

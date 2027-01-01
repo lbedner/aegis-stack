@@ -158,9 +158,6 @@
 
 ### Fixed
 
-- **The assistant's scripts read a field that may be None.** The sandbox rules
-  now say to use `or` with an empty value, as a `.get` default does not cover
-  None and such a script was refused before it ran (#2658).
 - Meeting briefs and series themes now use the day the bot joined, as Runner
   does. If the bot never joined, they keep the day it was asked to join.
 
@@ -189,6 +186,9 @@
 - **`aegis add` refuses an option a component does not take.** `redis[foo]` and
   `database[bogus]` added the component as if the brackets were not there. They
   are now refused with the reason `aegis init` gives.
+- **The assistant's scripts read a field that may be None.** The sandbox rules
+  now say to use `or` with an empty value, as a `.get` default does not cover
+  None and such a script was refused before it ran (#2658).
 - **A finance import says how many rows it read, added, edited and skipped.**
   The import used to finish with nothing in the log. It now logs
   `finance.import.started`, `finance.import.planned` and

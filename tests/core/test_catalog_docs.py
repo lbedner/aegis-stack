@@ -8,9 +8,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+import jinja2
 import pytest
 import yaml
 
+from aegis.constants import STOCK_DESCRIPTION
 from aegis.core import catalog_docs
 from aegis.core.components import COMPONENTS
 from aegis.core.services import SERVICES
@@ -136,6 +138,72 @@ def test_a_projects_readme_lists_exactly_what_it_has(tmp_path: Path) -> None:
     assert "`uv run demo blog import <path>`" in readme  # a service's first step
     assert "insights collect" not in readme
     assert readme.endswith("More.\n")
+
+
+@pytest.mark.parametrize(
+    ("answers", "opening"),
+    [
+        ({}, "An Aegis Stack application on FastAPI."),
+        (
+            {"include_finance": True},
+            "An Aegis Stack application with the Finance service, on FastAPI.",
+        ),
+        (
+            {
+                "include_blog": True,
+                "include_finance": True,
+                "include_worker": True,
+                "include_scheduler": True,
+                "include_database": True,
+                "database_engine": "postgres",
+            },
+            "An Aegis Stack application with the Blog and Finance services, on "
+            "FastAPI with a worker, a scheduler and PostgreSQL.",
+        ),
+        (
+            {"include_redis": True, "include_database": True},
+            "An Aegis Stack application on FastAPI with SQLite and Redis.",
+        ),
+    ],
+)
+def test_a_readme_opens_with_what_the_project_has(
+    tmp_path: Path, answers: dict[str, object], opening: str
+) -> None:
+    answers["project_description"] = STOCK_DESCRIPTION
+    project = _project(tmp_path, answers)
+    for _ in range(2):  # written again on every update
+        catalog_docs.fill_readme(project)
+        readme = (project / "README.md").read_text()
+        assert f"{catalog_docs.PARTS_START}\n{opening}\n\n### Components" in readme
+        assert readme.count("An Aegis Stack application") == 1
+
+
+@pytest.mark.parametrize("typed", ["Books for my bakery.", STOCK_DESCRIPTION])
+def test_a_readme_with_a_sentence_under_its_title_gets_no_second(
+    tmp_path: Path, typed: str
+) -> None:
+    """One its owner typed, or the stock one an earlier version printed."""
+    project = _project(tmp_path, {"project_description": typed})
+    readme = project / "README.md"
+    readme.write_text(readme.read_text().replace("# app\n", f"# app\n\n{typed}\n"))
+    catalog_docs.fill_readme(project)
+    assert readme.read_text().startswith(f"# app\n\n{typed}\n\n")
+    assert "An Aegis Stack application" not in readme.read_text()
+
+
+def test_the_stock_description_is_copiers_default() -> None:
+    questions = yaml.safe_load((ROOT / "copier.yml").read_text())
+    assert questions["project_description"]["default"] == STOCK_DESCRIPTION
+
+
+@pytest.mark.parametrize("typed", ["Books for my bakery.", STOCK_DESCRIPTION])
+def test_a_new_readme_prints_only_a_description_someone_typed(typed: str) -> None:
+    source = (APP.parent / "README.md.jinja").read_text()
+    title = jinja2.Template(source.split("## What It Is Made Of")[0]).render(
+        project_name="app", project_description=typed
+    )
+    under = "" if typed == STOCK_DESCRIPTION else f"\n\n{typed}"
+    assert title.rstrip() == f"# app{under}"
 
 
 def test_a_readme_without_the_markers_is_left_alone(tmp_path: Path) -> None:

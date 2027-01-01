@@ -258,6 +258,10 @@ class ReadmeWiring:
     """Where the reader finds it: a port, a route, or a CLI group.
     Printed as the second column of the "What is running" table."""
 
+    mention: str = ""
+    """How the README's opening sentence names a component, in place of its
+    title: "a worker", "object storage"."""
+
     cli_groups: list[str] = field(default_factory=list)
     """Typer groups this plugin registers (``finance``, ``llm``)."""
 

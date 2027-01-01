@@ -9,6 +9,10 @@ the CLI to improve maintainability and reduce duplication.
 # spec's ``docs_path`` to build the terminal hyperlinks in the guided setup.
 DOCS_BASE_URL = "https://docs.aegis-stack.io/"
 
+# ``copier.yml``'s default for ``project_description``: a project that kept it
+# has no description of its own.
+STOCK_DESCRIPTION = "A production-ready async Python application built with Aegis Stack"
+
 
 class ComponentNames:
     """Standard component names used throughout the CLI."""

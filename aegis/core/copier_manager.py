@@ -24,6 +24,7 @@ from ..config.defaults import (
     version_to_git_tag,
 )
 from ..constants import (
+    STOCK_DESCRIPTION,
     AIFrameworks,
     AIProviders,
     AnswerKeys,
@@ -601,8 +602,7 @@ def generate_with_copier(
         "project_name": template_context["project_name"],
         "project_slug": template_context["project_slug"],
         "project_description": template_context.get(
-            "project_description",
-            "A production-ready async Python application built with Aegis Stack",
+            "project_description", STOCK_DESCRIPTION
         ),
         "author_name": template_context.get("author_name", "Your Name"),
         "author_email": template_context.get("author_email", "your.email@example.com"),

@@ -11,7 +11,7 @@ from collections.abc import Callable
 from dataclasses import replace
 import re
 from textwrap import indent
-from typing import Any
+from typing import Any, NotRequired, TypedDict
 
 from pydantic_ai import Tool
 from pydantic_ai_harness.code_mode._toolset import CodeModeToolset
@@ -20,7 +20,7 @@ import pytest
 
 from app.core.tools import get_tool, load_tools_once
 from app.services.ai.domains.chat.chat_kit.run_code_guard import as_answered
-from app.services.ai.domains.chat.code_mode import EXAMPLE
+from app.services.ai.domains.chat.code_mode import EXAMPLE, SANDBOX_RULES
 from app.services.system.tools import errors
 
 
@@ -58,3 +58,28 @@ def test_every_script_her_finance_map_gives_her_passes_it_too() -> None:
         called = {get_tool(name) for name in re.findall(r"await (\w+)\(", ask.script)}
         assert None not in called, ask.said
         run_checked(ask.script, *(tool.func for tool in called if tool))
+
+
+class Job(TypedDict):
+    schedule: NotRequired[str | None]  # left out where there is none (``absent``)
+
+
+class Jobs(TypedDict):
+    jobs: list[Job]
+
+
+async def jobs() -> Jobs:
+    """Every job, with its schedule if it has one."""
+    return {"jobs": []}
+
+
+def test_a_field_that_may_be_none_is_read_as_the_rule_shows() -> None:
+    """A ``.get`` default stands in for a missing key, not for None, so the
+    check refuses it where it takes the rule's own spelling."""
+    script = 'for item in (await jobs())["jobs"]:\n    print({})'
+    shown = '(item.get("schedule") or "").lower()'
+    assert f"`{shown}`" in SANDBOX_RULES
+    run_checked(script.format(shown), jobs)
+
+    with pytest.raises(pydantic_monty.MontyTypingError, match="`lower` is not defined"):
+        run_checked(script.format('item.get("schedule", "").lower()'), jobs)

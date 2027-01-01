@@ -757,7 +757,7 @@ document.addEventListener('close', (event) => {
   if (drawer.id === 'dialog') markClean(drawer);
   if (drawer.id !== 'drawer') return;
   markClean(drawer);
-  drawer.querySelector('#drawer-body').innerHTML = '';
+  htmx.swap(drawer.querySelector('#drawer-body'), '', { swapStyle: 'innerHTML' });
   const url = new URL(window.location.href);
   if (drawer.dataset.param && url.searchParams.has(drawer.dataset.param)) {
     url.searchParams.delete(drawer.dataset.param);

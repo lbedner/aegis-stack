@@ -174,6 +174,7 @@
 ### Fixed
 
 - Generated READMEs now build the project structure from folders on disk and refresh it when the stack changes.
+- Closing an Overseer drawer now cleans up its live stream immediately.
 
 - The inference overview and `inference status` show download progress while
   the hearing server fetches its first model at startup.

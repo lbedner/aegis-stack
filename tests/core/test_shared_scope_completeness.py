@@ -59,3 +59,17 @@ def test_only_these_are_kept_from_the_engine(template_engine: RenderDiffEngine) 
     } == _ENGINE_UNSAFE_PATHS
     assert set(template_engine.discover_paths()) >= _ENGINE_UNSAFE_PATHS
     assert not _ENGINE_UNSAFE_PATHS & get_all_owned_paths()
+
+
+def test_migration_tools_join_shared_scope_only_with_alembic(
+    template_engine: RenderDiffEngine,
+) -> None:
+    """Without ``alembic/``, an ``aegis add`` that needs no migration leaves
+    ``app/cli/migrate_*.py`` out of shared scope; with ``alembic/``, the
+    render-diff engine still updates them (#1448)."""
+    from aegis.core.migration_generator import MIGRATION_TOOL_FILES
+
+    paths = template_engine.discover_paths()
+    tools = set(MIGRATION_TOOL_FILES)
+    assert tools <= set(get_shared_scope(paths))
+    assert not (tools & set(get_shared_scope(paths, has_alembic=False)))

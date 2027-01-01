@@ -389,16 +389,19 @@ class ManualUpdater:
             project_path=self.project_path,
         )
 
-    @cached_property
+    @property
     def _shared_scope(self) -> list[str]:
         """Candidate template paths ``_regenerate_shared_files`` may touch:
         every path no component/service manifest claims
-        (``get_shared_scope``, aegis-stack#918). Cached — neither the
-        template tree nor the component/service registry changes within one
-        ``ManualUpdater``'s lifetime. Owned files on disk whose content
-        depends on the operated spec join per call (``get_cross_spec_scope``).
+        (``get_shared_scope``, aegis-stack#918/#1448), keeping migration CLI
+        tools out while ``alembic/`` is absent and updating them once it
+        exists. Owned files on disk whose content depends on the operated
+        spec join per call (``get_cross_spec_scope``).
         """
-        return get_shared_scope(self._aegis_template_paths)
+        return get_shared_scope(
+            self._aegis_template_paths,
+            has_alembic=(self.project_path / "alembic").exists(),
+        )
 
     def add_component(
         self,

@@ -71,3 +71,52 @@ def test_an_update_writes_them_too(
 
     assert ran["given"] == answers
     assert ran["include_migrations"] is True
+
+
+def test_database_without_migrations_drops_migration_tools_until_auth_added(
+    make_project: Any,
+    steps: Any,
+    tmp_path: Path,
+) -> None:
+    """Init with only ``database`` removes all eight ``app/cli/migrate_*.py``
+    tools alongside ``alembic/``; an unrelated ``aegis add`` does not recreate
+    them; adding ``auth`` bootstraps ``alembic/``, all eight tools, and
+    generates the initial revision (#1448)."""
+    from aegis.core.manual_updater import ManualUpdater
+    from aegis.core.migration_generator import MIGRATION_TOOL_FILES
+    from tests.core.conftest import left_by_init
+
+    kept = left_by_init(
+        tmp_path / "init-db",
+        ["alembic/env.py", *MIGRATION_TOOL_FILES, "app/core/db.py"],
+        "database",
+    )
+    assert kept == {"app/core/db.py"}
+
+    # Adding database and then an unrelated service without migrations never writes migrate_*.py
+    project = make_project()
+    res_db = ManualUpdater(project).add_component("database", run_post_gen=False)
+    assert res_db.success, res_db.error_message
+    assert not (project / "alembic").exists()
+    assert not any((project / f).exists() for f in MIGRATION_TOOL_FILES)
+
+    res_comms = ManualUpdater(project).add_service("comms", run_post_gen=False)
+    assert res_comms.success, res_comms.error_message
+    assert not (project / "alembic").exists()
+    assert not any((project / f).exists() for f in MIGRATION_TOOL_FILES)
+
+    # Adding auth bootstraps alembic/, all 8 tools, and generates the first revision
+    steps.clear()
+    res_auth = ManualUpdater(project).add_service("auth", run_post_gen=False)
+    assert res_auth.success, res_auth.error_message
+    assert (project / "alembic" / "env.py").is_file()
+    assert all((project / f).is_file() for f in MIGRATION_TOOL_FILES)
+    assert ("migrate_gen", "auth") in steps
+
+    # Once alembic/ exists, render-diff still includes migration tools in shared scope
+    assert set(MIGRATION_TOOL_FILES) <= set(ManualUpdater(project)._shared_scope)
+    assert "SKIPPED" not in (
+        Path(
+            "aegis/templates/copier-aegis-project/{{ project_slug }}/tests/test_every_module_imports.py"
+        ).read_text()
+    )

@@ -2,15 +2,11 @@
 feature the stack lacks does not ship with it, so nothing that later imports
 it breaks at runtime."""
 
-from importlib.util import find_spec
 from pathlib import Path
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-# The migration tools ship with any database, alembic only where something
-# migrates: until they leave with ``alembic/``, a stack without it skips them.
-SKIPPED = () if find_spec("alembic") else ("app.cli.migrate_",)
 # In its own process, so importing everything leaves this one as it was.
 SWEEP = """
 import importlib, sys
@@ -30,7 +26,7 @@ def _modules() -> list[str]:
     for path in sorted((ROOT / "app").rglob("*.py")):
         parts = path.relative_to(ROOT).with_suffix("").parts
         names.append(".".join(parts[:-1] if parts[-1] == "__init__" else parts))
-    return [name for name in names if not name.startswith(SKIPPED)]
+    return names
 
 
 def test_every_module_imports() -> None:

@@ -538,21 +538,29 @@ _ENGINE_UNSAFE_PATHS: frozenset[str] = frozenset(
 )
 
 
-def get_shared_scope(all_paths: Iterable[str]) -> list[str]:
+def get_shared_scope(
+    all_paths: Iterable[str], *, has_alembic: bool = True
+) -> list[str]:
     """Restrict ``all_paths`` (typically ``RenderDiffEngine.discover_paths()``)
     to the render-diff engine's safe scope: every path no component/service
-    manifest claims, minus :data:`_ENGINE_UNSAFE_PATHS`. A manifest-owned
-    file whose content depends on another spec's answers (the scheduler's
-    ``main.py`` on the worker) is reached by :func:`get_cross_spec_scope`.
+    manifest claims, minus :data:`_ENGINE_UNSAFE_PATHS` (and
+    :data:`MIGRATION_TOOL_FILES` when ``has_alembic`` is False). A
+    manifest-owned file whose content depends on another spec's answers (the
+    scheduler's ``main.py`` on the worker) is reached by
+    :func:`get_cross_spec_scope`.
 
     The single canonical scoping expression — callers (``ManualUpdater``,
     tests) use this rather than each re-deriving the set expression
-    themselves. See aegis-stack#918/#919.
+    themselves. See aegis-stack#918/#919/#1448.
     """
+    from .migration_generator import MIGRATION_TOOL_FILES
+
     owned = get_all_owned_paths()
     candidates = set(all_paths)
     scope = candidates - owned
     scope -= _ENGINE_UNSAFE_PATHS
+    if not has_alembic:
+        scope -= set(MIGRATION_TOOL_FILES)
     return sorted(scope)
 
 

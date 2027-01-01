@@ -254,6 +254,7 @@
   `database[neon]` is accepted (neon is postgres). Services that bring
   different databases, such as `ai[sqlite],auth[postgres]`, are refused by
   the same rule.
+- **Stacks without migrations no longer ship unimportable `app/cli/migrate_*.py` tools.** `aegis init` removes all eight migration CLI tools alongside `alembic/` when nothing migrates, `aegis add` leaves them out until `alembic/` exists and bootstraps them with the first migration-bearing part, and generated `tests/test_every_module_imports.py` no longer needs a `SKIPPED` workaround (#1448).
 - **`init --blueprint` builds the blueprint in every terminal.** With `--quick`,
   or where the full-screen setup cannot open, it was dropped without a word and
   every question asked.

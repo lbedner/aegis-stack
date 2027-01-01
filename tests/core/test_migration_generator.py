@@ -249,3 +249,16 @@ def test_the_alembic_bootstrap_formats_what_it_writes(
     )
 
     assert str(tmp_path / "alembic" / "env.py") in formatted
+
+
+def test_migration_tool_files_match_template_cli_tools() -> None:
+    """Every ``app/cli/migrate_*.py.jinja`` tool is listed in
+    ``MIGRATION_TOOL_FILES`` and bootstrapped with ``alembic/`` (#1448)."""
+    cli_dir = get_template_path() / "{{ project_slug }}" / "app" / "cli"
+    templated = sorted(
+        f"app/cli/{p.name.removesuffix('.jinja')}"
+        for p in cli_dir.glob("migrate_*.py.jinja")
+    )
+    assert len(templated) == 8
+    assert templated == migration_generator.MIGRATION_TOOL_FILES
+    assert set(templated) <= set(migration_generator.ALEMBIC_TEMPLATE_FILES)

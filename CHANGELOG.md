@@ -173,6 +173,10 @@
 
 ### Fixed
 
+- **A meeting question answered in the app now records what the answer cost**,
+  so Overseer's Runner page shows it and counts it in the 7-day figure. An
+  action of your own that runs in the app now returns `AppAnswer` (from
+  `domains.actions.registry`) in place of a string.
 - The inference overview and `inference status` show download progress while
   the hearing server fetches its first model at startup.
 

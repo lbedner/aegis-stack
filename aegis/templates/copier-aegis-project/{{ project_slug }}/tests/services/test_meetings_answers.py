@@ -47,7 +47,7 @@ def voiced(monkeypatch: pytest.MonkeyPatch) -> None:
         an_action(monkeypatch, registry.ANSWERS, _unused)
 
 
-async def _unused(prompt: str, owner_user_id: int | None) -> str:
+async def _unused(prompt: str, owner_user_id: int | None) -> registry.AppAnswer:
     raise AssertionError("her answer is held here, never run")
 
 

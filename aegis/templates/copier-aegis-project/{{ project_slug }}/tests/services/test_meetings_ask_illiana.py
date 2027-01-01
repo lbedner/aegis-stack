@@ -100,11 +100,26 @@ async def test_in_a_call_with_her_live_voice_she_answers_through_it(
     voice = FakeLive("Said live.")
 
     in_her_call(voice)
-    assert await ask_ai.answer(question, None) == "Said live."
+    assert await ask_ai.answer(question, None) == registry.AppAnswer("Said live.")
     assert voice.asked == [question]
     for lost in (FakeLive(RuntimeError("Her live call ended")), FakeLive(open=False)):
         in_her_call(lost)
-        assert await ask_ai.answer(question, None) == "From the chat."
+        answered = await ask_ai.answer(question, None)
+        assert answered == registry.AppAnswer("From the chat.")
+
+
+@needs_her
+async def test_her_chat_answer_says_what_it_cost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cost of her chat reply comes back with her words."""
+    from app.services.meetings.domains.actions import ask_ai
+
+    her_turns(monkeypatch, "Sam does.", cost=0.25)
+
+    answered = await ask_ai.answer("Who owns billing?", None)
+
+    assert answered == registry.AppAnswer("Sam does.", cost=0.25)
 
 
 @needs_her
@@ -156,11 +171,11 @@ async def test_only_a_line_put_to_her_by_name_is_answered_aloud(
     whose: list[int | None] = []
     where: list[int | None] = []
 
-    async def probe(prompt: str, owner_user_id: int | None) -> str:
+    async def probe(prompt: str, owner_user_id: int | None) -> registry.AppAnswer:
         voices.append(live.LIVE.get())
         whose.append(live.ASKED.get())
         where.append(live.MEETING.get())
-        return "Done."
+        return registry.AppAnswer("Done.")
 
     an_action(monkeypatch, "probe", probe)
     monkeypatch.setattr(moments_service, "answerer", lambda: None)  # none asked

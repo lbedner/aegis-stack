@@ -26,6 +26,7 @@ from app.services.meetings.domains.actions.registry import (
     QUESTIONS,
     SURFACE,
     Action,
+    AppAnswer,
     chat_user,
     register_action,
 )
@@ -72,7 +73,7 @@ def her() -> Any:
     return AIService(settings)
 
 
-async def answer(prompt: str, owner_user_id: int | None) -> str:
+async def answer(prompt: str, owner_user_id: int | None) -> AppAnswer:
     """Her answer: through her live voice in the call, where there is one
     (told it is a meeting as it opened), else a turn of her own agent, as
     the meeting's owner, the meeting's manners over her prompt
@@ -81,10 +82,11 @@ async def answer(prompt: str, owner_user_id: int | None) -> str:
     if live is not None and live.open:
         try:
             await live.up()  # a dropped call opened again first: told afresh
-            return await live.ask(_since(prompt, live.told))
+            return AppAnswer(await live.ask(_since(prompt, live.told)))
         except (RuntimeError, TimeoutError) as exc:
             logger.warning(f"Her live answer failed ({exc}); she answers in chat")
-    return (await _her_turn(prompt, owner_user_id, IN_A_MEETING)).content
+    said = await _her_turn(prompt, owner_user_id, IN_A_MEETING)
+    return AppAnswer(said.content, cost=(said.metadata or {}).get("cost"))
 
 
 # What she is asked of a line: what its speaker is talking about.

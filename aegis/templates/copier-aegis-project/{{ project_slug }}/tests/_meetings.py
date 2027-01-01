@@ -217,10 +217,13 @@ def parts_are(monkeypatch: pytest.MonkeyPatch, **parts: Category) -> None:
 
 
 def her_turns(
-    monkeypatch: pytest.MonkeyPatch, says: str, card: str | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    says: str,
+    card: str | None = None,
+    cost: float | None = None,
 ) -> list[tuple[str, dict[str, Any]]]:
-    """Each turn of hers answers ``says``, drawing ``card``: what she was
-    asked, and how."""
+    """Each turn of hers answers ``says``, drawing ``card``, at ``cost``
+    where given: what she was asked, and how."""
     from app.services.meetings.domains.actions import ask_ai
 
     asked: list[tuple[str, dict[str, Any]]] = []
@@ -229,7 +232,10 @@ def her_turns(
     class Her:
         async def chat(self, message: str, **kwargs: Any) -> Any:
             asked.append((message, kwargs))
-            return SimpleNamespace(content=says, metadata={"tool_trace": drew})
+            metadata: dict[str, Any] = {"tool_trace": drew}
+            if cost is not None:
+                metadata["cost"] = cost
+            return SimpleNamespace(content=says, metadata=metadata)
 
     monkeypatch.setattr(ask_ai, "her", Her)
     return asked

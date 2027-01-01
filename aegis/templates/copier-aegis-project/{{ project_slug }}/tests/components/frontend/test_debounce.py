@@ -7,6 +7,8 @@ cover the quiet-period behaviour and the supersede guard.
 """
 
 import asyncio
+from collections.abc import Awaitable, Callable, Coroutine
+from typing import Any
 
 import pytest
 
@@ -19,8 +21,8 @@ class FakePage:
     def __init__(self) -> None:
         self.tasks: list[asyncio.Task] = []
 
-    def run_task(self, coro_or_func):
-        task = asyncio.ensure_future(coro_or_func())
+    def run_task(self, work: Callable[[], Coroutine[Any, Any, None]]) -> asyncio.Task:
+        task = asyncio.ensure_future(work())
         self.tasks.append(task)
         return task
 
@@ -31,64 +33,57 @@ class FakePage:
         await asyncio.wait(self.tasks, timeout=2)
 
 
-@pytest.mark.asyncio
-async def test_only_the_last_keystroke_runs() -> None:
-    page = FakePage()
+@pytest.fixture
+def page() -> FakePage:
+    return FakePage()
+
+
+@pytest.fixture
+def calls() -> list[str]:
+    """What ran, in order (``saying``)."""
+    return []
+
+
+def saying(calls: list[str], label: str) -> Callable[[], Awaitable[None]]:
+    async def work() -> None:
+        calls.append(label)
+
+    return work
+
+
+async def test_only_the_last_keystroke_runs(page: FakePage, calls: list[str]) -> None:
     debounce = Debouncer(page, delay=0.01)
-    calls: list[str] = []
-
-    def work(label: str):
-        async def _run() -> None:
-            calls.append(label)
-
-        return _run
 
     for label in ("s", "st", "sta", "star"):
-        debounce.schedule(work(label))
+        debounce.schedule(saying(calls, label))
     await page.settle()
 
     assert calls == ["star"]  # four keystrokes, one request
 
 
-@pytest.mark.asyncio
-async def test_enter_skips_the_wait() -> None:
-    page = FakePage()
-    debounce = Debouncer(page, delay=5)  # long enough that a wait would hang
-    calls: list[str] = []
-
-    async def work() -> None:
-        calls.append("ran")
-
-    debounce.run_now(work)
+async def test_enter_skips_the_wait(page: FakePage, calls: list[str]) -> None:
+    # Long enough that a wait would outlast ``settle``.
+    Debouncer(page, delay=5).run_now(saying(calls, "ran"))
     await page.settle()
 
     assert calls == ["ran"]
 
 
-@pytest.mark.asyncio
-async def test_pending_run_is_dropped_by_a_newer_one() -> None:
-    page = FakePage()
+async def test_enter_mid_typing_drops_the_run_that_was_waiting(
+    page: FakePage, calls: list[str]
+) -> None:
     debounce = Debouncer(page, delay=0.01)
-    calls: list[str] = []
 
-    async def slow() -> None:
-        calls.append("slow")
-
-    async def fast() -> None:
-        calls.append("fast")
-
-    debounce.schedule(slow)
-    debounce.run_now(fast)  # Enter mid-typing
+    debounce.schedule(saying(calls, "typed"))
+    debounce.run_now(saying(calls, "entered"))
     await page.settle()
 
-    assert calls == ["fast"]
+    assert calls == ["entered"]
 
 
-@pytest.mark.asyncio
-async def test_in_flight_work_can_tell_it_was_superseded() -> None:
+async def test_in_flight_work_can_tell_it_was_superseded(page: FakePage) -> None:
     """Cancelling stops a PENDING run; nothing un-sends a request already
     in the air. ``is_current`` is how that work bails before painting."""
-    page = FakePage()
     debounce = Debouncer(page, delay=0)
     painted: list[str] = []
 
@@ -105,8 +100,14 @@ async def test_in_flight_work_can_tell_it_was_superseded() -> None:
     assert painted == ["fresh"]  # the stale response never painted
 
 
-@pytest.mark.asyncio
-async def test_cancel_is_safe_when_nothing_is_scheduled() -> None:
-    debounce = Debouncer(FakePage(), delay=0.01)
+async def test_a_cancelled_run_never_runs_and_cancelling_again_is_safe(
+    page: FakePage, calls: list[str]
+) -> None:
+    debounce = Debouncer(page, delay=0.01)
+    debounce.cancel()  # nothing scheduled
+    debounce.schedule(saying(calls, "typed"))
     debounce.cancel()
-    debounce.cancel()  # idempotent
+    debounce.cancel()
+    await page.settle()
+
+    assert calls == []

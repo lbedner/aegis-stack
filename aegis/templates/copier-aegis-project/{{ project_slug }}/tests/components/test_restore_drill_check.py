@@ -4,7 +4,6 @@ its documents laid out where the settings point, the database whole, the
 app's startup bringing it up, every stored secret readable with this
 ``ENCRYPTION_KEY``, every stored file the rows name present."""
 
-import json
 from pathlib import Path
 import sqlite3
 import tarfile
@@ -17,7 +16,7 @@ from app.core.cache import get_cache
 from app.core.config import settings
 from app.core.storage import content_key
 from app.services.system.backup import BACKUP_FILE_SUFFIX
-from tests._cli import invoke
+from tests._cli import invoke, last_json
 
 pytestmark = [
     pytest.mark.queryspy(allow_n_plus_one=True),
@@ -207,5 +206,5 @@ def test_the_cli_says_each_check_on_its_last_line(
     monkeypatch.setattr(drill, "drill_check", checks)
     result = invoke(["deploy", "drill-check", "/drill"])
     assert result.exit_code == 0
-    said = json.loads(result.output.strip().splitlines()[-1])
+    said = last_json(result.output)
     assert [c["name"] for c in said] == ["database", "files"]

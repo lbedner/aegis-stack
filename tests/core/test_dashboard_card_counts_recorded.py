@@ -1,10 +1,10 @@
 """Every card the framework ships has its field count recorded.
 
 The generated ``test_dashboard_card_render.py`` grades each discovered card
-against ``MINIMUM_FIELDS``, and skips a card it has no number for: a plugin
-installs cards into the same package, and a plugin cannot edit a file the
-framework owns and regenerates. That skip must never cover a first-party
-card, so the "a new card cannot join without recording its number" rule
+against ``MINIMUM_FIELDS``, and asks a card it has no number for only to
+render something: a plugin installs cards into the same package, and a plugin
+cannot edit a file the framework owns and regenerates. That must never cover a
+first-party card, so the "a new card cannot join without recording its number" rule
 moves here, where the framework's own card set is known.
 """
 
@@ -52,5 +52,5 @@ def test_every_framework_card_has_a_recorded_count() -> None:
     missing = sorted(_shipped() - _recorded())
     assert not missing, (
         f"{missing} ship with the framework but are not in MINIMUM_FIELDS; "
-        "the generated render test would skip them as if they were a plugin's."
+        "the generated render test would hold them to one field, like a plugin's."
     )

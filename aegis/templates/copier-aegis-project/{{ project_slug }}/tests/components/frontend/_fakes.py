@@ -23,12 +23,10 @@ def tap(
 
 
 class FakeStorage:
-    """``page.client_storage``: the browser's localStorage, as a dict.
-    ``removed`` lists what was removed, in order."""
+    """``page.client_storage``: the browser's localStorage, as a dict."""
 
     def __init__(self, stored: dict[str, Any] | None = None) -> None:
         self.stored = dict(stored or {})
-        self.removed: list[str] = []
 
     async def get_async(self, key: str) -> Any:
         return self.stored.get(key)
@@ -38,7 +36,6 @@ class FakeStorage:
         return True
 
     async def remove_async(self, key: str) -> None:
-        self.removed.append(key)
         self.stored.pop(key, None)
 
 
@@ -48,7 +45,8 @@ class FakePage:
     Records what the component asked of the runtime instead of doing it:
     ``updates`` counts repaint requests, ``tasks`` collects the coroutines
     handed to ``run_task`` (call them yourself if the test wants the
-    async work to actually happen).
+    async work to actually happen), ``opened`` what was shown over the
+    page (a dialog, a snackbar), ``clipboard`` what was last copied.
     """
 
     def __init__(self, url: str | None = "http://localhost:8001/dashboard") -> None:
@@ -57,10 +55,18 @@ class FakePage:
         self.updates = 0
         self.tasks: list[Any] = []
         self.overlay: list[Any] = []
+        self.opened: list[Any] = []
+        self.clipboard: str | None = None
         self.client_storage = FakeStorage()
 
     def update(self, *controls: Any) -> None:
         self.updates += 1
+
+    def open(self, control: Any) -> None:
+        self.opened.append(control)
+
+    def set_clipboard(self, value: str) -> None:
+        self.clipboard = value
 
     def run_task(self, handler: Any, *args: Any) -> None:
         self.tasks.append((handler, args))

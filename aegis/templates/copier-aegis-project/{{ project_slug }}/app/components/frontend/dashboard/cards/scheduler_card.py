@@ -15,6 +15,7 @@ from app.core.constants import ComponentName
 from app.services.system.models import ComponentStatus
 
 from .card_container import CardContainer
+from .card_metadata import metadata_list, metadata_text
 from .card_utils import (
     create_header_row,
     format_next_run_time,
@@ -83,7 +84,7 @@ class SchedulerCard:
 
     def _create_job_table(self) -> ft.Container:
         """Create the job status table."""
-        upcoming_tasks = self.metadata.get("upcoming_tasks", [])
+        upcoming_tasks = metadata_list(self.metadata, "upcoming_tasks")
 
         # Table header
         header_style = ft.TextStyle(
@@ -126,7 +127,7 @@ class SchedulerCard:
                 # Handle both dict and object formats
                 if isinstance(task, dict):
                     name = task.get("name", task.get("id", "Unknown"))
-                    schedule = task.get("schedule", "Unknown")
+                    schedule = metadata_text(task, "schedule", "Unknown")
                     next_run = task.get("next_run", "")
                     status = task.get("status", "active")
                 else:

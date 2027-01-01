@@ -756,6 +756,12 @@
   each time.
 - **A refused proposal names only its own type's contract**, not every type's:
   putting one field right no longer means reading the whole list.
+- **A wrongly typed health value no longer costs a card or the stack view**:
+  a number, a list or text where another type was expected drew "Error loading"
+  in place of the AI, Comms, Database, Inference, Scheduler, Server, Services
+  or Worker card, and kept the stack view and the architecture diagram from
+  redrawing. Each now shows its fallback, and the AI, Scheduler and Server
+  details open.
 
 ## [0.23.0] - 2026-12-23
 

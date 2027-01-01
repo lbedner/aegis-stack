@@ -23,6 +23,7 @@ from app.components.frontend.theme import AegisTheme as Theme
 from app.services.system import ui_backend
 from app.services.system.models import ComponentStatus
 
+from ...cards.card_metadata import metadata_dict
 from ..modal_sections import (
     MetricCard,
 )
@@ -47,8 +48,8 @@ class PerformanceTab(ft.Container):
         # while the fresh fetch is in flight, and they're also the
         # fallback if the metrics endpoint is unreachable.
         metadata = backend_component.metadata or {}
-        self._initial_summary: dict = metadata.get("performance") or {}
-        self._initial_endpoints: dict = metadata.get("performance_endpoints") or {}
+        self._initial_summary: dict = metadata_dict(metadata, "performance")
+        self._initial_endpoints: dict = metadata_dict(metadata, "performance_endpoints")
 
         self._body = ft.Container(
             content=ft.Row(

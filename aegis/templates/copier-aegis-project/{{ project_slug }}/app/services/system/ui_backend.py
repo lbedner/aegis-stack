@@ -15,8 +15,10 @@ def route_groups(
     """Routes grouped by first tag, alphabetically, untagged last; each by path."""
     groups: dict[str, list[dict[str, Any]]] = {}
     for route in routes:
-        tags = route.get("tags") or [UNTAGGED]
-        groups.setdefault(tags[0], []).append(route)
+        tags = route.get("tags")
+        first = tags[0] if isinstance(tags, list) and tags else None
+        tag = first if isinstance(first, str) else UNTAGGED
+        groups.setdefault(tag, []).append(route)
     names = sorted(name for name in groups if name != UNTAGGED)
     if UNTAGGED in groups:
         names.append(UNTAGGED)
@@ -74,16 +76,21 @@ def _lifecycle_entry(entry: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _lifecycle_entries(holder: Any, key: str) -> list[dict[str, Any]]:
+    """Each step ``holder`` lists under ``key``; none where it is no list."""
+    steps = holder.get(key) if isinstance(holder, dict) else None
+    if not isinstance(steps, list):
+        return []
+    return [_lifecycle_entry(step) for step in steps if isinstance(step, dict)]
+
+
 def lifecycle(metadata: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     """Startup hooks, middleware (outermost first) and shutdown hooks."""
-    hooks = metadata.get("lifecycle") or {}
-    sources = {
-        "startup": hooks.get("startup_hooks") or [],
-        "middleware": metadata.get("middleware_stack") or [],
-        "shutdown": hooks.get("shutdown_hooks") or [],
-    }
+    hooks = metadata.get("lifecycle")
     return {
-        key: [_lifecycle_entry(e) for e in entries] for key, entries in sources.items()
+        "startup": _lifecycle_entries(hooks, "startup_hooks"),
+        "middleware": _lifecycle_entries(metadata, "middleware_stack"),
+        "shutdown": _lifecycle_entries(hooks, "shutdown_hooks"),
     }
 
 
@@ -106,5 +113,7 @@ def endpoints_apart(routes: int, endpoints: int) -> int | None:
 
 def method_summary(metadata: dict[str, Any]) -> str:
     """Route counts per HTTP method, e.g. ``29 GET, 11 POST``."""
-    counts = metadata.get("method_counts") or {}
+    counts = metadata.get("method_counts")
+    if not isinstance(counts, dict):
+        return ""
     return ", ".join(f"{count} {method}" for method, count in counts.items())

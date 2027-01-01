@@ -11,6 +11,7 @@ card_utils builds chrome, this reads payloads.
 
 from typing import Any
 
+
 def metadata_number(metadata: dict[str, Any], key: str, default: float = 0) -> float:
     """A metadata value the card is about to format or compute with.
 
@@ -24,10 +25,9 @@ def metadata_number(metadata: dict[str, Any], key: str, default: float = 0) -> f
     ``ComponentStatus.metadata`` is ``dict[str, Any]`` and nothing
     validates it, so the shape is whatever a health check publishes -
     and it changes across upgrades, or arrives from a third-party
-    plugin. A raising card is not cosmetic either:
-    ``update_component_cards`` builds cards inside the refresh loop, so
-    one bad value takes out the whole cycle's card build rather than
-    just its own tile.
+    plugin. A raising card is not cosmetic either: the dashboard draws
+    "Error loading" in its place, and every value that was right goes
+    with the one that was not.
 
     A wrong type therefore reads as the default, which is exactly what a
     missing key does. The card degrades to "0" instead of disappearing.
@@ -48,3 +48,15 @@ def metadata_text(metadata: dict[str, Any], key: str, default: str = "") -> str:
     """
     value = metadata.get(key, default)
     return value if isinstance(value, str) else default
+
+
+def metadata_list(metadata: dict[str, Any], key: str) -> list[Any]:
+    """The same guard for a value the card counts or loops over."""
+    value = metadata.get(key)
+    return value if isinstance(value, list) else []
+
+
+def metadata_dict(metadata: dict[str, Any], key: str) -> dict[str, Any]:
+    """The same guard for a value the card looks inside."""
+    value = metadata.get(key)
+    return value if isinstance(value, dict) else {}

@@ -27,6 +27,8 @@ from app.components.frontend.theme import AegisTheme as Theme
 from app.services.system import ui_backend
 from app.services.system.models import ComponentStatus
 
+from ...cards.card_metadata import metadata_list
+
 # Keywords to detect auth dependencies
 AUTH_KEYWORDS = [
     "auth",
@@ -37,6 +39,11 @@ AUTH_KEYWORDS = [
     "oauth2",
     "bearer",
 ]
+
+
+def _names(route_info: dict[str, object], key: str) -> list[str]:
+    """What the route lists under ``key``, by name."""
+    return [name for name in metadata_list(route_info, key) if isinstance(name, str)]
 
 
 def _has_auth_dependencies(dependencies: list[str]) -> bool:
@@ -55,7 +62,7 @@ def _route_has_auth(route_info: dict[str, object]) -> bool:
     scheme detection); falls back to dependency-name matching only for older
     payloads that lack it.
     """
-    deps = list(route_info.get("dependencies", []))
+    deps = _names(route_info, "dependencies")
     return bool(route_info.get("requires_auth", _has_auth_dependencies(deps)))
 
 
@@ -71,7 +78,7 @@ class RouteTableRow(ft.Container):
 
         # Extract route data for header
         path = str(route_info.get("path", ""))
-        methods = list(route_info.get("methods", []))
+        methods = _names(route_info, "methods")
         summary = str(route_info.get("summary", ""))
         deprecated = bool(route_info.get("deprecated", False))
 
@@ -164,8 +171,8 @@ class RouteTableRow(ft.Container):
         name = str(route_info.get("name", ""))
         summary = str(route_info.get("summary", ""))
         description = str(route_info.get("description", ""))
-        path_params = list(route_info.get("path_params", []))
-        dependencies = list(route_info.get("dependencies", []))
+        path_params = _names(route_info, "path_params")
+        dependencies = _names(route_info, "dependencies")
         response_model = str(route_info.get("response_model", ""))
 
         detail_rows: list[ft.Control] = []
@@ -411,7 +418,8 @@ class RoutesTab(ft.Container):
         super().__init__()
         metadata = backend_component.metadata or {}
 
-        grouped = ui_backend.route_groups(metadata.get("routes", []))
+        routes = metadata_list(metadata, "routes")
+        grouped = ui_backend.route_groups([r for r in routes if isinstance(r, dict)])
 
         # Smart collapse: expand all if <=5 groups, collapse all if >5
         start_expanded = len(grouped) <= 5

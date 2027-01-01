@@ -92,7 +92,9 @@ def _recreate(conn: Connection, *, with_title: bool = True) -> Table:
     return table
 
 
-def test_export_then_restore_brings_every_row_back(store: Path, conn: Connection) -> None:
+def test_export_then_restore_brings_every_row_back(
+    store: Path, conn: Connection
+) -> None:
     _seed(conn)
     before = conn.execute(select(_page_table(MetaData()))).all()
 
@@ -124,9 +126,13 @@ def test_a_row_the_table_refuses_is_skipped_not_fatal(
     _seed(conn)
     plugin_data.export_table(conn, "crawled_page")
     table = _recreate(conn)
-    conn.execute(table.insert().values(url="https://a.test"))
+    conn.execute(table.insert().values(url="https://a.test", title="here already"))
 
     assert plugin_data.restore_table(conn, "crawled_page") == 1
+    assert conn.execute(select(table.c.url, table.c.title)).all() == [
+        ("https://a.test", "here already"),
+        ("https://b.test", None),
+    ]
 
 
 def test_nothing_exported_restores_nothing(store: Path, conn: Connection) -> None:
@@ -142,9 +148,10 @@ def test_the_latest_export_wins(store: Path, conn: Connection) -> None:
     page = _page_table(MetaData())
     conn.execute(page.delete().where(page.c.id == 2))
     plugin_data.export_table(conn, "crawled_page")
-    _recreate(conn)
+    table = _recreate(conn)
 
     assert plugin_data.restore_table(conn, "crawled_page") == 1
+    assert conn.execute(select(table.c.url)).scalars().all() == ["https://a.test"]
 
 
 def test_a_scratch_replay_neither_exports_nor_restores(
@@ -152,12 +159,19 @@ def test_a_scratch_replay_neither_exports_nor_restores(
 ) -> None:
     """migrate_gen and the drift check replay every revision onto a scratch
     database; an export there would write an empty file that a later
-    restore would take for the latest."""
+    restore would take for the latest, and a restore would load the
+    project's real rows into it."""
     _seed(conn)
     conn.info[plugin_data.SCRATCH] = True
-
     assert plugin_data.export_table(conn, "crawled_page") == 0
     assert not list(store.rglob("*.jsonl"))
+
+    conn.info[plugin_data.SCRATCH] = False
+    assert plugin_data.export_table(conn, "crawled_page") == 2
+    table = _recreate(conn)
+    conn.info[plugin_data.SCRATCH] = True
+    assert plugin_data.restore_table(conn, "crawled_page") == 0
+    assert conn.execute(select(table)).all() == []
 
 
 def test_an_orphan_is_a_table_no_model_describes(conn: Connection) -> None:
@@ -166,7 +180,9 @@ def test_an_orphan_is_a_table_no_model_describes(conn: Connection) -> None:
     pytest.importorskip("alembic", reason="no migrations in this stack")
     from app.cli.migrate_drop import orphaned_tables
 
-    Table("left_behind", metadata := MetaData(), Column("id", Integer, primary_key=True))
+    Table(
+        "left_behind", metadata := MetaData(), Column("id", Integer, primary_key=True)
+    )
     metadata.create_all(conn)
 
     assert [t.name for t in orphaned_tables(conn)] == ["left_behind"]

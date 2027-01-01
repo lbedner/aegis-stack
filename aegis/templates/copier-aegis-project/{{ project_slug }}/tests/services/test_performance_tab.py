@@ -15,6 +15,7 @@ from app.components.frontend.dashboard.modals.backend_modal import (
     PerformanceTab,
 )
 from app.services.system.models import ComponentStatus, ComponentStatusType
+from tests._fake_runtime import HOSTILE_VALUES
 from tests.components.frontend._tree import texts, walk
 
 
@@ -46,6 +47,14 @@ class TestPerformanceTabConstruction:
         )
         assert tab._initial_summary == {"total_requests": 7}
         assert tab._initial_endpoints == {"GET /x": {"count": 7}}
+
+    @pytest.mark.parametrize("bad", HOSTILE_VALUES, ids=repr)
+    def test_a_snapshot_of_the_wrong_type_is_no_snapshot(self, bad: object) -> None:
+        """``_load`` starts from it; raising there leaves the spinner up."""
+        seed = {"performance": bad, "performance_endpoints": bad}
+        tab = PerformanceTab(_make_component(seed))
+        assert isinstance(tab._initial_summary, dict)
+        assert isinstance(tab._initial_endpoints, dict)
 
 
 @pytest.mark.parametrize("requests", [0, 50])

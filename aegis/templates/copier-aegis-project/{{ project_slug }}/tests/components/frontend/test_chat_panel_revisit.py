@@ -8,8 +8,6 @@ every card it has shown from the queue's current truth.
 
 from typing import Any
 
-import pytest
-
 from tests.components.frontend._fakes import FakePage
 from tests.components.frontend._tree import rendered
 
@@ -33,7 +31,6 @@ def _panel() -> Any:
 
 
 class TestRevisitRefreshesCards:
-    @pytest.mark.asyncio
     async def test_a_revisit_rereads_every_rendered_card(self) -> None:
         from app.components.frontend.controls.chat.components import (
             PendingChangeCard,
@@ -57,7 +54,6 @@ class TestRevisitRefreshesCards:
 
         assert "Approved" in rendered(card)
 
-    @pytest.mark.asyncio
     async def test_a_new_conversation_drops_the_tracked_cards(self) -> None:
         """Cards from a conversation the transcript no longer shows must
         not be refetched forever."""

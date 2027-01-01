@@ -12,6 +12,7 @@ from app.core.formatting import format_bytes
 from app.services.system.models import ComponentStatus
 
 from .card_container import CardContainer
+from .card_metadata import metadata_dict, metadata_number
 from .card_utils import (
     create_header_row,
     create_metric_container,
@@ -68,7 +69,9 @@ class DatabaseCard:
             if "file_size_human" in self.metadata:
                 return self.metadata["file_size_human"]
             elif "file_size_bytes" in self.metadata:
-                return format_bytes(self.metadata["file_size_bytes"])
+                return format_bytes(
+                    int(metadata_number(self.metadata, "file_size_bytes"))
+                )
 
         return "-"
 
@@ -79,7 +82,7 @@ class DatabaseCard:
         if implementation == "postgresql":
             active = self.metadata.get("active_connections", 0)
             # Try to get max connections from pg_settings
-            pg_settings = self.metadata.get("pg_settings", {})
+            pg_settings = metadata_dict(self.metadata, "pg_settings")
             max_conn = pg_settings.get("max_connections", 100)
             return f"{active} / {max_conn}"
         else:

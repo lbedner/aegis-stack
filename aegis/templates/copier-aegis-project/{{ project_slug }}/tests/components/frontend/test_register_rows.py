@@ -60,26 +60,24 @@ TXN = {
 }
 
 
-class TestSortingSurvivesTheControlCells:
-    def test_the_payee_cell_sorts_by_the_payee(self) -> None:
-        cell = _builder().payee_cell(TXN)
-        assert cell.data == "Blue Bottle"
+TRADE = {"trade_date": "2026-09-18", "type": "buy", "amount": 1000}
 
-    def test_a_payee_less_row_sorts_by_the_bank_descriptor(self) -> None:
-        """The descriptor is what the column shows when there is no
-        payee, so it is what the column must sort by."""
-        cell = _builder().payee_cell({**TXN, "merchant": None})
-        assert cell.data == "SQ *BLUE BOTTLE 1234"
 
-    def test_the_tags_cell_sorts_by_its_tag_names(self) -> None:
-        cell = _builder().tags_cell(TXN)
-        assert cell.data == "work, travel"
-
-    def test_an_untagged_row_sorts_as_empty_not_as_missing(self) -> None:
-        """``None`` would sort a blank cell against a string and raise;
-        empty sorts it to one end, which is the wanted behaviour."""
-        cell = _builder().tags_cell({**TXN, "tags": []})
-        assert cell.data == ""
+@pytest.mark.parametrize(
+    ("cell", "changed", "sorts_by"),
+    [
+        ("payee_cell", {}, "Blue Bottle"),
+        # What the column shows when there is no payee.
+        ("payee_cell", {"merchant": None}, "SQ *BLUE BOTTLE 1234"),
+        ("tags_cell", {}, "work, travel"),
+        # ``None`` would sort a blank cell against a string and raise.
+        ("tags_cell", {"tags": []}, ""),
+    ],
+)
+def test_a_control_cell_sorts_by_what_it_shows(
+    cell: str, changed: dict[str, Any], sorts_by: str
+) -> None:
+    assert getattr(_builder(), cell)({**TXN, **changed}).data == sorts_by
 
 
 class TestTheAccountColumn:
@@ -96,36 +94,19 @@ class TestTheAccountColumn:
 
 
 class TestTheRowShape:
-    def test_a_transaction_and_a_trade_produce_the_same_column_count(self) -> None:
-        """They share one table, so a row that is short by a cell
-        silently shifts every column after it."""
-        trade = {"trade_date": "2026-09-18", "type": "buy", "amount": 1000}
-        assert len(_builder().row("txn", TXN)) == len(_builder().row("trade", trade))
-
-    def test_the_account_column_widens_both_kinds_together(self) -> None:
-        trade = {"trade_date": "2026-09-18", "type": "buy", "amount": 1000}
-        one = _builder()
-        every = _builder(all_accounts=True)
-        assert len(every.row("txn", TXN)) == len(one.row("txn", TXN)) + 1
-        assert len(every.row("trade", trade)) == len(one.row("trade", trade)) + 1
-
     @pytest.mark.parametrize("all_accounts", [False, True])
-    @pytest.mark.parametrize("kind", ["txn", "trade"])
-    def test_each_row_matches_the_register_columns(
-        self, kind: str, all_accounts: bool
+    @pytest.mark.parametrize(
+        ("kind", "record"), [("txn", TXN), ("trade", TRADE)], ids=["txn", "trade"]
+    )
+    def test_each_row_has_a_cell_for_every_column(
+        self, kind: str, record: dict[str, Any], all_accounts: bool
     ) -> None:
-        """A cell dropped from both kinds would still match each other,
-        so compare each row directly against ``register_columns``."""
-        record = (
-            TXN
-            if kind == "txn"
-            else {"trade_date": "2026-09-18", "type": "buy", "amount": 1000}
-        )
+        """Both kinds share one table: a row short by a cell silently
+        shifts every column after it."""
         row = _builder(all_accounts=all_accounts).row(kind, record)
         assert len(row) == len(register_columns(all_accounts))
 
     def test_a_trade_is_not_categorised(self) -> None:
         """Trades are position moves, not spending - the category cell
         is a dash rather than a picker trigger."""
-        trade = {"trade_date": "2026-09-18", "type": "buy", "amount": 1000}
-        assert _builder().row("trade", trade)[2].value == "—"
+        assert _builder().row("trade", TRADE)[2].value == "—"

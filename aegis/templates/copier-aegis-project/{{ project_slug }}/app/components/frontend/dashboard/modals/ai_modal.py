@@ -14,7 +14,12 @@ from app.core.discovery import optional
 from app.services.system.models import ComponentStatus
 from app.services.system.ui import get_component_title
 
-from ..cards.card_utils import PROVIDER_COLORS, get_status_detail
+from ..cards.card_metadata import metadata_text
+from ..cards.card_utils import (
+    PROVIDER_COLORS,
+    get_ai_engine_display,
+    get_status_detail,
+)
 from .base_detail_popup import BaseDetailPopup
 from .modal_sections import MetricCard
 
@@ -74,7 +79,7 @@ class ServiceInfoSection(ft.Container):
         """
         super().__init__()
 
-        provider = metadata.get("provider", "Unknown")
+        provider = metadata_text(metadata, "provider", "Unknown")
         model = metadata.get("model", "Unknown")
         streaming = metadata.get("provider_supports_streaming", False)
         free_tier = metadata.get("provider_free_tier", False)
@@ -184,15 +189,7 @@ class AIDetailDialog(BaseDetailPopup):
         """
         metadata = component_data.metadata or {}
 
-        # Get engine for subtitle
-        engine = metadata.get("engine", "AI Engine")
-        engine_display_map = {
-            "pydantic-ai": "Pydantic AI",
-            "langchain": "LangChain",
-        }
-        subtitle = engine_display_map.get(
-            engine, engine.replace("-", " ").title() if engine else "AI Engine"
-        )
+        subtitle = get_ai_engine_display(metadata)
 
         # Build tabs list
         tabs_list = [

@@ -14,6 +14,7 @@ from app.services.system.models import ComponentStatus
 from app.services.system.ui import get_component_label
 
 from .card_container import CardContainer
+from .card_metadata import metadata_number
 from .card_utils import create_header_row, get_status_colors
 
 
@@ -102,10 +103,10 @@ class WorkerCard:
         if queues_data:
             for queue_name, queue_data in queues_data.items():
                 metadata = queue_data.metadata if queue_data else {}
-                queued = metadata.get("queued_jobs", 0)
-                active = metadata.get("jobs_ongoing", 0)
-                completed = metadata.get("jobs_completed", 0)
-                failed = metadata.get("jobs_failed", 0)
+                queued = metadata_number(metadata, "queued_jobs")
+                active = metadata_number(metadata, "jobs_ongoing")
+                completed = metadata_number(metadata, "jobs_completed")
+                failed = metadata_number(metadata, "jobs_failed")
                 worker_alive = metadata.get("worker_alive", False)
 
                 # Status indicator and text

@@ -15,7 +15,7 @@ from .card_utils import (
     create_metric_container,
     get_status_colors,
 )
-from .card_metadata import metadata_number
+from .card_metadata import metadata_list, metadata_number
 
 
 class InsightsCard:
@@ -29,9 +29,7 @@ class InsightsCard:
         """Create the metrics section with a clean grid layout."""
         total_metrics = int(metadata_number(self.metadata, "total_metrics"))
         enabled_sources = int(metadata_number(self.metadata, "enabled_sources"))
-        raw_stale = self.metadata.get("stale_sources", [])
-        stale_sources = raw_stale if isinstance(raw_stale, list) else []
-        stale_display = str(len(stale_sources)) if stale_sources else "0"
+        stale_display = str(len(metadata_list(self.metadata, "stale_sources")))
 
         return ft.Container(
             content=ft.Column(

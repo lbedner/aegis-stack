@@ -22,33 +22,8 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _opened_at(url: str | None) -> FakePage:
-    return FakePage(url=url)
-
-
-def test_the_dashboard_calls_its_own_process() -> None:
-    assert OWN_API == f"http://localhost:{settings.PORT}"
-
-
-def test_opened_at_localhost_it_may() -> None:
-    assert page_refusal(_opened_at("http://localhost:8001/dashboard")) is None
-
-
-def test_opened_at_a_lan_address_it_may_not() -> None:
-    page = _opened_at("http://192.168.1.20:8001/dashboard")
-    assert page_refusal(page) == NO_AUTH_REFUSAL
-
-
-def test_a_deployed_build_may_not_even_at_localhost(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(settings, "BUILD_ID", "abc1234")
-    page = _opened_at("http://localhost:8001/dashboard")
-    assert page_refusal(page) == NO_AUTH_REFUSAL
-
-
-def test_with_no_page_to_ask_it_may_not() -> None:
-    assert page_refusal(None) == NO_AUTH_REFUSAL
+LOCAL = "http://localhost:8001/dashboard"
+LAN = "http://192.168.1.20:8001/dashboard"
 
 
 def _asked(page: FakePage) -> str | None:
@@ -57,19 +32,35 @@ def _asked(page: FakePage) -> str | None:
     return refusal_at(f"{client.base_url}/api/v1/x", client.origin)
 
 
+def test_the_dashboard_calls_its_own_process() -> None:
+    assert OWN_API == f"http://localhost:{settings.PORT}"
+
+
+@pytest.mark.parametrize(
+    ("url", "refused"),
+    # A page with no address names none: ``null``, as a browser sends for
+    # a page it will not name.
+    [(LOCAL, None), (LAN, NO_AUTH_REFUSAL), (None, NO_AUTH_REFUSAL)],
+    ids=["localhost", "the lan", "nowhere"],
+)
+def test_the_page_is_told_what_the_api_will_answer(
+    url: str | None, refused: str | None
+) -> None:
+    page = FakePage(url=url)
+    assert page_refusal(page) == refused
+    assert _asked(page) == refused
+
+
+def test_a_deployed_build_may_not_even_at_localhost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "BUILD_ID", "abc1234")
+    assert page_refusal(FakePage(url=LOCAL)) == NO_AUTH_REFUSAL
+
+
+def test_with_no_page_to_ask_it_may_not() -> None:
+    assert page_refusal(None) == NO_AUTH_REFUSAL
+
+
 def test_its_client_names_its_page() -> None:
-    page = _opened_at("http://192.168.1.20:8001/dashboard")
-    assert dashboard_client(page).origin == "http://192.168.1.20:8001"
-
-
-def test_the_api_refuses_a_change_from_a_page_opened_on_the_lan() -> None:
-    assert _asked(_opened_at("http://192.168.1.20:8001/dashboard")) == NO_AUTH_REFUSAL
-
-
-def test_the_api_takes_a_change_from_a_page_opened_at_localhost() -> None:
-    assert _asked(_opened_at("http://localhost:8001/dashboard")) is None
-
-
-def test_a_page_with_no_address_names_none() -> None:
-    """``null``, as a browser sends for a page it will not name: refused."""
-    assert _asked(_opened_at(None)) == NO_AUTH_REFUSAL
+    assert dashboard_client(FakePage(url=LAN)).origin == "http://192.168.1.20:8001"

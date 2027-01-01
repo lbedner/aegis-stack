@@ -16,9 +16,10 @@ rewording a label is not a test failure; losing the label is.
 The cards are discovered, not listed, so a stack tests the cards it
 actually has. A card with no recorded number belongs to a plugin - plugins
 install cards into this package, and cannot edit a file the framework
-regenerates - so its count check is skipped; every other check still runs
-on it. The framework's own cards are held to the table by its repository
-test suite, so a first-party card can never slip through as a plugin's.
+regenerates - so it need only render something here, and is held to every
+other check. The framework's own cards are held to the table by its
+repository test suite, so a first-party card can never slip through as a
+plugin's.
 """
 
 from __future__ import annotations
@@ -26,13 +27,14 @@ from __future__ import annotations
 import importlib
 import inspect
 import pkgutil
-import re
-import sys
+from typing import Any
 
 import pytest
 
 import app.components.frontend.dashboard.cards as cards_package
 from app.services.system.models import ComponentStatus
+from tests._fake_runtime import component_status as status
+from tests._fake_runtime import HOSTILE_VALUES, Answers, queue_status, worker_status
 from tests.components.frontend._tree import texts
 
 # Fields each card renders from an EMPTY metadata payload - its labels,
@@ -90,16 +92,6 @@ CARDS = discovered_cards()
 CARD_IDS = [name for name, _ in CARDS]
 
 
-def status(name: str, state: str = "healthy", **metadata: object) -> ComponentStatus:
-    return ComponentStatus(
-        name=name,
-        status=state,
-        message="ok",
-        response_time_ms=1.0,
-        metadata=dict(metadata),
-    )
-
-
 def rendered(card_cls: type, data: ComponentStatus) -> list[str]:
     return texts(card_cls(data).build())
 
@@ -110,31 +102,19 @@ def test_cards_were_found() -> None:
     assert CARDS, "no dashboard cards discovered; the module scan drifted"
 
 
-class TestEveryCardRenders:
-    @pytest.mark.parametrize("name,card_cls", CARDS, ids=CARD_IDS)
-    def test_it_builds_with_no_metadata_at_all(self, name: str, card_cls: type) -> None:
-        """The realistic failure: a health check stops publishing, or a
-        stack never ran it. A card must degrade, not crash."""
-        assert rendered(card_cls, status(name.replace("Card", "").lower()))
-
-    @pytest.mark.parametrize("name,card_cls", CARDS, ids=CARD_IDS)
-    def test_it_did_not_lose_fields(self, name: str, card_cls: type) -> None:
-        if name not in MINIMUM_FIELDS:
-            pytest.skip(f"{name} is a plugin's card; its count is not recorded here")
-        count = len(rendered(card_cls, status(name.replace("Card", "").lower())))
-        assert count >= MINIMUM_FIELDS[name], (
-            f"{name} renders {count} fields, down from {MINIMUM_FIELDS[name]}. "
-            f"A field disappeared. If that was deliberate, lower the number."
-        )
-
-    @pytest.mark.parametrize("name,card_cls", CARDS, ids=CARD_IDS)
-    def test_every_field_it_renders_says_something(
-        self, name: str, card_cls: type
-    ) -> None:
-        """A card padded with blanks passes a count check while showing
-        the user nothing."""
-        fields = rendered(card_cls, status(name.replace("Card", "").lower()))
-        assert all(f.strip() for f in fields)
+@pytest.mark.parametrize("name,card_cls", CARDS, ids=CARD_IDS)
+def test_it_renders_its_fields_with_no_metadata_at_all(
+    name: str, card_cls: type
+) -> None:
+    """The realistic failure: a health check stops publishing, or a stack
+    never ran it. A card must degrade, not crash, drop a field or go blank."""
+    fields = rendered(card_cls, status(name))
+    least = MINIMUM_FIELDS.get(name, 1)
+    assert len(fields) >= least, (
+        f"{name} renders {len(fields)} fields, down from {least}. "
+        f"A field disappeared. If that was deliberate, lower the number."
+    )
+    assert all(f.strip() for f in fields)
 
 
 # Cards that legitimately do not render their component's own status.
@@ -143,73 +123,76 @@ class TestEveryCardRenders:
 STATUS_IS_NOT_SHOWN = {"ServicesCard"}
 
 
-class TestStatusReachesTheCard:
-    @pytest.mark.parametrize("name,card_cls", CARDS, ids=CARD_IDS)
-    def test_an_unhealthy_component_renders_differently(
-        self, name: str, card_cls: type
-    ) -> None:
-        """The card's whole job. If a refactor stops threading status
-        through, every card renders healthy forever and the dashboard
-        lies quietly."""
-        if name in STATUS_IS_NOT_SHOWN:
-            pytest.skip(f"{name} renders per-item state, not its own status")
-
-        component = name.replace("Card", "").lower()
-        healthy = rendered(card_cls, status(component))
-        unhealthy = rendered(card_cls, status(component, "unhealthy"))
-
-        assert healthy != unhealthy, (
-            f"{name} renders identically whether the component is healthy or unhealthy"
-        )
-
-
-# Values a health check could plausibly publish where a card expects a
-# number. A string is the realistic one - a field that used to be an int
-# becomes "12.4%" or "unknown" across an upgrade, or a third-party
-# plugin publishes metadata in its own shape - and it is what breaks
-# ``f"{value:.1f}"`` and arithmetic alike.
-HOSTILE_VALUES = ["unexpected-string", None, [], {}]
-
-_METADATA_READ = re.compile(r"""metadata\.get\(\s*["']([A-Za-z_0-9]+)["']""")
-
-
-def keys_a_card_reads(card_cls: type) -> set[str]:
-    """Every metadata key named in the card's own module."""
-    return set(
-        _METADATA_READ.findall(inspect.getsource(sys.modules[card_cls.__module__]))
+@pytest.mark.parametrize(
+    "name,card_cls", [card for card in CARDS if card[0] not in STATUS_IS_NOT_SHOWN]
+)
+def test_an_unhealthy_component_renders_differently(name: str, card_cls: type) -> None:
+    """The card's whole job. If a refactor stops threading status through,
+    every card renders healthy forever and the dashboard lies quietly."""
+    assert rendered(card_cls, status(name)) != rendered(
+        card_cls, status(name, "unhealthy")
     )
 
 
-class TestEveryCardSurvivesAWrongType:
-    """The other half of the degrade contract.
-
-    The class above covers metadata that is MISSING, which is well
-    handled: every read is ``.get(key, default)``. Nothing covers
-    metadata that is PRESENT and the wrong type, and ``.get`` hands that
+@pytest.mark.parametrize("name,card_cls", CARDS, ids=CARD_IDS)
+@pytest.mark.parametrize("hostile", HOSTILE_VALUES, ids=repr)
+def test_it_builds_when_every_value_is_the_wrong_type(
+    name: str, card_cls: type, hostile: object
+) -> None:
+    """Metadata that is PRESENT and the wrong type, which ``.get`` hands
     straight through:
 
         RedisCard._get_hit_ratio_display
             return f"{hit_rate:.1f}%"
         ValueError: Unknown format code 'f' for object of type 'str'
 
-    That is not cosmetic. ``update_component_cards`` builds cards inside
-    the refresh loop, so one bad value takes out the card build for the
-    whole cycle, not just its own tile.
-
-    The keys are scraped from each card's source rather than listed, for
-    the same reason the cards are discovered rather than listed: a card
-    that starts reading a new key is covered without anyone remembering
-    to add it here.
+    The dashboard then draws "Error loading" in the card's place, and the
+    five values that were right go with the one that was not.
     """
+    data = status(name)
+    data.metadata = Answers(hostile)
+    assert rendered(card_cls, data)
 
-    @pytest.mark.parametrize("name,card_cls", CARDS, ids=CARD_IDS)
-    @pytest.mark.parametrize("hostile", HOSTILE_VALUES, ids=repr)
-    def test_it_builds_when_every_value_is_the_wrong_type(
-        self, name: str, card_cls: type, hostile: object
-    ) -> None:
-        keys = keys_a_card_reads(card_cls)
-        if not keys:
-            pytest.skip(f"{name} reads no metadata keys")
-        payload = dict.fromkeys(keys, hostile)
-        component = name.replace("Card", "").lower()
-        assert rendered(card_cls, status(component, **payload))
+
+def nested(bad: Any) -> list[tuple[str, ComponentStatus]]:
+    """Each card that reads inside its metadata or its parts, given the right
+    shape outside and ``bad`` within."""
+    server = status(
+        "backend", performance={"total_requests": 3, "avg_ms": bad, "p95_ms": bad}
+    )
+    server.sub_components = {
+        part: status(part, percent_used=bad) for part in ("cpu", "memory", "disk")
+    }
+    services = status("services")
+    services.sub_components = {
+        "auth": status("auth", service_type=bad, dependencies=bad)
+    }
+    counts = ("queued_jobs", "jobs_ongoing", "jobs_completed", "jobs_failed")
+    return [
+        ("ServerCard", server),
+        ("ServicesCard", services),
+        (
+            "WorkerCard",
+            worker_status(queue_status("system", **dict.fromkeys(counts, bad))),
+        ),
+        ("DatabaseCard", status("database", file_size_bytes=bad)),
+        ("InferenceCard", status("inference", running_models=[{"name": bad}])),
+        (
+            "DatabaseCard",
+            status("database", implementation="postgresql", pg_settings=bad),
+        ),
+        (
+            "SchedulerCard",
+            status(
+                "scheduler", upcoming_tasks=[{"schedule": bad, "next_run": bad}, bad]
+            ),
+        ),
+    ]
+
+
+@pytest.mark.parametrize("hostile", HOSTILE_VALUES, ids=repr)
+def test_it_builds_when_a_value_inside_is_the_wrong_type(hostile: object) -> None:
+    cards = dict(CARDS)
+    for name, data in nested(hostile):
+        if name in cards:
+            assert rendered(cards[name], data), name

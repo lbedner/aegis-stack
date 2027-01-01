@@ -19,16 +19,7 @@ import pytest
 
 from app.components.frontend.main import SystemDashboard
 from app.services.system.models import ComponentStatus
-
-
-def status(name: str, state: str = "healthy", **metadata: object) -> ComponentStatus:
-    return ComponentStatus(
-        name=name,
-        status=state,
-        message="ok",
-        response_time_ms=1.0,
-        metadata=dict(metadata),
-    )
+from tests._fake_runtime import component_status as status
 
 
 class Harness:

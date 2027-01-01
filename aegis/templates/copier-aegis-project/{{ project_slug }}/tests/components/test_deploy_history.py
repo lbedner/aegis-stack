@@ -27,7 +27,7 @@ from app.components.deploy.models import Deployment
 from app.core.config import Settings, settings
 from app.core.db import get_async_session
 from app.core.discovery import present
-from tests._cli import printed
+from tests._cli import last_json, printed
 from tests._deploy_events import no_deploy_events, no_deploys  # noqa: F401
 
 # Each test writes a row and reads it back; the repeats are the scenario.
@@ -43,7 +43,7 @@ ADA = "Ada <ada@example.org>"
 def _read(*args: str) -> list[dict[str, Any]]:
     """The rows it printed, as the protocol reads them over SSH: its last
     line, whatever the app logged before it."""
-    return json.loads(printed("deploy", *args).strip().splitlines()[-1])
+    return last_json(printed("deploy", *args))
 
 
 async def _rows() -> list[Deployment]:

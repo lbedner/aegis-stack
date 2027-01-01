@@ -1,26 +1,52 @@
 """The shared clock and its storage form."""
 
-from datetime import datetime
+from calendar import monthrange
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
+
+from app.core.time import as_stored, month_grid, shift_month
 
 
 class TestAsStored:
     def test_an_aware_value_becomes_naive_utc_at_the_same_instant(self) -> None:
-        from datetime import timedelta, timezone
-
-        from app.core.time import as_stored
-
         plus_two = datetime(2026, 9, 22, 14, 0, tzinfo=timezone(timedelta(hours=2)))
 
         assert as_stored(plus_two) == datetime(2026, 9, 22, 12, 0)
 
     def test_a_naive_value_is_already_stored_form(self) -> None:
-        from app.core.time import as_stored
-
         naive = datetime(2026, 9, 22, 12, 0)
 
         assert as_stored(naive) is naive
+
+
+@pytest.mark.parametrize("month", range(1, 13))
+def test_a_month_is_drawn_in_whole_weeks_from_monday(month: int) -> None:
+    """The cells around it come from the neighbouring months, so a calendar
+    never changes shape mid-month; 2024's February has its 29th."""
+    weeks = month_grid(2024, month)
+
+    days = [day for week in weeks for day in week]
+    assert days == [days[0] + timedelta(days=n) for n in range(7 * len(weeks))]
+    assert days[0].weekday() == 0
+    assert sum(day.month == month for day in days) == monthrange(2024, month)[1]
+
+
+@pytest.mark.parametrize(
+    ("anchor", "months", "lands"),
+    [
+        (date(2026, 12, 1), 1, date(2027, 1, 1)),
+        (date(2026, 1, 1), -1, date(2025, 12, 1)),
+        # Never a 31st of February: a step lands on the 1st.
+        (date(2026, 1, 31), 1, date(2026, 2, 1)),
+        (date(2026, 6, 1), 12, date(2027, 6, 1)),
+        (date(2026, 7, 22), -19, date(2024, 12, 1)),
+    ],
+)
+def test_a_step_lands_on_the_first_of_the_month_it_reaches(
+    anchor: date, months: int, lands: date
+) -> None:
+    assert shift_month(anchor, months) == lands
 
 
 def test_the_clock_gap_is_the_clock_that_stops_with_the_computer(

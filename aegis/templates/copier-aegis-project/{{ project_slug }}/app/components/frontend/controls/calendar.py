@@ -30,7 +30,7 @@ import flet as ft
 from app.components.frontend.theme import AegisTheme as Theme
 from app.core.time import month_grid, shift_month
 
-__all__ = ["PANEL_WIDTH", "CalendarPanel", "month_grid", "shift_month"]
+__all__ = ["PANEL_WIDTH", "CalendarPanel"]
 
 _WEEKDAYS = ("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su")
 _CELL = 34

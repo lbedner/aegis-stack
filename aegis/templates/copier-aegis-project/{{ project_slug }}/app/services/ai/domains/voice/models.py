@@ -151,6 +151,27 @@ class CannotRunError(RuntimeError):
     of the app's own, so safe to show where a provider's text is not."""
 
 
+# The failures whose words are the app's own.
+REFUSALS = (CannotRunError, speech_server.SpeechServerError)
+
+
+def causes(exc: BaseException) -> Iterator[BaseException]:
+    """``exc``, then each failure that caused the one before it; a chain
+    that loops back on itself still ends."""
+    seen: set[int] = set()
+    cause: BaseException | None = exc
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        yield cause
+        cause = cause.__cause__
+
+
+def refusal(exc: BaseException) -> str | None:
+    """The app's own words for why ``exc`` happened (``REFUSALS``), found
+    down the chain of causes; None where no failure in it has any."""
+    return next((str(c) for c in causes(exc) if isinstance(c, REFUSALS)), None)
+
+
 class AudioFormat(str, Enum):
     """Supported audio formats for transcription."""
 

@@ -10,6 +10,7 @@ from app.services.ai.service import (
     SpeechRequest,
     SpeechResult,
     TTSService,
+    refusal,
     unsaid,
 )
 from fastapi import (
@@ -221,7 +222,8 @@ async def transcribe_audio(
 
     Raises:
         HTTPException: 400 if audio format not supported
-        HTTPException: 503 if STT service error
+        HTTPException: 503 if STT service error, with why where the app
+            knows (``refusal``); a provider's own text stays in the log
     """
     try:
         # Determine audio format from filename
@@ -279,9 +281,11 @@ async def transcribe_audio(
 
     except HTTPException:
         raise
-    except Exception:
+    except Exception as exc:
         logger.exception("Transcription failed")
-        raise HTTPException(status_code=503, detail="Transcription failed") from None
+        raise HTTPException(
+            status_code=503, detail=refusal(exc) or "Transcription failed"
+        ) from None
 
 
 @router.get("/stt/status")

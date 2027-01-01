@@ -7,6 +7,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **The tracker finds a label however its words are joined.** Asked for "needs
+  decision", the assistant's `tracker` tool, the items API and `tracker items
+  --label` now find `needs-decision`: a space, a hyphen and an underscore count
+  as the same. A label no item has is refused by the tool with the labels there
+  are, in place of an empty list (#2793).
+
 ## [0.24.0] - 2027-01-01
 
 ### Added

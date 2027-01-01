@@ -54,7 +54,7 @@ async def _kept(svc: TrackerService, location: str = "acme/app") -> int:
                 title="Dark mode",
                 body="Asked for by everyone",
                 state="closed",
-                labels=["bugfree"],
+                labels=["bugfree", "needs-decision"],
             ),
             TrackerItem(
                 source_id=source.id,
@@ -96,6 +96,10 @@ async def test_items_are_found_by_any_of_what_they_say(svc: TrackerService) -> N
     assert await keys(pull_requests=True) == ["1", "2", "3"]
     assert await keys(state="open") == ["1"]
     assert await keys(label="bug") == ["1"]
+    # Said aloud, a label has no hyphen; it is still the whole of one.
+    for said in ("needs-decision", "needs decision", "Needs_Decision"):
+        assert await keys(label=said) == ["2"]
+    assert await keys(label="needs") == []
     assert await keys(assignee="ada") == ["1"]
     assert await keys(milestone="7") == ["1"]
     assert await keys(text="EVERYONE") == ["2"]
@@ -103,6 +107,27 @@ async def test_items_are_found_by_any_of_what_they_say(svc: TrackerService) -> N
     every = await svc.items(pull_requests=True)
     rest = await svc.items(pull_requests=True, limit=2, offset=1)
     assert rest == every[1:]
+
+
+async def test_the_labels_are_those_of_items(svc: TrackerService) -> None:
+    source_id, other = await _kept(svc), await _kept(svc, "acme/site")
+    svc.db.add_all(
+        [
+            TrackerItem(source_id=other, key="4", title="Ask", labels=["Design"]),
+            TrackerItem(
+                source_id=other,
+                key="5",
+                title="A fix",
+                labels=["size-s"],
+                pull_request=True,
+            ),
+        ]
+    )
+    await svc.db.commit()
+
+    kept = ["auth", "bug", "bugfree", "needs-decision"]
+    assert await svc.labels(source_id) == kept
+    assert await svc.labels() == [*kept[:3], "Design", kept[3]]
 
 
 async def test_a_source_is_asked_for_alone(svc: TrackerService) -> None:

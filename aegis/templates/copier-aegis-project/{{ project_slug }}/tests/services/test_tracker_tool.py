@@ -46,7 +46,13 @@ async def kept(async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) 
             TrackerItem(
                 **at, key="11", title="Join a call", state="closed", milestone_key="82"
             ),
-            TrackerItem(**at, key="12", title="Read the tracker", milestone_key="95"),
+            TrackerItem(
+                **at,
+                key="12",
+                title="Read the tracker",
+                labels=["needs-decision"],
+                milestone_key="95",
+            ),
         ]
     )
     await async_db_session.commit()
@@ -100,6 +106,21 @@ async def test_a_filter_narrows_the_items(label: str) -> None:
     assert [i["number"] for i in read["items"]] == ["10"]
     assert "body" not in read["items"][0]
     assert "note" not in read
+
+
+async def test_a_label_is_found_as_it_is_said() -> None:
+    read = await _read(label="needs decision")
+
+    assert [i["number"] for i in read["items"]] == ["12"]
+
+
+async def test_a_label_no_item_has_is_refused_with_those_there_are() -> None:
+    """One that some item has, and none of those asked for, is an answer."""
+    assert (await _read(label="blocked"))["error"] == (
+        "No label blocked: bug, needs-decision"
+    )
+    assert "error" in await _read(label="blocked", milestone="82")
+    assert (await _read(label="bug", state="closed"))["items"] == []
 
 
 async def test_a_cut_list_says_so(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -218,8 +218,16 @@ async def tracker(
             text=text,
             limit=MOST_ITEMS,
         )
-    if number is not None and not found:
-        return Refused(error=f"No issue {number} here")
+        if number is not None and not found:
+            return Refused(error=f"No issue {number} here")
+        # Nothing found is an answer only for a label that some item has.
+        if (
+            label is not None
+            and not found
+            and not await service.items(source_id=only, label=label, limit=1)
+        ):
+            there = ", ".join(await service.labels(only)) or "no item has one"
+            return Refused(error=f"No label {label}: {there}")
     items = [_item(i, places, body=number is not None) for i in found[:SHOWN]]
     note = cuts.cut(None, len(found), SHOWN, CUT)
     if brief is not None:

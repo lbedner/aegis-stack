@@ -11,7 +11,7 @@ from collections.abc import Callable
 from dataclasses import replace
 import re
 from textwrap import indent
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from pydantic_ai import Tool
 from pydantic_ai_harness.code_mode._toolset import CodeModeToolset
@@ -61,7 +61,7 @@ def test_every_script_her_finance_map_gives_her_passes_it_too() -> None:
 
 
 class Job(TypedDict):
-    schedule: str | None
+    schedule: NotRequired[str | None]  # left out where there is none (``absent``)
 
 
 class Jobs(TypedDict):
@@ -77,7 +77,7 @@ def test_a_field_that_may_be_none_is_read_as_the_rule_shows() -> None:
     """A ``.get`` default stands in for a missing key, not for None, so the
     check refuses it where it takes the rule's own spelling."""
     script = 'for item in (await jobs())["jobs"]:\n    print({})'
-    shown = '(item["schedule"] or "").lower()'
+    shown = '(item.get("schedule") or "").lower()'
     assert f"`{shown}`" in SANDBOX_RULES
     run_checked(script.format(shown), jobs)
 

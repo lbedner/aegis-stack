@@ -64,8 +64,9 @@ typed as one with every key: a key its answer lacks comes back empty \
 non-object among them (`A | list[B]`, `A | None`) is a union the checker \
 rejects `found["node"]` on: read its keys with `.get` and a default of its kind; \
 `if "node" in found:` and `isinstance(found, dict)` do not narrow it.
-- A field that may be None is read with `or` and an empty value of its \
-kind before anything is called on it: `(item["schedule"] or "").lower()`. \
+- A field that may be None, or left out, is read with `.get` and `or` an \
+empty value of its kind before anything is called on it: \
+`(item.get("schedule") or "").lower()`. \
 A `.get` default only stands in for a missing key, so \
 `item.get("schedule", "").lower()` is refused.
 - The sandbox's checker does not know `hasattr`/`getattr`/`setattr`; \

@@ -5,6 +5,37 @@ in the sidebar."""
 from tests.web.node import run_app_js
 
 
+def test_closing_a_drawer_cleans_up_its_contents() -> None:
+    out = run_app_js(
+        """
+        const body = { innerHTML: 'stream' };
+        const drawer = { id: 'drawer', dataset: { dirty: 'true', param: 'run' },
+                         querySelector: () => body };
+        const swaps = [];
+        htmx.swap = (target, content, options) => {
+          swaps.push([target === body, content, options.swapStyle]);
+          target.innerHTML = content;
+        };
+        window.location.href = 'http://app/overseer?run=123&keep=yes';
+        global.history = { state: null, replaceState: (_, __, url) => { window.location.href = url.href; } };
+        require(APP_JS);
+        fire('close', { target: drawer });
+        body.innerHTML = 'another stream';
+        drawer.dataset.dirty = 'true';
+        window.location.href = 'http://app/overseer?run=456&keep=yes';
+        fire('close', { target: drawer });
+        console.log(JSON.stringify([swaps, body.innerHTML, drawer.dataset.dirty ?? null, window.location.href]));
+        """
+    )
+
+    assert out == [
+        [[True, "", "innerHTML"], [True, "", "innerHTML"]],
+        "",
+        None,
+        "http://app/overseer?keep=yes",
+    ]
+
+
 def test_a_finished_action_reloads_the_same_url_query_and_all() -> None:
     out = run_app_js(
         """

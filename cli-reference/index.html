@@ -8554,6 +8554,7 @@
 <li><code>--components, -c TEXT</code> - Comma-separated list of components</li>
 <li><code>--services, -s TEXT</code> - Comma-separated list of services</li>
 <li><code>--blueprint, -b TEXT</code> - Start from a named blueprint, a preset component and service selection (see <code>aegis blueprints</code>). Interactively this opens the guided review with the stack already resolved; with <code>--no-interactive</code> it expands directly. Explicit <code>--components</code>/<code>--services</code> win where given.</li>
+<li><code>--from PATH</code> - Rebuild a new project from an existing <code>.copier-answers.yml</code> file (or a project directory containing one). Only <code>PROJECT_NAME</code> and its slug are replaced; private <code>_</code> keys and obsolete answers are ignored, newly added template questions take their defaults, and any listed plugins are printed as <code>aegis add &lt;plugin&gt;</code> commands. Cannot be combined with <code>--components</code>, <code>--services</code>, or <code>--blueprint</code>.</li>
 <li><code>--interactive / --no-interactive, -i / -ni</code> - Use interactive selection (default: interactive)</li>
 <li><code>--guided / --quick</code> - Interactive style: the full-screen guided setup (default) or the classic one-line prompts (<code>--quick</code>). Guided falls back to quick prompts where it cannot open (see the guided setup below).</li>
 <li><code>--force, -f</code> - Overwrite existing directory if it exists</li>
@@ -8584,6 +8585,10 @@
 </span><span id="__span-15-21"><a id="__codelineno-15-21" name="__codelineno-15-21" href="#__codelineno-15-21"></a>
 </span><span id="__span-15-22"><a id="__codelineno-15-22" name="__codelineno-15-22" href="#__codelineno-15-22"></a><span class="c1"># Non-interactive with custom location</span>
 </span><span id="__span-15-23"><a id="__codelineno-15-23" name="__codelineno-15-23" href="#__codelineno-15-23"></a>aegis<span class="w"> </span>init<span class="w"> </span>my-app<span class="w"> </span>--services<span class="w"> </span>auth<span class="w"> </span>--components<span class="w"> </span>database<span class="w"> </span>--no-interactive<span class="w"> </span>--output-dir<span class="w"> </span>/projects<span class="w"> </span>--yes
+</span><span id="__span-15-24"><a id="__codelineno-15-24" name="__codelineno-15-24" href="#__codelineno-15-24"></a>
+</span><span id="__span-15-25"><a id="__codelineno-15-25" name="__codelineno-15-25" href="#__codelineno-15-25"></a><span class="c1"># Rebuild a stack from an existing project&#39;s .copier-answers.yml</span>
+</span><span id="__span-15-26"><a id="__codelineno-15-26" name="__codelineno-15-26" href="#__codelineno-15-26"></a>aegis<span class="w"> </span>init<span class="w"> </span>my-copy<span class="w"> </span>--from<span class="w"> </span>../existing-app/.copier-answers.yml<span class="w"> </span>--yes
+</span><span id="__span-15-27"><a id="__codelineno-15-27" name="__codelineno-15-27" href="#__codelineno-15-27"></a>aegis<span class="w"> </span>init<span class="w"> </span>my-copy<span class="w"> </span>--from<span class="w"> </span>../existing-app<span class="w"> </span>--yes
 </span></code></pre></div></p>
 <p><strong>The guided setup:</strong></p>
 <p><a class="glightbox" href="../images/guided-setup.png" data-type="image" data-width="100%" data-height="auto" data-desc-position="bottom"><img alt="The guided setup: the Worker component screen with the selections sidebar" src="../images/guided-setup.png" /></a></p>

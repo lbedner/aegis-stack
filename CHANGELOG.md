@@ -173,6 +173,7 @@
 
 ### Fixed
 
+- **Stacks without migrations no longer ship unimportable `app/cli/migrate_*.py` tools.** `aegis init` removes all eight migration CLI tools alongside `alembic/` when nothing migrates, `aegis add` leaves them out until `alembic/` exists and bootstraps them with the first migration-bearing part, and generated `tests/test_every_module_imports.py` no longer needs a `SKIPPED` workaround (#1448).
 - The inference overview and `inference status` show download progress while
   the hearing server fetches its first model at startup.
 

@@ -38,6 +38,7 @@ from aegis.i18n import t
 
 from ..cli import brand
 from .migration_generator import (
+    MIGRATION_TOOL_FILES,
     MigrationGenerationError,
     generate_revisions,
     get_services_needing_migrations,
@@ -441,6 +442,8 @@ def cleanup_components(project_path: Path, context: dict[str, Any]) -> None:
 
     if not needs_migrations:
         remove_dir(project_path, "alembic")
+        for tool_path in MIGRATION_TOOL_FILES:
+            remove_file(project_path, tool_path)
         # The model-and-migration skill only applies where alembic exists.
         remove_dir(project_path, ".claude/skills/add-model-and-migration")
 

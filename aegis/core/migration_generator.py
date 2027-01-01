@@ -1763,10 +1763,22 @@ def get_services_needing_migrations(context: dict[str, Any]) -> list[str]:
 # Files to create when bootstrapping alembic infrastructure
 ALEMBIC_PIN = "alembic==1.16.5"
 
+MIGRATION_TOOL_FILES = [
+    "app/cli/migrate_backfill.py",
+    "app/cli/migrate_defaults.py",
+    "app/cli/migrate_drift.py",
+    "app/cli/migrate_drop.py",
+    "app/cli/migrate_fix.py",
+    "app/cli/migrate_gen.py",
+    "app/cli/migrate_owners.py",
+    "app/cli/migrate_sqlite.py",
+]
+
 ALEMBIC_TEMPLATE_FILES = [
     "alembic/alembic.ini",
     "alembic/env.py",
     "alembic/script.py.mako",
+    *MIGRATION_TOOL_FILES,
 ]
 
 

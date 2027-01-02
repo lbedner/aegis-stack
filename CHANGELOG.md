@@ -9,6 +9,12 @@
 
 ### Added
 
+- **An app's own users see the model chip in chat when `AI_USER_MODELS` is set.**
+  Signed-in non-guest users on a chat mount without operator controls get a
+  model chip (naming their choice, or the agent's/install's model) and a dialog
+  listing only callable models from `AI_USER_MODELS` without prices or
+  install-wide recents, led by `Default` to clear their choice; guests and
+  empty allowlists see none (#2726).
 - **`my-app rag eval` scores a collection on the questions it should answer.**
   `rag-questions.yaml` holds the questions, by collection, and the files that
   answer each. The command asks them through the search the CLI already uses, and

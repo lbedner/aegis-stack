@@ -17,6 +17,8 @@ voice profile's engine (``use_for_calls``, made on the spot when it has
 none).
 """
 
+from __future__ import annotations
+
 from typing import TYPE_CHECKING, Any
 
 from app.core.model_picker import (
@@ -33,6 +35,8 @@ from app.core.model_picker import (
 
 if TYPE_CHECKING:  # a session only where the stack has a database
     from sqlmodel.ext.asyncio.session import AsyncSession
+
+    from .chat_surface import ChatSurface
 
 # How many recently used models lead the list; read from a few more, as
 # some may not be callable now.
@@ -62,9 +66,7 @@ async def catalog(mode: str | None = "chat") -> list[dict[str, Any]]:
     return [m.model_dump() for m in models]
 
 
-async def model_choices(
-    db: "AsyncSession", current: str | None
-) -> list[dict[str, Any]]:
+async def model_choices(db: AsyncSession, current: str | None) -> list[dict[str, Any]]:
     """The chat models as a grouped select's options (an agent's model, an
     eval run's), by vendor as the picker groups them; ``current`` kept,
     first, when the catalog no longer lists it, so saving does not drop it.
@@ -188,9 +190,81 @@ async def switch(model_id: str) -> str | None:
     return None if result.success else result.message
 
 
-def chip(model: str) -> dict[str, Any]:
+def chooses_model(chat: ChatSurface, owner_user_id: int | None) -> bool:
+    """Whether this caller's turns answer on a model of their own choosing
+    (``AI_USER_MODELS``): a signed-in user of the app. A guest shares one
+    account with every other, and an operator picks the install's model."""
+    from app.core.visitor import is_guest_visitor
+
+    signed_in = owner_user_id is not None and not is_guest_visitor(chat.user)
+    return signed_in and not chat.operator_controls
+
+
+def has_user_picker(chat: ChatSurface, owner_user_id: int | None) -> bool:
+    """Whether this caller may pick their own model in the chat: a catalog
+    install, a signed-in non-guest on a non-operator mount, and a non-empty
+    ``AI_USER_MODELS`` allowlist."""
+    from app.core.config import settings
+
+    from .chat_surface import PERSISTED
+
+    return (
+        PERSISTED
+        and bool(settings.AI_USER_MODELS)
+        and chooses_model(chat, owner_user_id)
+    )
+
+
+def has_picker(chat: ChatSurface, owner_user_id: int | None = None) -> bool:
+    """Whether the composer shows the model chip for this request."""
+    from .chat_surface import PERSISTED
+
+    return PERSISTED and (
+        chat.operator_controls or has_user_picker(chat, owner_user_id)
+    )
+
+
+async def user_model_state(
+    chat: ChatSurface, owner_user_id: int
+) -> tuple[str | None, str]:
+    """``(chosen, default)`` for ``owner_user_id`` on ``chat``: their saved
+    choice (if still on ``AI_USER_MODELS``) and the model that answers them
+    without one (the agent's own, else the install's)."""
+    from app.core.db import get_async_session
+    from app.services.ai.service import get_user_model, resolve_agent
+
+    async with get_async_session(read_only=True) as db:
+        chosen = await get_user_model(db, owner_user_id)
+        agent = (
+            await resolve_agent(chat.agent_slug, session=db)
+            if chat.agent_slug
+            else await resolve_agent(session=db)
+        )
+    default = agent.model_id or await running_model()
+    return (chosen.model_id if chosen is not None else None), default
+
+
+async def user_switch(owner_user_id: int, model_id: str | None) -> str | None:
+    """Save ``model_id`` as ``owner_user_id``'s own choice, or remove it
+    when None; why not, when it was refused."""
+    from app.core.db import get_async_session
+    from app.services.ai.service import set_user_model
+
+    async with get_async_session() as db:
+        result = await set_user_model(db, owner_user_id, model_id)
+        if result.success:
+            await db.commit()
+            return None
+        return result.message
+
+
+def chip(model: str, *, own: bool = False) -> dict[str, Any]:
     """What the composer's chip says: the model's id, clipped."""
-    return {"label": model_label({"model": model}), "model": model}
+    return {
+        "label": model_label({"model": model}),
+        "model": model,
+        "title": "Choose your model" if own else "Switch the active model",
+    }
 
 
 def picker_row(
@@ -236,21 +310,32 @@ def picker_row(
 
 
 def _flat(
-    models: list[dict[str, Any]], query: str, icons: dict[str, str]
+    models: list[dict[str, Any]],
+    query: str,
+    icons: dict[str, str],
+    *,
+    priced: bool = True,
 ) -> list[dict[str, Any]]:
     rows = newest_first(filter_models(models, query))
     shown = rows[:FLAT_ROW_CAP]
     return [
         {
             "name": None,
-            "rows": [picker_row(m, under_vendor=None, icons=icons) for m in shown],
+            "rows": [
+                picker_row(m, under_vendor=None, icons=icons, priced=priced)
+                for m in shown
+            ],
             "hidden": len(rows) - len(shown),
         }
     ]
 
 
 def _grouped(
-    models: list[dict[str, Any]], icons: dict[str, str], current: str
+    models: list[dict[str, Any]],
+    icons: dict[str, str],
+    current: str,
+    *,
+    priced: bool = True,
 ) -> list[dict[str, Any]]:
     """A group per vendor, each starting closed: the models in use lead the
     list among the recently used, so an opened group only pushes them down."""
@@ -263,7 +348,8 @@ def _grouped(
                 "icon_url": icons.get(vendor),
                 "count": len(rows),
                 "rows": [
-                    picker_row(m, under_vendor=vendor, icons=icons) for m in shown
+                    picker_row(m, under_vendor=vendor, icons=icons, priced=priced)
+                    for m in shown
                 ],
                 "hidden": len(rows) - len(shown),
             }
@@ -290,6 +376,27 @@ def _recent(
     ]
 
 
+def _default_section(default: str) -> dict[str, Any]:
+    """Leading row for a user's picker: picking it removes their choice so
+    answers fall back to ``default`` (the agent's or the install's)."""
+    return {
+        "name": None,
+        "recent": False,
+        "rows": [
+            {
+                "model_id": "",
+                "title": "Default",
+                "subtitle": default,
+                "facts": "",
+                "icon_name": None,
+                "icon_url": None,
+                "badges": [],
+            }
+        ],
+        "hidden": 0,
+    }
+
+
 async def picker(query: str, current: str, path: str) -> dict[str, Any]:
     """The dialog's contents: grouped by vendor, or flat when searching,
     with the recently used leading and the active model marked. ``path``
@@ -310,4 +417,33 @@ async def picker(query: str, current: str, path: str) -> dict[str, Any]:
         # What the list says when the search leaves none.
         "empty": None if any(section["rows"] for section in sections) else NO_MATCH,
         "path": path,
+        "own": False,
+    }
+
+
+async def user_picker(
+    query: str, chosen: str | None, default: str, path: str
+) -> dict[str, Any]:
+    """A user's picker: only callable models on ``AI_USER_MODELS``, without
+    prices or install-wide recents, led by ``Default``."""
+    from app.core.config import settings
+
+    allowed = set(settings.AI_USER_MODELS)
+    models = [m for m in await catalog() if m["model_id"] in allowed]
+    icons = await vendor_icons(models)
+    query = query.strip()
+    current = chosen or ""
+    if query:
+        sections = _flat(models, query, icons, priced=False)
+    else:
+        sections = [_default_section(default)] + _grouped(
+            models, icons, current, priced=False
+        )
+    return {
+        "query": query,
+        "current": current,
+        "sections": sections,
+        "empty": None if any(section["rows"] for section in sections) else NO_MATCH,
+        "path": path,
+        "own": True,
     }

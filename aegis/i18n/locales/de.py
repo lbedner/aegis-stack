@@ -326,12 +326,7 @@ MESSAGES: dict[str, str] = {
     "remove.scheduler_persistence_detail": (
         "Dein Scheduler nutzt SQLite für Job-Persistenz."
     ),
-    "remove.scheduler_db_remains": (
-        "Die Datenbankdatei unter data/scheduler.db bleibt erhalten."
-    ),
-    "remove.scheduler_keep_hint": (
-        "Um den Job-Verlauf zu behalten: Datenbankkomponente beibehalten"
-    ),
+    "remove.scheduler_tables_dropped": "Die Job- und Verlaufstabellen werden nach plugin-exports im Speicherordner exportiert und dann gelöscht.",
     "remove.scheduler_remove_hint": (
         "Um alle Daten zu entfernen: Auch die Datenbankkomponente entfernen"
     ),

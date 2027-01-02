@@ -307,12 +307,7 @@ MESSAGES: dict[str, str] = {
     "remove.scheduler_persistence_detail": (
         "스케줄러가 작업 영속성에 SQLite를 사용합니다."
     ),
-    "remove.scheduler_db_remains": (
-        "data/scheduler.db의 데이터베이스 파일은 유지됩니다."
-    ),
-    "remove.scheduler_keep_hint": (
-        "작업 이력을 보존하려면: 데이터베이스 컴포넌트를 유지하세요"
-    ),
+    "remove.scheduler_tables_dropped": "작업 테이블과 작업 이력 테이블은 저장 폴더의 plugin-exports로 내보낸 뒤 삭제됩니다.",
     "remove.scheduler_remove_hint": (
         "모든 데이터를 삭제하려면: 데이터베이스 컴포넌트도 제거하세요"
     ),

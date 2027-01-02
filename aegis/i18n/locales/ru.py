@@ -312,10 +312,7 @@ MESSAGES: dict[str, str] = {
     "remove.scheduler_persistence_detail": (
         "Планировщик использует SQLite для хранения задач."
     ),
-    "remove.scheduler_db_remains": ("Файл БД data/scheduler.db останется на месте."),
-    "remove.scheduler_keep_hint": (
-        "Чтобы сохранить историю задач: оставьте компонент БД"
-    ),
+    "remove.scheduler_tables_dropped": "Таблицы задач и истории будут экспортированы в plugin-exports в папке хранилища, а затем удалены.",
     "remove.scheduler_remove_hint": (
         "Чтобы удалить все данные: удалите также компонент БД"
     ),

@@ -200,6 +200,16 @@ def test_the_makefile_does_not_name_the_compose_file_ingress_took_with_it(
 
 
 @pytest.mark.slow
+def test_the_scheduler_warning_says_what_goes(
+    project_factory: ProjectFactory,
+) -> None:
+    project = project_factory("base_with_scheduler_sqlite")
+    said = "\n".join(done_on(project, "remove", "scheduler"))
+    assert "scheduler.db" not in said
+    assert "exported to plugin-exports under the storage folder, then dropped" in said
+
+
+@pytest.mark.slow
 def test_a_component_comes_and_goes(project_factory: ProjectFactory) -> None:
     project = project_factory("base_with_scheduler")
     entrypoint = project / "app/entrypoints/scheduler.py"

@@ -395,9 +395,8 @@ def remove_command(
         if scheduler_backend == StorageBackends.SQLITE:
             brand.warn(f"\n{t('remove.scheduler_persistence_warn')}")
             typer.echo(f"   {t('remove.scheduler_persistence_detail')}")
-            typer.echo(f"   {t('remove.scheduler_db_remains')}")
+            typer.echo(f"   {t('remove.scheduler_tables_dropped')}")
             typer.echo()
-            typer.echo(f"   {t('remove.scheduler_keep_hint')}")
             typer.echo(f"   {t('remove.scheduler_remove_hint')}")
             typer.echo()
 

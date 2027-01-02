@@ -318,12 +318,7 @@ MESSAGES: dict[str, str] = {
     "remove.scheduler_persistence_detail": (
         "スケジューラは SQLite でジョブを永続化しています。"
     ),
-    "remove.scheduler_db_remains": (
-        "data/scheduler.db のデータベースファイルは残ります。"
-    ),
-    "remove.scheduler_keep_hint": (
-        "ジョブ履歴を保持：データベースコンポーネントはそのままにしてください"
-    ),
+    "remove.scheduler_tables_dropped": "ジョブと履歴のテーブルは、ストレージフォルダの plugin-exports にエクスポートしてから削除されます。",
     "remove.scheduler_remove_hint": (
         "すべてのデータを削除：データベースコンポーネントも一緒に削除してください"
     ),

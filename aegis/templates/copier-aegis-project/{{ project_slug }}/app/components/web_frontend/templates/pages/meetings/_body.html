@@ -8,7 +8,7 @@
 {% set base = prefix ~ "/" ~ meeting.id %}
 <div id="meeting-body" class="grid gap-6">
   {% if following %}{{ follow("meeting-body", base, since) }}{% endif %}
-  {% call page_header(meeting.title or "Meeting " ~ meeting.id, meeting.url) %}
+  {% call page_header(meeting.name, meeting.url) %}
     {{ status_line(status, length) }}
     {% if can_leave %}{{ action("Ask it to leave", 'data-leave hx-post="' ~ base ~ '/leave" hx-target="#meeting-body" hx-swap="outerHTML"', tone="warn") }}{% endif %}
   {% endcall %}

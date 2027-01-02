@@ -56,15 +56,15 @@ async def _ended(session: AsyncSession, owner: int | None) -> int:
 async def test_a_meeting_reads_as_its_calendar_names_it_and_its_link_is_offered(
     overseer: TestClient, async_db_session: AsyncSession
 ) -> None:
-    """A row names the call as its calendar does, its link under it; one on
-    no calendar reads as its link. The send form offers each link sent to
-    before, once, newest first."""
+    """A row names the call as its calendar does, else as Meeting <id>, with
+    its link under it. The send form offers each link sent to before, once,
+    newest first."""
     svc = MeetingsService(async_db_session, None)
     named = await svc.request(MEET, "Notes")
     named.title = "New Dev Call"
     async_db_session.add(named)
     await async_db_session.commit()
-    await svc.request(OTHER, "Notes")
+    unnamed = await svc.request(OTHER, "Notes")
     await svc.request(MEET, "Notes")
 
     html = page_html(overseer, PAGE)
@@ -73,7 +73,7 @@ async def test_a_meeting_reads_as_its_calendar_names_it_and_its_link_is_offered(
         text(c) for c in select(html, "#overseer-meetings tbody tr td:first-child")
     ]
     assert any("New Dev Call" in c and MEET in c for c in cells)
-    assert OTHER in cells
+    assert any(f"Meeting {unnamed.id}" in c and OTHER in c for c in cells)
     offered = [o.get("value") for o in select(html, "datalist#meeting-links option")]
     assert offered == [MEET, OTHER]
 

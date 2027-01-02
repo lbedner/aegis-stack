@@ -1145,6 +1145,16 @@ def get_versions_dir(project_path: Path) -> Path:
     return project_path / "alembic" / "versions"
 
 
+def has_alembic_revisions(project_path: Path) -> bool:
+    """Return True if ``alembic/versions/`` holds any Python revision file."""
+    versions_dir = get_versions_dir(project_path)
+    if not versions_dir.is_dir():
+        return False
+    return any(
+        f.is_file() and not f.name.startswith("__") for f in versions_dir.glob("*.py")
+    )
+
+
 def get_existing_migrations(project_path: Path) -> list[str]:
     """
     Get list of existing migration revision IDs in a project.

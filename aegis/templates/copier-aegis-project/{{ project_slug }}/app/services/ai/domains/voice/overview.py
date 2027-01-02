@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from app.core import secrets, speech_server
+from app.core import hearing_server, secrets, speech_server
 from app.core.config import settings
 from app.core.discovery import optional
 from app.core.model_picker import model_price
@@ -30,7 +30,7 @@ from .catalog import (
     says,
     speaking_model,
 )
-from .models import server_url, unserved
+from .models import STTProvider, server_url, unserved
 
 if TYPE_CHECKING:
     # Only a stack with a database has it; a voice-only one does not.
@@ -119,14 +119,47 @@ def blocked(provider: Any, found: dict[str, str | None]) -> str | None:
 
 # Why a speech or hearing provider cannot run now (``cannot_run``).
 MAC_ONLY, NEEDS_KEY, DOWN = "Mac only", "Needs key", "Engine down"
+# Errors ``hearing_server.read`` records when the server answered over HTTP
+# but could not return an OpenAI-style model list: still treated as runnable,
+# as ``speech_server.answers`` did.
+_UNLISTED_ERRORS = (
+    "HTTPStatusError(",
+    "JSONDecodeError(",
+    "ValueError(",
+    "KeyError(",
+    "TypeError(",
+)
+
+
+def _hearing_problem(
+    reading: hearing_server.HearingServerReading, name: str
+) -> tuple[str, str] | None:
+    """Why a hearing server cannot run now from its reading; None when it can."""
+    if doing := reading.busy:
+        return (DOWN, f"{name} {doing}")
+    if reading.available:
+        return None if reading.models else (DOWN, f"{name} holds no models")
+    if reading.error and reading.error.startswith(_UNLISTED_ERRORS):
+        return None
+    return (DOWN, f"{name} isn't running")
+
+
+async def _server_problem(
+    provider_id: str, url: str, name: str
+) -> tuple[str, str] | None:
+    """Why ``provider_id``'s server at ``url`` cannot run now; None when it can."""
+    if provider_id == STTProvider.HEARING_SERVER.value:
+        return _hearing_problem(await hearing_server.read(url), name)
+    return None if await speech_server.answers(url) else (DOWN, f"{name} isn't running")
 
 
 async def cannot_run(providers: list[Any]) -> dict[str, tuple[str, str]]:
     """Each of ``providers`` that cannot run now, by id, as why (a state)
     and its reason: no address for its server here (it runs on the Mac),
-    its key missing, or its server not answering (each asked once,
-    together): Kokoro-FastAPI picked while it was down ended the call on
-    its first line (2026-11-21)."""
+    its key missing, or its server not ready (each asked once, together;
+    the hearing server via ``hearing_server.read`` so one downloading its
+    first model or holding no models is held out): Kokoro-FastAPI picked
+    while it was down ended the call on its first line (2026-11-21)."""
     found = await read_keys(*(provider_key(p) for p in providers))
     why: dict[str, tuple[str, str]] = {}
     urls: dict[str, str] = {}
@@ -136,11 +169,13 @@ async def cannot_run(providers: list[Any]) -> dict[str, tuple[str, str]]:
             why[p.id] = (MAC_ONLY if unserved(p.id, url) else NEEDS_KEY, reason)
         elif url:
             urls[p.id] = url
-    up = await asyncio.gather(*(speech_server.answers(url) for url in urls.values()))
     names = {p.id: p.name for p in providers}
-    for p, said in zip(urls, up, strict=True):
-        if not said:
-            why[p] = (DOWN, f"{names[p]} isn't running")
+    problems = await asyncio.gather(
+        *(_server_problem(p, url, names[p]) for p, url in urls.items())
+    )
+    for p, problem in zip(urls, problems, strict=True):
+        if problem is not None:
+            why[p] = problem
     return why
 
 

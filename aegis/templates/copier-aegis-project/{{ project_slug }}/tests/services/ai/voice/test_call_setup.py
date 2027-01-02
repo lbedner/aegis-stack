@@ -4,20 +4,35 @@ speaks the answer (a voice, on its own engine and model), where each runs,
 whether a voice can be heard now, and what the call costs a minute, every
 part added up."""
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core import hearing_server, speech_server
 from app.core.config import settings as app_settings
 from app.services.ai.domains.spend import recording as usage_recording
 from app.services.ai.domains.voice import call_setup, overview
-from app.services.ai.domains.voice.catalog import get_tts_model, voice_name
+from app.services.ai.domains.voice.catalog import (
+    get_stt_providers,
+    get_tts_model,
+    get_tts_providers,
+    voice_name,
+)
 from app.services.ai.models.voice import VoiceProfile
+from tests._fake_dns import web_answers
 from tests._realtime import ENGINE
 from tests._session import opens
-from tests._speech_server import PARAKEET
+from tests._speech_server import (
+    HALFWAY,
+    HALFWAY_SAID,
+    PARAKEET,
+    SPEACHES,
+    serving,
+)
 from tests._voice_catalog import seed_voice_catalog
 
 
@@ -182,3 +197,131 @@ class TestTheSummary:
             "about 0.9s to first word",
         )
         assert by_tokens.cost == "priced by its tokens"
+
+
+HEARING_URL = "http://hearing:8010/v1"
+SPEECH_URL = "http://speech:8880/v1"
+
+
+def _provider(providers: list[Any], provider_id: str) -> Any:
+    return next(p for p in providers if p.id == provider_id)
+
+
+def _refused(_: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("Connection refused")
+
+
+class TestHearingServerAvailability:
+    """A hearing server is runnable only when it can hear: one downloading
+    its first model or listing no models is held out with why, while one
+    that answers without a model list stays runnable as before."""
+
+    @pytest.fixture
+    def hearing_provider(self, monkeypatch: pytest.MonkeyPatch) -> Any:
+        monkeypatch.setattr(app_settings, "HEARING_BASE_URL", HEARING_URL)
+        monkeypatch.setattr(hearing_server, "fetching", dict)
+        return _provider(get_stt_providers(), "hearing_server")
+
+    async def test_a_hearing_server_with_models_is_runnable(
+        self, hearing_provider: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        serving(monkeypatch, SPEACHES)
+
+        assert await overview.cannot_run([hearing_provider]) == {}
+        assert "hearing_server" in await overview.can_run_now([hearing_provider])
+
+    @pytest.mark.parametrize("answers", [{"/v1/models": {"data": []}}, None])
+    async def test_one_downloading_its_first_model_names_the_fetch(
+        self,
+        hearing_provider: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        answers: dict[str, Any] | None,
+    ) -> None:
+        monkeypatch.setattr(hearing_server, "fetching", lambda: {PARAKEET: HALFWAY})
+        if answers is None:
+            web_answers(monkeypatch, _refused)
+        else:
+            serving(monkeypatch, answers)
+
+        why = await overview.cannot_run([hearing_provider])
+        state, reason = why["hearing_server"]
+
+        assert state == overview.DOWN
+        assert f"is downloading its model ({HALFWAY_SAID})" in reason
+        assert "hearing_server" not in await overview.can_run_now([hearing_provider])
+
+    async def test_one_answering_with_no_models_is_not_runnable(
+        self, hearing_provider: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        serving(monkeypatch, {"/v1/models": {"data": []}})
+
+        why = await overview.cannot_run([hearing_provider])
+        state, reason = why["hearing_server"]
+
+        assert state == overview.DOWN
+        assert "holds no model" in reason.lower()
+        assert "hearing_server" not in await overview.can_run_now([hearing_provider])
+
+    @pytest.mark.parametrize(
+        "reply",
+        [404, b"<html>not json</html>", {"ok": True}],
+    )
+    async def test_one_that_answers_without_listing_models_stays_runnable(
+        self,
+        hearing_provider: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        reply: Any,
+    ) -> None:
+        serving(monkeypatch, {"/v1/models": reply})
+
+        assert await overview.cannot_run([hearing_provider]) == {}
+        assert "hearing_server" in await overview.can_run_now([hearing_provider])
+
+    async def test_one_that_does_not_answer_keeps_its_reason(
+        self, hearing_provider: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        web_answers(monkeypatch, _refused)
+
+        why = await overview.cannot_run([hearing_provider])
+
+        assert why == {
+            "hearing_server": (overview.DOWN, f"{hearing_provider.name} isn't running")
+        }
+
+    async def test_each_server_is_asked_once_together_with_the_others(
+        self, hearing_provider: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Hearing uses ``hearing_server.read`` while other served providers
+        keep ``speech_server.answers``, each probed once concurrently."""
+        monkeypatch.setattr(app_settings, "SPEECH_BASE_URL", SPEECH_URL)
+        speech_provider = _provider(get_tts_providers(), "local_server")
+
+        read_urls: list[str] = []
+        answered_urls: list[str] = []
+        both_started = asyncio.Event()
+
+        async def _meet() -> None:
+            if len(read_urls) + len(answered_urls) >= 2:
+                both_started.set()
+            await asyncio.wait_for(both_started.wait(), timeout=1.0)
+
+        async def fake_read(url: str) -> hearing_server.HearingServerReading:
+            read_urls.append(url)
+            await _meet()
+            return hearing_server.HearingServerReading(
+                base_url=url, available=True, models=[PARAKEET]
+            )
+
+        async def fake_answers(url: str) -> bool:
+            answered_urls.append(url)
+            await _meet()
+            return True
+
+        monkeypatch.setattr(hearing_server, "read", fake_read)
+        monkeypatch.setattr(speech_server, "answers", fake_answers)
+
+        why = await overview.cannot_run([speech_provider, hearing_provider])
+
+        assert why == {}
+        assert read_urls == [HEARING_URL]
+        assert answered_urls == [SPEECH_URL]

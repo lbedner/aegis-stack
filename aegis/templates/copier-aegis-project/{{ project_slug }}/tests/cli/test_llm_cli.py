@@ -10,7 +10,11 @@ from typer.testing import CliRunner
 from app.cli import llm
 from app.cli.main import app
 from app.services.ai.domains.llm.etl.llm_sync_service import SyncResult
-from app.services.ai.domains.llm.llm_service import ModalityListResult, VendorListResult
+from app.services.ai.domains.llm.llm_service import (
+    ModalityListResult,
+    SetModelResult,
+    VendorListResult,
+)
 from tests._cli import invoke
 
 
@@ -112,3 +116,46 @@ def test_a_sync_is_of_the_source_asked_for(
 
     assert result.exit_code == 0, result.output
     assert [call.kwargs["source"] for call in sync.call_args_list] == [source]
+
+
+@pytest.mark.parametrize(
+    ("asked", "forced"),
+    [(["anthropic/claude-made-up"], False), (["my-model", "--force"], True)],
+)
+def test_use_says_what_was_switched_to(
+    monkeypatch: pytest.MonkeyPatch, asked: list[str], forced: bool
+) -> None:
+    switch = AsyncMock(
+        return_value=SetModelResult(
+            success=True,
+            model_id="claude-made-up",
+            vendor="anthropic",
+            provider_updated=True,
+            message="Switched to model 'claude-made-up'. It is not in the catalog",
+        )
+    )
+    monkeypatch.setattr(llm, "set_active_model", switch)
+
+    result = invoke(["llm", "use", *asked])
+
+    shown = " ".join(result.output.split())
+    assert result.exit_code == 0, result.output
+    switch.assert_awaited_once_with(asked[0], force=forced)
+    assert "'claude-made-up'. It is not in the catalog" in shown
+    assert "anthropic" in shown
+
+
+def test_use_fails_with_why_a_model_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    refusal = SetModelResult(
+        success=False,
+        model_id="made-up",
+        vendor=None,
+        provider_updated=False,
+        message="Model 'made-up' not found in catalog.",
+    )
+    monkeypatch.setattr(llm, "set_active_model", AsyncMock(return_value=refusal))
+
+    result = invoke(["llm", "use", "made-up"])
+
+    assert result.exit_code == 1
+    assert "not found in catalog" in " ".join(result.output.split())

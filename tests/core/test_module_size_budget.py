@@ -68,7 +68,7 @@ BUDGET: dict[str, int] = {
     # rule's 400 floor) but it is 8 lines past that floor and under its
     # own cap, so it is recorded rather than churned.
     "services/finance/domains/detection/recurring/declare.py": 408,
-    "cli/slash_commands.py.jinja": 570,
+    "cli/slash_commands.py.jinja": 569,
     "services/system/health_db_sqlite.py.jinja": 559,
     "cli/finance.py.jinja": 551,
     "components/backend/api/orgs/router.py.jinja": 530,

@@ -267,13 +267,12 @@ async def test_model_refused_for_an_unkeyed_provider_stays_refused(
     [
         ("Anthropic", True, "anthropic"),
         ("OpenAI", False, None),  # the one in use already
-        (None, False, None),  # not in the catalog: taken at its word
     ],
 )
 async def test_a_model_is_switched_to_with_its_provider(
     command_handler: SlashCommandHandler,
     monkeypatch: pytest.MonkeyPatch,
-    vendor: str | None,
+    vendor: str,
     known: bool,
     provider: str | None,
 ) -> None:
@@ -283,7 +282,7 @@ async def test_a_model_is_switched_to_with_its_provider(
 
     async def switch(model_id: str, force: bool = False) -> llm_service.SetModelResult:
         return llm_service.SetModelResult(
-            success=force or vendor is not None,
+            success=True,
             model_id=model_id,
             vendor=vendor,
             provider_updated=known,
@@ -298,3 +297,62 @@ async def test_a_model_is_switched_to_with_its_provider(
     assert (result.success, result.update_model) == (True, "Some-Model")
     assert result.update_provider == provider
     assert "Some-Model" in (result.message or "")
+
+
+async def test_a_model_named_with_its_provider_is_switched_to_without_it(
+    command_handler: SlashCommandHandler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``/model provider/model`` is checked, not forced, and the chat goes on
+    with the model's own name."""
+    llm_service = pytest.importorskip(
+        "app.services.ai.domains.llm.llm_service", reason="no catalog"
+    )
+    asked: list[tuple[str, bool]] = []
+
+    async def switch(model_id: str, force: bool = False) -> llm_service.SetModelResult:
+        asked.append((model_id, force))
+        return llm_service.SetModelResult(
+            success=True,
+            model_id="claude-made-up",
+            vendor="anthropic",
+            provider_updated=True,
+            message="",
+        )
+
+    monkeypatch.setattr(llm_service, "set_active_model", switch)
+    monkeypatch.setattr("dotenv.load_dotenv", lambda **_: True)
+
+    result = await _run(command_handler, "/model anthropic/claude-made-up")
+
+    assert asked == [("anthropic/claude-made-up", False)]
+    assert (result.update_provider, result.update_model) == (
+        "anthropic",
+        "claude-made-up",
+    )
+
+
+async def test_a_model_found_nowhere_is_refused_not_forced(
+    command_handler: SlashCommandHandler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    llm_service = pytest.importorskip(
+        "app.services.ai.domains.llm.llm_service", reason="no catalog"
+    )
+    forced: list[bool] = []
+
+    async def refuse(model_id: str, force: bool = False) -> llm_service.SetModelResult:
+        forced.append(force)
+        return llm_service.SetModelResult(
+            success=force,
+            model_id=model_id,
+            vendor=None,
+            provider_updated=False,
+            message="not found in catalog",
+        )
+
+    monkeypatch.setattr(llm_service, "set_active_model", refuse)
+
+    result = await _run(command_handler, "/model made-up")
+
+    assert forced == [False]
+    assert (result.success, result.update_model) == (False, None)
+    assert "not found in catalog" in (result.message or "")

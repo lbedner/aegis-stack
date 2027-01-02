@@ -20,6 +20,7 @@ from app.services.scheduler.models import APSchedulerJob
 from app.services.scheduler.schedule import describe_trigger, trigger_kind
 from app.services.scheduler.scheduled_task_manager import ScheduledTaskManager
 from app.services.scheduler.task_monitor import TaskHealthMonitor
+from app.services.system.ui_scheduler import interval_seconds
 from tests._session import opens
 
 # As APScheduler keeps a time.
@@ -148,10 +149,13 @@ class TestOneScheduleWording:
         ("trigger", "words", "kind"),
         [
             (IntervalTrigger(seconds=15), "Every 15s", "interval"),
+            (IntervalTrigger(seconds=90), "Every 90s", "interval"),
             (IntervalTrigger(minutes=5), "Every 5m", "interval"),
             (IntervalTrigger(hours=2), "Every 2h", "interval"),
             (IntervalTrigger(minutes=90), "Every 1.5h", "interval"),
+            (IntervalTrigger(minutes=61), "Every 61m", "interval"),
             (IntervalTrigger(days=1), "Every 1d", "interval"),
+            (IntervalTrigger(hours=36), "Every 36h", "interval"),
             (CronTrigger(hour=2, minute=30), "Cron: hour=2, minute=30", "cron"),
             (
                 DateTrigger(run_date=datetime(2026, 10, 1, 9, 5)),
@@ -164,7 +168,12 @@ class TestOneScheduleWording:
     def test_a_trigger_is_said_in_words(
         self, trigger: BaseTrigger | None, words: str, kind: str
     ) -> None:
-        assert describe_trigger(trigger).startswith(words)
+        description = describe_trigger(trigger)
+        if isinstance(trigger, IntervalTrigger):
+            assert description == words
+            assert interval_seconds(description) == trigger.interval.total_seconds()
+        else:
+            assert description.startswith(words)
         assert trigger_kind(trigger) == kind
 
     async def test_direct_inspection_uses_the_same_words(self) -> None:

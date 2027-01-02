@@ -19,6 +19,9 @@ if TYPE_CHECKING:
 {%- endif %}
         resolve_agent,
     )
+{%- if ai_framework == "pydantic-ai" and ai_backend != "memory" %}
+    from app.services.ai.domains.chat.code_mode import MCP_SANDBOX_RULES
+{%- endif %}
 {%- if ai_backend != "memory" %}
     from app.services.ai.domains.chat.agent_registry import (
         AgentNotFoundError,

@@ -724,3 +724,78 @@ def test_an_image_tag_every_project_shares(
     assert [each.key for each in found] == ["AEGIS_STACK_TAG"] * stale
     assert all("=sector-7g:latest" in str(each.replacement) for each in found)
     assert _read(tmp_path) == project
+
+
+def test_sync_updates_migration_tools_when_project_has_revisions(
+    tmp_path: Path,
+) -> None:
+    """#2784: _prune_render keeps alembic/migration tools on renders when the
+    target project has revisions, so template updates reach them."""
+    rev = "alembic/versions/001_journal.py"
+    env = "alembic/env.py"
+    tool = "app/cli/migrate_fix.py"
+    skill = ".claude/skills/add-model-and-migration/SKILL.md"
+
+    project = {
+        rev: "revision = '001'\n",
+        env: "old env\n",
+        tool: "old tool\n",
+        skill: "old skill\n",
+    }
+    old_render = {
+        "alembic/versions/.gitkeep": "",
+        env: "old env\n",
+        tool: "old tool\n",
+        skill: "old skill\n",
+    }
+    new_render = {
+        "alembic/versions/.gitkeep": "",
+        env: "new env\n",
+        tool: "new tool\n",
+        skill: "new skill\n",
+    }
+
+    result = _sync(
+        tmp_path,
+        project,
+        old_render,
+        new_render,
+        _plugins=[{"name": "journal"}],
+    )
+
+    assert (tmp_path / rev).read_text() == "revision = '001'\n"
+    assert (tmp_path / env).read_text() == "new env\n"
+    assert (tmp_path / tool).read_text() == "new tool\n"
+    assert (tmp_path / skill).read_text() == "new skill\n"
+    synced_posix = {Path(p).as_posix() for p in result.synced}
+    assert {env, tool, skill} <= synced_posix
+
+
+def test_sync_does_not_resurrect_alembic_when_project_has_no_revisions(
+    tmp_path: Path,
+) -> None:
+    """#2784: a project with neither built-in migrations nor revisions never
+    receives alembic/ or migration tools during an update."""
+    tool = "app/cli/migrate_fix.py"
+    skill = ".claude/skills/add-model-and-migration/SKILL.md"
+    old_render = {
+        TEXT: "a",
+        "alembic/versions/.gitkeep": "",
+        "alembic/env.py": "old env\n",
+        tool: "old tool\n",
+        skill: "old skill\n",
+    }
+    new_render = {
+        TEXT: "b",
+        "alembic/versions/.gitkeep": "",
+        "alembic/env.py": "new env\n",
+        tool: "new tool\n",
+        skill: "new skill\n",
+    }
+
+    _sync(tmp_path, {TEXT: "a"}, old_render, new_render)
+
+    assert (tmp_path / TEXT).read_text() == "b"
+    assert not (tmp_path / "alembic").exists()
+    assert not (tmp_path / tool).exists()
+    assert not (tmp_path / skill).exists()

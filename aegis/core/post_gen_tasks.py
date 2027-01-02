@@ -42,6 +42,7 @@ from .migration_generator import (
     MigrationGenerationError,
     generate_revisions,
     get_services_needing_migrations,
+    has_alembic_revisions,
 )
 
 # Task configuration constants (following tests/cli/test_utils.py pattern)
@@ -340,7 +341,12 @@ def resolve_written_backend_variants(
     return list(dict.fromkeys(kept))
 
 
-def cleanup_components(project_path: Path, context: dict[str, Any]) -> None:
+def cleanup_components(
+    project_path: Path,
+    context: dict[str, Any],
+    *,
+    keep_migrations: bool = False,
+) -> None:
     """
     Remove component files based on component selection.
 
@@ -435,10 +441,15 @@ def cleanup_components(project_path: Path, context: dict[str, Any]) -> None:
     if not shows_services_card(context):
         remove_file(project_path, SERVICES_CARD_FILE)
 
-    # Remove Alembic directory only if NOTHING needs migrations. The same
-    # function that picks which services get a revision answers this, so a
-    # new table-owning service cannot ship with its alembic tree deleted.
-    needs_migrations = bool(get_services_needing_migrations(context))
+    # Remove Alembic directory only if NOTHING needs migrations and no
+    # revision files exist on disk (e.g. plugin or hand-written revisions).
+    # ``keep_migrations`` lets render-pruning callers preserve the alembic
+    # tree on clean template renders when the target project holds revisions.
+    needs_migrations = (
+        keep_migrations
+        or bool(get_services_needing_migrations(context))
+        or has_alembic_revisions(project_path)
+    )
 
     if not needs_migrations:
         remove_dir(project_path, "alembic")

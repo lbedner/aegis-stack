@@ -335,7 +335,11 @@ async def _import_file(
     from app.services.finance.adapters.importers import imports
 
     file_path = Path(path)
-    data = file_path.read_bytes()
+    try:
+        data = file_path.read_bytes()
+    except OSError as exc:
+        console.print(f"[red]Import failed:[/] cannot read {path!r}: {exc.strerror}")
+        raise typer.Exit(code=1) from exc
     async with get_async_session() as session:
         try:
             result = await imports.import_file(
@@ -358,6 +362,7 @@ async def _import_file(
     table.add_row("Updated", str(result.rows_updated))
     table.add_row("Duplicate", str(result.rows_duplicate))
     table.add_row("Skipped (scheduled)", str(result.rows_skipped))
+    table.add_row("Ignored (removed accounts)", str(result.rows_ignored))
     table.add_row("Errors", str(result.rows_error))
     table.add_row("Batch ID", str(result.batch_id))
     console.print(table)

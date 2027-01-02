@@ -16,6 +16,7 @@
 
 ### Fixed
 
+- **`finance import` names a missing or unreadable path in one line instead of a traceback, and its table counts ignored rows.** `_import_file` in `app/cli/finance.py` now reads the file inside the same "Import failed" handling as every other error and exits with code 1, and the result table gains the `rows_ignored` row the API already reports (#2838).
 - **Saving a blog post in Overseer keeps multi-word tags intact.** `parse_tags` in `overseer_blog.py` now splits the editor's Tags field only on commas instead of spaces, matching how `tag_text` formats existing tags (#2808).
 - **The generated README's Configuration section covers every env group, not just the database.** `fill_readme` in `aegis/core/catalog_docs.py` now reads the project's `.env.example` `# ====` headings and prints one line per env group of the installed specs — set variables first, then the commented-out ones marked optional — and the hand-typed database variables are gone from `README.md.jinja` (#2692).
 - **Overseer's Redis page names the keys background jobs and API load tests write.** `job_store.py` and the API load test's `store.py` now declare their key families (`jobs:*`, `api_load_test:results:*`, `api_load_test:recent`) and are listed in `OWNERS`, so those keys no longer show as unclaimed (#2631).

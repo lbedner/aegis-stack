@@ -33,7 +33,7 @@ my-app llm sync           # Sync ~2000 models from cloud and the local engine
 my-app llm status         # Catalog statistics
 my-app llm vendors        # List vendors
 my-app llm modalities     # List modalities
-my-app llm list <pattern> # Search models
+my-app llm list [pattern] # Browse or search models
 my-app llm current        # Show current model config
 my-app llm use <model>    # Switch active model
 my-app llm info <model>   # Detailed model info
@@ -379,9 +379,12 @@ my-app llm modalities
 
 ### llm list
 
-Search and filter models:
+Run `llm list` to see up to 50 models. Use `--limit` to change how many you see.
 
 ```bash
+# Browse the catalog
+my-app llm list
+
 # Search by pattern
 my-app llm list claude
 

@@ -303,7 +303,8 @@ MESSAGES: dict[str, str] = {
     "llm.modalities_title": "LLM 모달리티 (총 {count}개)",
     "llm.modality_column": "모달리티",
     # List
-    "llm.provide_filter": "검색 패턴 또는 필터를 입력하세요.",
+    "llm.empty_catalog": "No models in the catalog. Run 'llm sync' first.",
+    "llm.more_models": "Narrow the list with a search word, --vendor or --modality, or raise --limit.",
     "llm.no_models_found": "조건에 맞는 모델을 찾을 수 없습니다.",
     "llm.models_title": "LLM 모델 ({count}개 결과)",
     "llm.context_column": "컨텍스트",
@@ -352,7 +353,7 @@ MESSAGES: dict[str, str] = {
     "llm.help_status": "LLM 카탈로그 통계를 표시합니다 (벤더, 모델, 배포, 가격).",
     "llm.help_vendors": "카탈로그의 모든 LLM 벤더와 모델 수를 표시합니다.",
     "llm.help_modalities": "카탈로그의 모든 모달리티와 모델 수를 표시합니다.",
-    "llm.help_list": "카탈로그에서 LLM 모델을 조회합니다. 검색 패턴 또는 필터가 필요합니다.",
+    "llm.help_list": "카탈로그에서 LLM 모델을 조회합니다.",
     "llm.help_current": ".env의 현재 LLM 설정을 카탈로그 데이터와 함께 표시합니다.",
     "llm.help_use": "다른 LLM 모델로 전환합니다. .env의 AI_MODEL을 업데이트합니다.",
     "llm.help_info": "특정 LLM 모델의 상세 정보를 표시합니다.",

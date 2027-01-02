@@ -303,7 +303,8 @@ MESSAGES: dict[str, str] = {
     "llm.modalities_title": "LLMモダリティ（全{count}件）",
     "llm.modality_column": "モダリティ",
     # 一覧
-    "llm.provide_filter": "検索パターンまたはフィルタを指定してください。",
+    "llm.empty_catalog": "No models in the catalog. Run 'llm sync' first.",
+    "llm.more_models": "Narrow the list with a search word, --vendor or --modality, or raise --limit.",
     "llm.no_models_found": "条件に一致するモデルが見つかりません。",
     "llm.models_title": "LLMモデル（{count}件）",
     "llm.context_column": "コンテキスト",
@@ -352,7 +353,7 @@ MESSAGES: dict[str, str] = {
     "llm.help_status": "LLMカタログ統計（ベンダー、モデル、デプロイメント、価格）を表示します。",
     "llm.help_vendors": "カタログ内の全LLMベンダーをモデル数付きで一覧表示します。",
     "llm.help_modalities": "カタログ内の全モダリティをモデル数付きで一覧表示します。",
-    "llm.help_list": "カタログからLLMモデルを一覧表示。検索パターンまたはフィルタが必要です。",
+    "llm.help_list": "カタログからLLMモデルを一覧表示。",
     "llm.help_current": ".envからの現在のLLM設定をカタログデータで補完して表示します。",
     "llm.help_use": "別のLLMモデルに切り替えます。.envのAI_MODELを更新します。",
     "llm.help_info": "特定のLLMモデルの詳細情報を表示します。",

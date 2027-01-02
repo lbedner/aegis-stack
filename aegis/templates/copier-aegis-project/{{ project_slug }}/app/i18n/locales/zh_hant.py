@@ -303,7 +303,8 @@ MESSAGES: dict[str, str] = {
     "llm.modalities_title": "LLM 能力類型（共 {count} 個）",
     "llm.modality_column": "能力類型",
     # 列表
-    "llm.provide_filter": "請提供搜索關鍵詞或篩選條件。",
+    "llm.empty_catalog": "No models in the catalog. Run 'llm sync' first.",
+    "llm.more_models": "Narrow the list with a search word, --vendor or --modality, or raise --limit.",
     "llm.no_models_found": "沒有找到匹配的模型。",
     "llm.models_title": "LLM 模型（{count} 條結果）",
     "llm.context_column": "上下文",
@@ -352,7 +353,7 @@ MESSAGES: dict[str, str] = {
     "llm.help_status": "查看 LLM 目錄統計（供應商、模型、部署、定價）。",
     "llm.help_vendors": "列出目錄中所有 LLM 供應商及模型數。",
     "llm.help_modalities": "列出目錄中所有能力類型及模型數。",
-    "llm.help_list": "搜索 LLM 目錄中的模型。需提供搜索關鍵詞或篩選條件。",
+    "llm.help_list": "搜索 LLM 目錄中的模型。",
     "llm.help_current": "查看當前 .env 中的 LLM 設定，結合目錄數據顯示。",
     "llm.help_use": "切換到其他 LLM 模型，更新 .env 中的 AI_MODEL。",
     "llm.help_info": "查看指定 LLM 模型的詳細訊息。",

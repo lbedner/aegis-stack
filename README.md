@@ -266,9 +266,20 @@ Aegis Stack is the orchestration layer. Services and components wire into best-i
 
 ## If it's safe for strangers, it's safe for your team.
 
-More than 40 people I've never met have shipped code to this repo, plenty of them with coding agents. Every change goes through the same checks: 40 generated apps, thousands of tests, a security pass, and me.
+A lot of projects are turning away AI-written code. This one doesn't have to, because looking right doesn't get you in.
+
+Every code change has to:
+
+- Generate 40 different apps, and every one has to pass its own checks
+- Pass thousands of tests on Aegis itself
+- Clear a security check, and wait for me if it touches logins or secrets
+- Get past me
+
+It doesn't matter if a person wrote it or an agent did. These are the ones who made it through:
 
 [![Contributors](https://contrib.rocks/image?repo=lbedner/aegis-stack)](https://github.com/lbedner/aegis-stack/graphs/contributors)
+
+**Your app starts with its own version of this.** Tests, type checks, linting and CI are there from the first commit, so your team and its agents get checked too.
 
 Want in? [Start here](https://github.com/lbedner/aegis-stack/blob/main/CONTRIBUTING.md).
 

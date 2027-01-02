@@ -272,6 +272,11 @@ def test_a_download_name_cannot_end_its_header() -> None:
 CHART_FORMATS = [
     (12.5, "percent", "12.5%"),
     (128 * 2**20, "bytes", "128.0 MB"),
+    # Rounded before its unit is picked, so none reads "1024.0 KB".
+    (1023, "bytes", "1023 B"),
+    (1048524, "bytes", "1023.9 KB"),
+    (1048575, "bytes", "1.0 MB"),
+    (1073741823, "bytes", "1.0 GB"),
     (2048, "bytes_per_second", "2.0 KB/s"),
     (512, "bytes_per_second", "512 B/s"),
     (1.24, "seconds", "1.2 s"),

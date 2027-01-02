@@ -52,7 +52,8 @@ def format_bytes(size: int | float) -> str:
         return f"{int(size)} B"
     for unit in ("KB", "MB", "GB", "TB"):
         size /= 1024
-        if size < 1024 or unit == "TB":
+        # Rounded before its unit is picked, so none reads "1024.0 KB".
+        if round(size, 1) < 1024 or unit == "TB":
             return f"{size:.1f} {unit}"
     return f"{size:.1f} TB"
 

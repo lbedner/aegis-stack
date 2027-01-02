@@ -27,8 +27,7 @@ make install
 
 1. Write a test that fails.
 2. Fix it.
-3. Add a line under `[Unreleased]` in `CHANGELOG.md`, if someone using Aegis would notice the change.
-4. Run the quick checks, which take seconds, and the tests for what you touched:
+3. Run the quick checks, which take seconds, and the tests for what you touched:
 
 ```bash
 make fix
@@ -71,6 +70,7 @@ Read what it wrote before you open the pull request. You don't have to be an exp
 
 - One issue per pull request, with `Fixes #1234` in the description
 - A few lines on what changed and how you tested it
+- Under "Changelog", one line on what someone using Aegis will notice, or "none". It goes into `CHANGELOG.md` at the next release, so leave that file alone and it can't conflict with anyone else's.
 - If something didn't work or you're not sure, say so. That's helpful, not a problem.
 
 If it's your first one, GitHub waits for me to approve the checks, so nothing will happen right away. That's normal.

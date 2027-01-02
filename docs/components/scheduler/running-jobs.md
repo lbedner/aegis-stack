@@ -83,7 +83,7 @@ curl -H "Authorization: Bearer $TOKEN" \
   "http://localhost:8000/api/v1/scheduler/executions?status=failed&limit=20"
 ```
 
-### Job Stats
+### Job Stats (success_rate is a percentage)
 
 ```
 GET /api/v1/scheduler/jobs/{job_id}/stats
@@ -102,8 +102,8 @@ Response:
 {
   "job_id": "database_backup",
   "total_runs": 42,
-  "success_rate": 0.976,
-  "avg_duration_ms": 312.4
+  "success_count": 41, "failure_count": 1, "success_rate": 97.6,
+  "avg_duration_ms": 312.4, "last_run": {"status": "success", "started_at": "2026-01-01T02:00:00Z", "duration_ms": 298.1}
 }
 ```
 

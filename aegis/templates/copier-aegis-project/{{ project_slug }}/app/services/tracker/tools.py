@@ -228,8 +228,19 @@ async def tracker(
         ):
             there = ", ".join(await service.labels(only)) or "no item has one"
             return Refused(error=f"No label {label}: {there}")
+        total = len(found)
+        if total == MOST_ITEMS:
+            total = await service.count_items(
+                source_id=only,
+                state=state,
+                milestone=key,
+                number=number,
+                label=label,
+                assignee=assignee,
+                text=text,
+            )
     items = [_item(i, places, body=number is not None) for i in found[:SHOWN]]
-    note = cuts.cut(None, len(found), SHOWN, CUT)
+    note = cuts.cut(None, total, SHOWN, CUT)
     if brief is not None:
         return MilestoneRead(milestone=brief, items=items, note=note)
     return ItemsFound(items=items, note=note)

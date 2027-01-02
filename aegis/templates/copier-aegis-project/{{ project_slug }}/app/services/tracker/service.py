@@ -212,6 +212,31 @@ class TrackerService:
             bodies=bodies,
         )
 
+    async def count_items(
+        self,
+        *,
+        source_id: int | None = None,
+        state: State | None = None,
+        milestone: str | None = None,
+        number: int | None = None,
+        label: str | None = None,
+        assignee: str | None = None,
+        text: str | None = None,
+        pull_requests: bool = False,
+    ) -> int:
+        """How many items match the same filters ``items`` accepts."""
+        return await queries.count_items(
+            self.db,
+            source_id=source_id,
+            state=state,
+            milestone=milestone,
+            number=number,
+            label=label,
+            assignee=assignee,
+            text=text,
+            pull_requests=pull_requests,
+        )
+
     async def labels(self, source_id: int | None = None) -> list[str]:
         """The labels that items have, by name; pull requests are left out."""
         return await queries.labels(self.db, source_id)

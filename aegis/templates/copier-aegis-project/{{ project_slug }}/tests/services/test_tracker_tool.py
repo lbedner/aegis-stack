@@ -129,6 +129,28 @@ async def test_a_cut_list_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
     assert (await _read(state="open"))["note"]
 
 
+async def test_a_cut_list_past_the_fetch_cap_reports_the_real_total(
+    async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When matches exceed MOST_ITEMS, the note reports the true count."""
+    from app.services.tracker import service as tracker_service
+
+    source = (await TrackerService(async_db_session).sources())[0]
+    assert source.id is not None
+    async_db_session.add(
+        TrackerItem(source_id=source.id, key="13", title="Third open item")
+    )
+    await async_db_session.commit()
+    monkeypatch.setattr(tools, "SHOWN", 1)
+    monkeypatch.setattr(tools, "MOST_ITEMS", 2)
+    monkeypatch.setattr(tracker_service, "MOST_ITEMS", 2)
+
+    read = await _read(state="open")
+
+    assert len(read["items"]) == 1
+    assert read["note"].startswith("1 of 3 ")
+
+
 @pytest.mark.parametrize(
     "asked",
     [

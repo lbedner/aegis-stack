@@ -6,10 +6,32 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 
+from app.core.key_family import KeyFamily
 from app.services.load_test.api.models import (
     APILoadTestResult,
 )
 from app.services.load_test.common.storage import RedisResultStore
+
+KEY_PREFIX = "api_load_test"
+
+REDIS_KEYS = (
+    KeyFamily(
+        f"{KEY_PREFIX}:results:*",
+        "string",
+        "API load test results",
+        "One JSON blob per result; kept a day",
+        "API load tests",
+    ),
+    KeyFamily(
+        f"{KEY_PREFIX}:recent",
+        "zset",
+        "API load test recency",
+        "Recent result ids by time, the index list_recent reads",
+        "API load tests",
+        columns=("Test id", "Timestamp"),
+        holds="test",
+    ),
+)
 
 
 def _redis_client() -> Any | None:
@@ -41,7 +63,7 @@ def make_store() -> RedisResultStore[APILoadTestResult] | None:
         return None
     return RedisResultStore(
         redis=client,
-        key_prefix="api_load_test",
+        key_prefix=KEY_PREFIX,
         result_model=APILoadTestResult,
     )
 

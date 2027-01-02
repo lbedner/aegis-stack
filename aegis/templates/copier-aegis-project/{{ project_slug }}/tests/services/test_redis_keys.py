@@ -35,6 +35,23 @@ class TestClaiming:
         patterns = {f.pattern for f in redis_keys.families()}
         assert "traffic:sources:*" in patterns
 
+    def test_the_job_store_and_api_load_test_keys_are_claimed(self) -> None:
+        """The writers of `jobs:` hashes and `api_load_test` results declare
+        their families: each of these keys is claimed by its own family."""
+        declared = redis_keys.declared()
+        groups, unclaimed = redis_keys.group_keys(
+            [family for _, family in declared],
+            ["jobs:1", "api_load_test:results:1", "api_load_test:recent"],
+        )
+        assert unclaimed == []
+        assert len(groups) == 3  # each key its own family
+        claimed = {key: declared[i][0] for i, keys in groups.items() for key in keys}
+        assert claimed == {
+            "jobs:1": "app.services.system.job_store",
+            "api_load_test:results:1": "app.services.load_test.api.store",
+            "api_load_test:recent": "app.services.load_test.api.store",
+        }
+
 
 class TestWaffle:
     """The keyspace grid: a cell per key while they fit, shares after."""

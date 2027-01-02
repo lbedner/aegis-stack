@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from app.services.rag import sources
+from app.services.rag.collections import collection_info
 from app.services.rag.config import get_rag_service
 from app.services.rag.models import Indexed
 from app.services.shared.deps import get_admin_actor
@@ -69,6 +70,10 @@ async def add_sources(
 async def reindex(collection_name: str, source: str | None = None) -> SourcesResponse:
     """Read every source of the collection again (after a change of
     embedding model or chunking), or ``source`` alone."""
+    if not await collection_info(collection_name):
+        raise HTTPException(
+            status_code=404, detail=f"Collection '{collection_name}' not found"
+        )
     try:
         done = await sources.index(await sources.held(collection_name, source))
     except ValueError as e:  # a source it does not hold, or nothing readable

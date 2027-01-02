@@ -45,7 +45,22 @@ def index(
     index: FakeIndex, app: FastAPI, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[FakeIndex]:
     from app.components.backend.api.rag import sources
+    from app.services.rag import collections
+    from app.services.rag.models import CollectionInfo
 
+    async def get_collection_info(name: str) -> CollectionInfo | None:
+        if not index.held:
+            return None
+        return CollectionInfo(
+            name=name,
+            count=sum(f.chunks for f in index.held),
+            doc_count=len(index.held),
+        )
+
+    monkeypatch.setattr(
+        index, "get_collection_info", get_collection_info, raising=False
+    )
+    monkeypatch.setattr(collections, "get_rag_service", lambda: index)
     monkeypatch.setattr(sources, "get_rag_service", lambda: index)
     app.dependency_overrides[get_admin_actor] = lambda: Actor()
     app.dependency_overrides[get_owner_user_id] = lambda: None
@@ -172,6 +187,17 @@ def test_a_collection_is_reindexed_whole_or_one_source_it_holds(
         ["/srv/docs/a.md", "/srv/docs/b.md"],
         ["/srv/docs/a.md"],
     ]
+
+
+def test_reindexing_an_unknown_collection_is_not_found(
+    client: TestClient, index: FakeIndex
+) -> None:
+    response = client.post("/api/v1/rag/collections/nope/reindex")
+
+    assert (response.status_code, response.json()["detail"]) == (
+        404,
+        "Collection 'nope' not found",
+    )
 
 
 def test_a_search_the_index_refuses_is_a_conflict_saying_why(

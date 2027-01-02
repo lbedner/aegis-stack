@@ -342,6 +342,7 @@ if TYPE_CHECKING:
     from app.services.ai.service.ai_service import AIService
     from app.services.ai.service.base import (
         AIServiceError,
+        ContextLengthExceededError,
         ConversationError,
         ProviderError,
         TokenLimitExhaustedError,

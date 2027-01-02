@@ -176,3 +176,222 @@ class TestProviderErrorFor:
         error = provider_error_for(Exception(text), "streaming error")
 
         assert type(error) is ProviderError
+
+
+class TestContextLengthErrorFor:
+    """Context overflow 400s from llama.cpp or OpenAI become a ProviderError
+    with safe user_message text and optional prompt/context token counts."""
+
+    def test_exceed_context_size_error_with_sizes(self) -> None:
+        from app.services.ai.service.base import (
+            ContextLengthExceededError,
+            ProviderError,
+            context_length_error_for,
+        )
+
+        error = context_length_error_for(
+            Exception(
+                "status_code: 400, model_name: secret-model, body: "
+                "{'type': 'exceed_context_size_error', 'n_prompt_tokens': 33828, "
+                "'n_ctx': 32768}"
+            )
+        )
+
+        assert isinstance(error, ContextLengthExceededError)
+        assert isinstance(error, ProviderError)
+        assert (error.prompt_tokens, error.context_tokens) == (33828, 32768)
+        assert "33,828" in error.user_message
+        assert "32,768" in error.user_message
+        assert "context" in error.user_message.lower()
+        assert "larger" in error.user_message.lower()
+        assert "new conversation" in error.user_message.lower()
+        assert "secret-model" not in error.user_message
+        assert "exceed_context_size_error" not in error.user_message
+        assert "status_code" not in error.user_message
+
+    def test_context_length_exceeded_with_sizes(self) -> None:
+        from app.services.ai.service.base import (
+            ContextLengthExceededError,
+            context_length_error_for,
+        )
+
+        error = context_length_error_for(
+            Exception(
+                '{"error": {"code": "context_length_exceeded", '
+                '"n_ctx": 16384, "n_prompt_tokens": 20000, '
+                '"message": "secret-upstream-text"}}'
+            )
+        )
+
+        assert isinstance(error, ContextLengthExceededError)
+        assert (error.prompt_tokens, error.context_tokens) == (20000, 16384)
+        assert "20,000" in error.user_message
+        assert "16,384" in error.user_message
+        assert "secret-upstream-text" not in error.user_message
+        assert "context_length_exceeded" not in error.user_message
+
+    @pytest.mark.parametrize(
+        "marker", ["exceed_context_size_error", "context_length_exceeded"]
+    )
+    def test_recognises_either_name_without_sizes(self, marker: str) -> None:
+        from app.services.ai.service.base import (
+            ContextLengthExceededError,
+            context_length_error_for,
+        )
+
+        error = context_length_error_for(
+            Exception(
+                f"status_code: 400, model_name: private-endpoint, "
+                f"body: {{'code': '{marker}', 'message': 'https://internal.local/v1'}}"
+            )
+        )
+
+        assert isinstance(error, ContextLengthExceededError)
+        assert (error.prompt_tokens, error.context_tokens) == (None, None)
+        assert "does not fit" in error.user_message.lower()
+        assert "new conversation" in error.user_message.lower()
+        assert "private-endpoint" not in error.user_message
+        assert "internal.local" not in error.user_message
+        assert marker not in error.user_message
+
+    def test_only_one_size_omits_token_counts(self) -> None:
+        from app.services.ai.service.base import (
+            ContextLengthExceededError,
+            context_length_error_for,
+        )
+
+        error = context_length_error_for(
+            Exception(
+                "{'type': 'exceed_context_size_error', 'n_prompt_tokens': 33828}"
+            )
+        )
+
+        assert isinstance(error, ContextLengthExceededError)
+        assert "33,828" not in error.user_message
+
+    def test_unrelated_400_returns_none(self) -> None:
+        from app.services.ai.service.base import context_length_error_for
+
+        error = context_length_error_for(
+            Exception(
+                "status_code: 400, model_name: m, "
+                "body: {'type': 'invalid_request_error', 'message': 'bad param'}"
+            )
+        )
+
+        assert error is None
+
+
+class TestStreamChatContextLength:
+    """stream_chat turns context-overflow ModelHTTPError 400s into
+    ContextLengthExceededError while keeping unrelated 400s as AIServiceError."""
+
+    @staticmethod
+    async def _run_failing_stream(
+        mock_ai_settings: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+        exc: Exception,
+    ) -> None:
+        from contextlib import asynccontextmanager
+
+        from app.services.ai.domains.chat.agent_loader import default_agent_config
+        from app.services.ai.models import AIProvider, Conversation
+        from app.services.ai.service.turn import TurnSetup
+
+        class _FailingAgent:
+            @asynccontextmanager
+            async def run_stream_events(self, *args: object, **kwargs: object):
+                raise exc
+                yield  # pragma: no cover
+
+        service = AIService(mock_ai_settings)
+        setup = TurnSetup(
+            conversation=Conversation(id="c1", provider=AIProvider.PUBLIC, model="m"),
+            agent_config=default_agent_config(),
+            agent=_FailingAgent(),
+            conversation_context="hello",
+        )
+
+        async def fake_assemble(*args: object, **kwargs: object) -> TurnSetup:
+            return setup
+
+        monkeypatch.setattr(service, "_assemble_turn", fake_assemble)
+        async for _ in service.stream_chat("hello"):
+            pass
+
+    @pytest.mark.parametrize(
+        ("body", "expected_tokens"),
+        [
+            (
+                {
+                    "type": "exceed_context_size_error",
+                    "n_prompt_tokens": 33828,
+                    "n_ctx": 32768,
+                },
+                ("33,828", "32,768"),
+            ),
+            ({"type": "exceed_context_size_error"}, ()),
+            (
+                {
+                    "error": {
+                        "code": "context_length_exceeded",
+                        "n_prompt_tokens": 12000,
+                        "n_ctx": 8192,
+                        "message": "secret-provider-reply",
+                    }
+                },
+                ("12,000", "8,192"),
+            ),
+            (
+                {
+                    "error": {
+                        "code": "context_length_exceeded",
+                        "message": "secret-provider-reply",
+                    }
+                },
+                (),
+            ),
+        ],
+    )
+    async def test_stream_chat_raises_context_length_exceeded_error(
+        self,
+        mock_ai_settings: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+        body: dict[str, object],
+        expected_tokens: tuple[str, ...],
+    ) -> None:
+        pydantic_ai = pytest.importorskip("pydantic_ai")
+        from app.services.ai.service import ContextLengthExceededError, ProviderError
+
+        exc = pydantic_ai.ModelHTTPError(400, "secret-model", body)
+
+        with pytest.raises(ContextLengthExceededError) as raised:
+            await self._run_failing_stream(mock_ai_settings, monkeypatch, exc)
+
+        err = raised.value
+        assert isinstance(err, ProviderError)
+        assert "context" in err.user_message.lower()
+        assert "new conversation" in err.user_message.lower()
+        for token_str in expected_tokens:
+            assert token_str in err.user_message
+        assert "secret-model" not in err.user_message
+        assert "secret-provider-reply" not in err.user_message
+        assert "status_code" not in err.user_message
+
+    async def test_stream_chat_leaves_unrelated_400_as_ai_service_error(
+        self,
+        mock_ai_settings: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        pydantic_ai = pytest.importorskip("pydantic_ai")
+        from app.services.ai.service import ProviderError
+
+        exc = pydantic_ai.ModelHTTPError(
+            400, "m", {"type": "invalid_request_error", "message": "bad param"}
+        )
+
+        with pytest.raises(AIServiceError) as raised:
+            await self._run_failing_stream(mock_ai_settings, monkeypatch, exc)
+
+        assert type(raised.value) is AIServiceError
+        assert not isinstance(raised.value, ProviderError)

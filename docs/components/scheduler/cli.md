@@ -179,7 +179,7 @@ grep -r "include_database" . || echo "Database not included"
 **"Persistence not available" errors:**
 
 - Ensure database is running: `make serve` (starts all services)
-- Check database connectivity: `my-app health detailed`
+- Check database connectivity: `my-app health status --detailed`
 - Verify database tables exist (created automatically on first scheduler start)
 
 ## Integration with Development Workflow

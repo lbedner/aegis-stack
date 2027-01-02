@@ -50,7 +50,7 @@ The scheduler runs as a Docker service. Use these commands:
 docker compose --profile dev up scheduler
 
 # Run all services including scheduler
-make run
+make serve
 
 # Or use docker compose directly
 docker compose --profile dev up
@@ -71,7 +71,7 @@ Your scheduler includes persistence capabilities through SQLAlchemy jobstore:
 
 #### CLI Health Check
 ```bash
-{{ project_slug }} health check --detailed
+{{ project_slug }} health status --detailed
 
 # Example Output:
 ✓ scheduler         Scheduler running with 3 tasks
@@ -326,7 +326,7 @@ scheduler.add_listener(job_listener, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR)
 The scheduler health is included in system health checks:
 
 ```bash
-{{ project_slug }} health check --detailed
+{{ project_slug }} health status --detailed
 ```
 
 Shows scheduler status, task statistics, active jobs, and next execution times.
@@ -483,7 +483,7 @@ async def idempotent_job():
 ### Debug Commands
 ```bash
 # Check scheduler status
-{{ project_slug }} health check
+{{ project_slug }} health status
 
 # View scheduler logs
 docker compose logs scheduler

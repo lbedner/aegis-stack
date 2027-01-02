@@ -8115,6 +8115,9 @@ route's session (<code>db</code>), and you commit:</p>
   <code>set_user_model</code> for one.</li>
 <li>Overseer's chat, the API, the CLI, live calls and background jobs answer as
   before.</li>
+<li>Signed-in users on that page see the model chip in the composer while
+  <code>AI_USER_MODELS</code> is non-empty, listing only callable models from it (no
+  prices or install-wide recents) plus <code>Default</code> to clear their choice.</li>
 <li>A choice that has since left the list is ignored until it is back.</li>
 </ul>
 <h3 id="llm-info">llm info</h3>

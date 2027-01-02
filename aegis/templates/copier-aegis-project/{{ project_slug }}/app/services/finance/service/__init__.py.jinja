@@ -87,6 +87,7 @@ if TYPE_CHECKING:
         resolved_meta,
         target_for_rule,
     )
+    from app.services.finance.domains.planning.budgets.queries import month_bounds
     from app.services.finance.domains.planning.envelopes import envelope_metadata
     from app.services.finance.domains.planning.goals import (
         GOAL_ACCOUNT_TYPE,

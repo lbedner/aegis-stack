@@ -1111,6 +1111,33 @@ class TestBudget:
 
         assert [answer.status_code for answer in refused] == [422] * 3
 
+    @pytest.mark.parametrize("month", [202600, 202613])
+    async def test_a_month_that_does_not_exist_is_refused(
+        self, caller: TestClient, ledger: Ledger, month: int
+    ) -> None:
+        groceries = await ledger.category("Food:Groceries")
+        line = {"category_id": groceries.id, "allocated_amount": 5_000}
+        on = {"params": {"month": month}}
+
+        refused = [
+            caller.get(f"{FINANCE}/budget/summary", **on),
+            caller.post(f"{FINANCE}/budget/lines", json=line, **on),
+        ]
+
+        assert [answer.status_code for answer in refused] == [422] * 2
+        assert all("YYYYMM" in answer.text for answer in refused)
+
+    async def test_a_line_can_be_set_for_a_month_by_number(
+        self, caller: TestClient, ledger: Ledger
+    ) -> None:
+        groceries = await ledger.category("Food:Groceries")
+        line = {"category_id": groceries.id, "allocated_amount": 5_000}
+        on = {"params": {"month": 202612}}
+
+        ok(caller.post(f"{FINANCE}/budget/lines", json=line, **on))
+
+        assert ok(caller.get(f"{FINANCE}/budget/summary", **on))["period_month"] == 202612
+
     async def test_a_wish_in_words_is_a_limit_on_a_payee(
         self, caller: TestClient, ledger: Ledger
     ) -> None:

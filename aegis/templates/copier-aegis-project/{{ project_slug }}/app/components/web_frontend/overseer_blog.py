@@ -54,8 +54,8 @@ def tag_text(post: BlogPostResponse) -> str:
 
 
 def parse_tags(raw: str) -> list[str]:
-    """The editor's tags field: comma or space separated."""
-    return [part for part in raw.replace(",", " ").split() if part]
+    """The editor's tags field: comma separated."""
+    return [part for item in raw.split(",") if (part := item.strip())]
 
 
 def _post_row(post: BlogPostResponse, **filters: str | None) -> dict[str, Any]:

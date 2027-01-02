@@ -16,6 +16,7 @@
 
 ### Fixed
 
+- **Saving a blog post in Overseer keeps multi-word tags intact.** `parse_tags` in `overseer_blog.py` now splits the editor's Tags field only on commas instead of spaces, matching how `tag_text` formats existing tags (#2808).
 - **The generated README's Configuration section covers every env group, not just the database.** `fill_readme` in `aegis/core/catalog_docs.py` now reads the project's `.env.example` `# ====` headings and prints one line per env group of the installed specs — set variables first, then the commented-out ones marked optional — and the hand-typed database variables are gone from `README.md.jinja` (#2692).
 - **Overseer's Redis page names the keys background jobs and API load tests write.** `job_store.py` and the API load test's `store.py` now declare their key families (`jobs:*`, `api_load_test:results:*`, `api_load_test:recent`) and are listed in `OWNERS`, so those keys no longer show as unclaimed (#2631).
 - **A hearing server with no model ready is no longer offered for a call.** `cannot_run` now reads the hearing server via `hearing_server.read`, reporting when it is downloading its first model or holds no models while keeping servers that answer without a model list runnable (#2668).

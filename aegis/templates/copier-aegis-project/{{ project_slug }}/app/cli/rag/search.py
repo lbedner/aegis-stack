@@ -9,6 +9,7 @@ from app.core.log import suppress_logs
 from app.i18n import lazy_t, t
 from app.services.rag.config import get_rag_config
 from app.services.rag.service import RAGService
+from rich.markup import escape
 from rich.panel import Panel
 from rich.progress import (
     BarColumn,
@@ -45,8 +46,8 @@ async def search_documents(
 
     rag_service = get_rag_service()
 
-    console.print(f"\n[dim]{t('rag.searching_label')}[/dim] {query}")
-    console.print(f"[dim]{t('rag.collection_label')}[/dim] {collection}")
+    console.print(f"\n[dim]{t('rag.searching_label')}[/dim] {escape(query)}")
+    console.print(f"[dim]{t('rag.collection_label')}[/dim] {escape(collection)}")
     console.print()
 
     try:
@@ -76,24 +77,24 @@ async def search_documents(
                 content = result.content
                 if len(content) > 500:
                     content = content[:500] + "..."
-                panel_content = f"[dim]{scored}[/dim]\n\n{content}"
+                panel_content = f"[dim]{escape(scored)}[/dim]\n\n{escape(content)}"
             else:
                 preview = result.content[:200].replace("\n", " ")
                 if len(result.content) > 200:
                     preview += "..."
-                panel_content = f"[dim]{scored}[/dim]\n\n{preview}"
+                panel_content = f"[dim]{escape(scored)}[/dim]\n\n{escape(preview)}"
 
             console.print(
                 Panel(
                     panel_content,
-                    title=f"[bold]#{result.rank}[/bold] {file_name}",
-                    subtitle=f"[dim]{source}[/dim]",
+                    title=f"[bold]#{result.rank}[/bold] {escape(file_name)}",
+                    subtitle=f"[dim]{escape(source)}[/dim]",
                     border_style="dim",
                 )
             )
             console.print()
 
     except Exception as e:
-        console.print(f"[{theme.ERROR}]{t('shared.error')}[/] {e}")
+        console.print(f"[{theme.ERROR}]{t('shared.error')}[/] {escape(str(e))}")
         raise typer.Exit(code=1)
 

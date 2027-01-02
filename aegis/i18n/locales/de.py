@@ -536,8 +536,8 @@ MESSAGES: dict[str, str] = {
     "add_service.ai_set_provider": (
         "   1. {env_var} in .env setzen (openai, anthropic, google, groq)"
     ),
-    "add_service.ai_set_api_key": "   2. Provider-API-Key setzen ({env_var} usw.)",
-    "add_service.ai_test_cli": "   3. Per CLI testen: {cmd}",
+    "add_service.ai_set_api_key": "   {step}. Provider-API-Key setzen ({env_var} usw.)",
+    "add_service.ai_test_cli": "   {step}. Per CLI testen: {cmd}",
     # ── Remove-service command ─────────────────────────────────────────
     "remove_service.title": "Aegis Stack – Services entfernen",
     "remove_service.project": "Projekt: {path}",

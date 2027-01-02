@@ -438,8 +438,8 @@ MESSAGES: dict[str, str] = {
     "add_service.ai_set_provider": (
         "   1. 在 .env 中设置 {env_var}（openai、anthropic、google、groq）"
     ),
-    "add_service.ai_set_api_key": "   2. 设置供应商 API 密钥（{env_var} 等）",
-    "add_service.ai_test_cli": "   3. 通过 CLI 测试：{cmd}",
+    "add_service.ai_set_api_key": "   {step}. 设置供应商 API 密钥（{env_var} 等）",
+    "add_service.ai_test_cli": "   {step}. 通过 CLI 测试：{cmd}",
     # ── remove-service 命令 ─────────────────────────────────────────────
     "remove_service.title": "Aegis Stack — 移除服务",
     "remove_service.project": "项目：{path}",

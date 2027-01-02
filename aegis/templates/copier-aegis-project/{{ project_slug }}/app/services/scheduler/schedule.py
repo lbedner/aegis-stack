@@ -11,14 +11,17 @@ TriggerKind = Literal["interval", "cron", "date", "unknown"]
 
 
 def _every(seconds: float) -> str:
-    if seconds < 60:
-        return f"Every {int(seconds)}s"
-    if seconds < 3600:
+    # The scheduler clock reads this label back as a period. Only switch
+    # units when the displayed value preserves the full interval.
+    if seconds >= 86400 and seconds % 86400 == 0:
+        return f"Every {int(seconds / 86400)}d"
+    if seconds >= 3600 and seconds % 360 == 0:
+        hours = f"{seconds / 3600:.1f}".removesuffix(".0")
+        return f"Every {hours}h"
+    if seconds >= 60 and seconds % 60 == 0:
         return f"Every {int(seconds / 60)}m"
-    if seconds < 86400:
-        hours = seconds / 3600
-        return f"Every {int(hours)}h" if hours == int(hours) else f"Every {hours:.1f}h"
-    return f"Every {int(seconds / 86400)}d"
+    value = f"{seconds:.6f}".rstrip("0").rstrip(".")
+    return f"Every {value}s"
 
 
 def _cron(trigger: Any) -> str:

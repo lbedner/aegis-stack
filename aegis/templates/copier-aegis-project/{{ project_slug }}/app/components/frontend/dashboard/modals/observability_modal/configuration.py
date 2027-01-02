@@ -37,7 +37,7 @@ class ConfigurationSection(ft.Container):
 
         service_name = metadata.get("service_name", "unknown")
         send_to_logfire = metadata.get("send_to_logfire", False)
-        cloud_status = "Active" if send_to_logfire else "Local only"
+        cloud_status = "Active" if send_to_logfire else "Disabled"
         query_api = (
             "Available" if metadata.get("query_api_available") else "Not configured"
         )

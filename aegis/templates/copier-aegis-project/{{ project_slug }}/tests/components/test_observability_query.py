@@ -151,3 +151,39 @@ async def test_only_the_owner_can_read_the_cache(
 
     (cache,) = tmp_path.glob("aegis-logfire-query-*.json")
     assert cache.stat().st_mode & 0o077 == 0
+
+
+async def test_health_reports_disabled_when_token_is_unset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When LOGFIRE_TOKEN is empty, logfire_tracing skips all instrumentation."""
+    from app.core.config import settings
+    from app.services.system.models import ComponentStatusType
+
+    monkeypatch.setattr(settings, "LOGFIRE_TOKEN", "")
+    monkeypatch.setattr(settings, "LOGFIRE_READ_TOKEN", "")
+
+    status = await observability.check_observability_health()
+
+    assert status.status == ComponentStatusType.INFO
+    assert "instrumented" not in status.message.lower()
+    assert "disabled" in status.message.lower()
+    assert status.metadata["configured"] is False
+    assert status.metadata["send_to_logfire"] is False
+
+
+async def test_health_reports_active_when_token_is_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.config import settings
+    from app.services.system.models import ComponentStatusType
+
+    monkeypatch.setattr(settings, "LOGFIRE_TOKEN", "write-token")
+    monkeypatch.setattr(settings, "LOGFIRE_READ_TOKEN", "")
+
+    status = await observability.check_observability_health()
+
+    assert status.status == ComponentStatusType.HEALTHY
+    assert "active" in status.message.lower()
+    assert status.metadata["configured"] is True
+    assert status.metadata["send_to_logfire"] is True

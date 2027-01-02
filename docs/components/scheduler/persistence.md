@@ -103,7 +103,7 @@ With persistence enabled, you get comprehensive task monitoring capabilities:
 ### CLI Health Check
 
 ```bash
-my-app health check --detailed
+my-app health status --detailed
 
 # Example Output:
 ✓ scheduler         Scheduler running with 3 tasks

@@ -21,7 +21,7 @@ uv sync
 cp .env.example .env
 
 # Start development server
-make run                 # or: uv run poe run
+make serve               # or: uv run poe serve
 ```
 
 Every `make <target>` below also runs as `uv run poe <target>`. Same tasks,
@@ -32,7 +32,7 @@ no `make` needed - which is how Windows gets through the rest of this page.
 
 ### Running the Application
 ```bash
-make run          # Start with Docker
+make serve        # Start with Docker
 ```
 
 ### Choosing the ASGI server
@@ -336,8 +336,8 @@ class TestImportJob(TestImport):
 ### Docker Deployment
 ```bash
 # Build and run
-make docker-build
-make docker-up
+make build
+make serve
 
 # Or use profiles for specific components
 docker compose --profile dev up
@@ -363,7 +363,7 @@ SCHEDULER_TIMEZONE=UTC{% endif %}
 {{ project_name }} includes comprehensive health monitoring:
 
 - **Health Endpoints**: `/health/` and `/health/detailed`
-- **CLI Commands**: `{{ project_slug }} health check`
+- **CLI Commands**: `{{ project_slug }} health status`
 - **Component Monitoring**: Automatic health checks for all components
 
 See [Health Monitoring](health.md) for complete details.

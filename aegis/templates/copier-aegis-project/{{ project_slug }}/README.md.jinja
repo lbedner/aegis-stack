@@ -92,16 +92,16 @@ Your project gets its own CLI command **automatically installed** when first use
 
 ```bash
 # Health monitoring (auto-installs CLI if needed)
-make health                     # Basic health check
+make health                     # Basic health status
 make health-detailed            # Detailed component status
 make health-json               # JSON output for scripts
-make health-quick              # Quick healthy/unhealthy check
+make health-probe              # Quick healthy/unhealthy probe
 
 # Direct CLI usage (after first make command)
-{{ project_slug }} health check              # Basic health check
-{{ project_slug }} health check --detailed   # Detailed component status
-{{ project_slug }} health check --json       # JSON output for scripts
-{{ project_slug }} health quick              # Quick healthy/unhealthy check
+{{ project_slug }} health status             # Basic health status
+{{ project_slug }} health status --detailed  # Detailed component status
+{{ project_slug }} health status --json      # JSON output for scripts
+{{ project_slug }} health probe              # Quick healthy/unhealthy probe
 
 # Explore all commands
 {{ project_slug }} --help                    # See all available commands
@@ -114,7 +114,7 @@ make health-quick              # Quick healthy/unhealthy check
 unset VIRTUAL_ENV               # Clear Docker contamination
 source .venv/bin/activate       # Activate local venv
 make health                     # This will auto-install CLI
-# Or manually: make install-cli
+# Or manually: make install
 ```
 
 ### Documentation

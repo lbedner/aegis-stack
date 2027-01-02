@@ -7,8 +7,9 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.time import utcnow
 from app.services.blog.constants import BlogPostStatus, ImportConflictPolicy
+from app.services.blog.domains.posts.tags import get_or_create_tag
 from app.services.blog.domains.transfer import payloads
-from app.services.blog.models import BlogPost
+from app.services.blog.models import BlogPost, BlogTag
 from app.services.blog.schemas import BlogPostCreate, BlogPostUpdate, ImportedPost
 from app.services.blog.service import BlogService
 from tests._session import rows_of
@@ -170,3 +171,18 @@ async def test_a_post_whose_tags_fail_is_not_half_imported(
     assert (result.failed, result.created, result.updated) == (2, 0, 0)
     posts = await rows_of(service.db, BlogPost)
     assert [(post.slug, post.content) for post in posts] == [("kept", "v1")]
+
+
+async def test_get_or_create_tag_matches_existing_tag_by_name(
+    service: BlogService,
+) -> None:
+    existing = BlogTag(name="AI", slug="artificial-intelligence")
+    service.db.add(existing)
+    await service.db.flush()
+
+    matched = await get_or_create_tag(service.db, "AI")
+
+    assert existing.id is not None
+    assert matched.id == existing.id
+    assert matched.slug == "artificial-intelligence"
+    assert len(await rows_of(service.db, BlogTag)) == 1

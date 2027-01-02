@@ -319,11 +319,11 @@ async def list_runs(
     for run in kept:
         table.add_row(
             str(run.id),
-            run.dataset,
+            escape(run.dataset),
             _tally(run),
-            run.model_id or "-",
+            escape(run.model_id or "-"),
             format_relative_time(run.started_at),
-            run.note or "",
+            escape(run.note or ""),
         )
     console.print(table)
 
@@ -366,8 +366,8 @@ async def show(
         await _case(run_id, case)
         return
     console.print(
-        f"[bold]{kept.dataset}[/bold]  {_tally(kept)} passed  "
-        f"[dim]{kept.model_id or '-'} · build {kept.build} · "
+        f"[bold]{escape(kept.dataset)}[/bold]  {_tally(kept)} passed  "
+        f"[dim]{escape(kept.model_id or '-')} · build {kept.build} · "
         f"{format_relative_time(kept.started_at)}[/dim]"
     )
     table = theme.keyed_table(
@@ -375,10 +375,10 @@ async def show(
     )
     for case in cases:
         table.add_row(
-            case.name,
+            escape(case.name),
             _verdict(case.passed),
             format_duration_ms(case.duration_ms),
-            case.error or "",
+            escape(case.error or ""),
         )
     console.print(table)
     await _failures(run_id)

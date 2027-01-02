@@ -73,3 +73,19 @@ def test_every_command_answers_help() -> None:
     assert [
         c for c, said in asked.items() if said.exit_code or "Usage" not in said.output
     ] == []
+
+
+def test_every_group_command_has_translated_help() -> None:
+    """Single-command groups registered via lazy_t('<name>.help') must resolve
+    to real help copy, not fall back to the raw locale key (e.g. 'mcp.help')."""
+    group = typer.main.get_command(app)
+    assert isinstance(group, click.Group)
+    with click.Context(group) as ctx:
+        missing = [
+            name
+            for name in group.list_commands(ctx)
+            if (cmd := group.get_command(ctx, name)) is not None
+            and not isinstance(cmd, click.Group)
+            and str(cmd.help) == f"{name}.help"
+        ]
+    assert missing == []

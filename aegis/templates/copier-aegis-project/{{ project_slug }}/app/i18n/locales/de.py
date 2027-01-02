@@ -1272,4 +1272,6 @@ MESSAGES: dict[str, str] = {
     "blog.col_failed": "Fehlgeschlagen",
     "blog.col_kind": "Art",
     "blog.col_count": "Anzahl",
+    # ── MCP ──────────────────────────────────────────────────────────
+    "mcp.help": "Serve granted tools to an MCP client over stdio",
 }

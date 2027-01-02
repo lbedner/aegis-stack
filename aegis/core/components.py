@@ -315,7 +315,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
         ),
         pyproject_deps=["apscheduler==3.10.4"],
         docker_services=["scheduler"],
-        template_files=["app/components/scheduler.py", "app/entrypoints/scheduler.py"],
+        template_files=["app/components/scheduler/", "app/entrypoints/scheduler.py"],
         marker_path="app/components/scheduler",
         # job_execution history table (Postgres ``scheduler`` schema). Only
         # generated when scheduler_backend != memory — see

@@ -97,6 +97,10 @@ class RAGServiceConfig(BaseModel):
     default_top_k: int = Field(
         default=15, description="Default number of search results"
     )
+    rerank_model: str = Field(
+        default="",
+        description="Hugging Face cross-encoder repo (onnx/model.onnx) for reranking; empty = off",
+    )
     default_extensions: list[str] = Field(
         default=[".py", ".js", ".ts", ".tsx", ".md", ".yaml", ".yml", ".json", ".toml"],
         description="Default file extensions to include",
@@ -126,6 +130,7 @@ class RAGServiceConfig(BaseModel):
             chunk_size=settings.RAG_CHUNK_SIZE,
             chunk_overlap=settings.RAG_CHUNK_OVERLAP,
             default_top_k=settings.RAG_DEFAULT_TOP_K,
+            rerank_model=getattr(settings, "RAG_RERANK_MODEL", "") or "",
         )
 
     @property

@@ -43,6 +43,7 @@ class MockSettings:
     RAG_CHUNK_SIZE = 500
     RAG_CHUNK_OVERLAP = 100
     RAG_DEFAULT_TOP_K = 3
+    RAG_RERANK_MODEL = ""
 
 
 @pytest.fixture

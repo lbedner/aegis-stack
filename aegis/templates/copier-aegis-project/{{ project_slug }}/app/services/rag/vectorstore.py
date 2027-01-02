@@ -59,7 +59,6 @@ class EmbedderChangedError(VectorStoreError, ValueError):
         )
 
 
-
 class VectorStoreManager:
     """Manages ChromaDB collections and operations."""
 
@@ -354,6 +353,7 @@ class VectorStoreManager:
         filter_metadata: dict[str, Any] | None = None,
         dedupe: bool = True,
         vector: list[float] | None = None,
+        fetch_k: int | None = None,
     ) -> list[SearchResult]:
         """The ``top_k`` chunks of ``collection_name`` for ``query``, within
         ``filter_metadata``: those holding a name it spells out first
@@ -370,8 +370,9 @@ class VectorStoreManager:
         self._check(collection, collection_name)
 
         where = build_where_clause(filter_metadata) if filter_metadata else None
-        # More than asked for when deduping, so enough are left.
-        query_k = top_k * 3 if dedupe else top_k
+        # More than asked for when deduping (or reranking), so enough are left.
+        query_k = fetch_k if fetch_k is not None else (top_k * 3 if dedupe else top_k)
+        limit = fetch_k if fetch_k is not None else top_k
         vector = vector or await self.question(query)
         results = await asyncio.to_thread(
             collection.query,
@@ -384,9 +385,9 @@ class VectorStoreManager:
         # over the same chunk as the vectors found it.
         found = hits(results) | await keywords.held(collection, query, where, vector)
         search_results = (
-            deduplicate_results(list(found.values()), top_k)
+            deduplicate_results(list(found.values()), limit)
             if dedupe
-            else ranked(found.values())[:top_k]
+            else ranked(found.values())[:limit]
         )
         logger.debug(
             "vectorstore.search",

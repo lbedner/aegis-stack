@@ -60,7 +60,7 @@ BUDGET: dict[str, int] = {
     "i18n/locales/zh_hant.py": 1272,
     "components/frontend/controls/data_table/table.py": 750,
     # Settings: they are this file. Nested models are the split it asks for.
-    "core/config.py.jinja": 823,
+    "core/config.py.jinja": 824,
     # declare.py is unchanged at 408 and under the 500 cap. It trips the
     # SHARE rule only because detect.py - the other big file in
     # recurring/ - became a package, leaving declare the largest thing

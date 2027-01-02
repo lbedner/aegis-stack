@@ -270,7 +270,7 @@ class RAGService:
 
         Convenience method that combines load_documents,
         chunk_documents, and index_documents into a single operation.
-        Deletes existing collection before reindexing.
+        Keeps the existing collection if loading fails or no files match.
 
         Args:
             path: File or directory path to load
@@ -288,9 +288,6 @@ class RAGService:
             collection=collection_name,
         )
 
-        # Delete existing collection (its uploads too: a rebuild replaces it)
-        await self.delete_collection(collection_name)
-
         # Phase 1: Load documents
         load_start = time.perf_counter()
         documents = await self.load_documents(path, extensions, exclude_patterns)
@@ -301,10 +298,11 @@ class RAGService:
                 "rag_service.refresh_index.no_documents",
                 path=str(path),
             )
+            existing = await self.vectorstore.get_collection_info(collection_name)
             return IndexStats(
                 collection_name=collection_name,
                 documents_added=0,
-                total_documents=0,
+                total_documents=existing.count if existing else 0,
                 source_files=0,
                 extensions=[],
                 duration_ms=0.0,
@@ -327,7 +325,8 @@ class RAGService:
         chunks = await self.chunk_documents(documents)
         chunk_ms = (time.perf_counter() - chunk_start) * 1000
 
-        # Phase 3: Index chunks (already timed internally, returned as duration_ms)
+        # Phase 3: Replace the collection and its uploads only after loading.
+        await self.delete_collection(collection_name)
         stats = await self.index_documents(
             chunks, collection_name, progress_callback=progress_callback
         )

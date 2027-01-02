@@ -10,8 +10,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import func
-from sqlmodel import select
+from sqlalchemy import func, or_
+from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.blog.models import BlogPost, BlogPostTag, BlogTag
@@ -52,3 +52,17 @@ async def count_posts_by_status(
         .group_by(BlogPost.status)  # type: ignore[arg-type]
     )
     return {str(status): int(count) for status, count in result.all()}
+
+
+async def tags_by_slugs_or_names(
+    db: AsyncSession, slugs: list[str], names: list[str]
+) -> list[BlogTag]:
+    """Every tag matching any of the given slugs or names in one query."""
+    if not slugs and not names:
+        return []
+    result = await db.exec(
+        select(BlogTag).where(
+            or_(col(BlogTag.slug).in_(slugs), col(BlogTag.name).in_(names))
+        )
+    )
+    return list(result.all())

@@ -10,9 +10,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import click
+import structlog
 from typer.testing import CliRunner
 
 from app.cli.main import app, exit_code_of
+from app.core import log
 
 runner = CliRunner()
 
@@ -23,6 +25,14 @@ def _isolated(input: str | None) -> Iterator[SimpleNamespace]:
     the ``exit_code`` it set, or left with."""
     said = SimpleNamespace(exit_code=0, output="", stderr="")
     with runner.isolation(input=input) as (stdout, stderr, _output):
+        # main() calls setup_logging(sys.stderr); match it while structlog is unconfigured.
+        restore_structlog = not log._logging_configured
+        if restore_structlog:
+            was_configured = structlog.is_configured()
+            previous_config = structlog.get_config()
+            structlog.configure(
+                logger_factory=structlog.PrintLoggerFactory(file=sys.stderr)
+            )
         try:
             yield said
         except click.exceptions.Exit as exc:
@@ -35,6 +45,12 @@ def _isolated(input: str | None) -> Iterator[SimpleNamespace]:
             said.exit_code = (
                 exc.code if isinstance(exc.code, int) else int(exc.code is not None)
             )
+        finally:
+            if restore_structlog and not log._logging_configured:
+                if was_configured:
+                    structlog.configure(**previous_config)
+                else:
+                    structlog.reset_defaults()
         # print() is buffered in the runner's wrapper; the runner's own
         # invoke flushes it before reading, so this does too.
         sys.stdout.flush()

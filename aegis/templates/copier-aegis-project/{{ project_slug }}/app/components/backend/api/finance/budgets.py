@@ -3,6 +3,8 @@
 One sub-router of the finance API (see ``router.py``, the aggregator).
 """
 
+from typing import Annotated
+
 from fastapi import (
     APIRouter,
     Depends,
@@ -10,9 +12,11 @@ from fastapi import (
     Query,
     status,
 )
+from pydantic import AfterValidator
 
 from app.components.backend.api.finance.base import _NOT_FOUND
 from app.services.finance.deps import get_finance_service
+from app.services.finance.domains.planning.budgets.queries import month_bounds
 from app.services.finance.schemas import (
     BudgetLineResponse,
     BudgetLineUpsert,
@@ -30,6 +34,18 @@ from app.services.finance.service import FinanceService
 from app.services.shared.deps import get_owner_user_id
 
 router = APIRouter()
+
+
+def _real_month(month: int) -> int:
+    """Refuse a number that is no month, before it gets to the budget."""
+    try:
+        month_bounds(month)
+    except ValueError as exc:
+        raise ValueError("month must be a valid YYYYMM") from exc
+    return month
+
+
+PeriodMonth = Annotated[int, AfterValidator(_real_month)]
 
 
 @router.get("/budget/stat-details", response_model=BudgetStatDetailsResponse)
@@ -68,7 +84,7 @@ async def budget_outlook(
 
 @router.get("/budget/summary", response_model=BudgetSummaryResponse)
 async def budget_summary(
-    month: int | None = Query(default=None, ge=100_001, le=999_912),
+    month: PeriodMonth | None = Query(default=None, ge=100_001, le=999_912),
     account_ids: list[int] | None = Query(default=None),
     service: FinanceService = Depends(get_finance_service),
     owner_user_id: int | None = Depends(get_owner_user_id),
@@ -136,7 +152,7 @@ async def restore_budget_suggestions(
 @router.post("/budget/lines", response_model=BudgetLineResponse)
 async def upsert_budget_line(
     body: BudgetLineUpsert,
-    month: int | None = Query(default=None, ge=100_001, le=999_912),
+    month: PeriodMonth | None = Query(default=None, ge=100_001, le=999_912),
     service: FinanceService = Depends(get_finance_service),
     owner_user_id: int | None = Depends(get_owner_user_id),
 ) -> BudgetLineResponse:

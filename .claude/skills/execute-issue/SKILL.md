@@ -70,7 +70,8 @@ locale strings). Load every matching skill and follow each for its slice.
 6. Write the failing test first (per the loaded skill's TDD step), then
    implement following that skill's Procedure.
 7. Run the loaded skill's gates. Fix what goes red.
-8. Report results against each acceptance-criterion line one by one: met, not
+8. Once it works, run the `dry` skill on the change, then the gates again.
+9. Report results against each acceptance-criterion line one by one: met, not
    met, or blocked, with the evidence (test name, gate output). Do not claim a
    criterion is met without having exercised it.
 

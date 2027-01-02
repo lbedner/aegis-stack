@@ -26,7 +26,7 @@ from app.services.meetings.service import (
     page_kind,
 )
 
-app = typer.Typer(help="The pages her tile shows in a call between answers.")
+pages_app = typer.Typer(help="The pages her tile shows in a call between answers.")
 console = theme.console()
 
 Meeting = Annotated[
@@ -49,7 +49,7 @@ BoardOption = Annotated[
 ]
 
 
-@app.command("list")
+@pages_app.command("list")
 async def list_pages() -> None:
     """Every page, and which pages each meeting (and the default) shows."""
     async with get_async_session() as session:
@@ -66,7 +66,7 @@ async def list_pages() -> None:
         console.print(choice_line(choice, shown))
 
 
-@app.command()
+@pages_app.command()
 async def add(
     title: str = typer.Argument(..., help="What the page is called"),
     text: Text = "",
@@ -84,7 +84,7 @@ async def add(
     theme.good(f"Page {made.id}: {made.title}")
 
 
-@app.command()
+@pages_app.command()
 async def edit(
     page_id: int = typer.Argument(..., help="The page's id"),
     title: str = typer.Option(..., "--title", help="What the page is called"),
@@ -103,7 +103,7 @@ async def edit(
     theme.good(f"Page {made.id}: {made.title}")
 
 
-@app.command()
+@pages_app.command()
 async def preview(page_id: int = typer.Argument(..., help="The page's id")) -> None:
     """What her tile would draw for a page now."""
     async with get_async_session() as session:
@@ -127,7 +127,7 @@ async def preview(page_id: int = typer.Argument(..., help="The page's id")) -> N
         console.print(board.note)
 
 
-@app.command()
+@pages_app.command()
 async def send(
     page_id: int = typer.Argument(..., help="The steps page's id"),
     file: typer.FileText = typer.Argument("-", help="Its figures as JSON; -: stdin"),
@@ -145,7 +145,7 @@ async def send(
     theme.good(f"Page {page.id}: {counted(len(figures.steps), 'step')}")
 
 
-@app.command()
+@pages_app.command()
 async def remove(page_id: int = typer.Argument(..., help="The page's id")) -> None:
     """Remove a page, from every meeting that shows it too."""
     async with get_async_session() as session:
@@ -156,7 +156,7 @@ async def remove(page_id: int = typer.Argument(..., help="The page's id")) -> No
     theme.good(f"Page {page_id} removed")
 
 
-@app.command()
+@pages_app.command()
 async def show(
     page_ids: list[int] = typer.Argument(..., help="The pages, in turn"),
     meeting: Meeting = None,
@@ -166,13 +166,13 @@ async def show(
     await _choose(meeting, page_ids, seconds)
 
 
-@app.command()
+@pages_app.command()
 async def stop(meeting: Meeting = None) -> None:
     """Show no pages (with no meeting: none by default either)."""
     await _choose(meeting, [], PAGE_SECONDS)
 
 
-@app.command()
+@pages_app.command()
 async def reset(meeting: Meeting = None) -> None:
     """Take back a meeting's choice (it shows the default again), or the
     default's."""

@@ -59,7 +59,8 @@ function bytes(value) {
   let size = value;
   for (const unit of ['KB', 'MB', 'GB', 'TB']) {
     size /= 1024;
-    if (size < 1024 || unit === 'TB') return `${size.toFixed(1)} ${unit}`;
+    // Rounded before its unit is picked, so none reads "1024.0 KB".
+    if (Number(size.toFixed(1)) < 1024 || unit === 'TB') return `${size.toFixed(1)} ${unit}`;
   }
   return `${size.toFixed(1)} TB`;
 }

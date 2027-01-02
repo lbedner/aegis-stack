@@ -415,10 +415,10 @@ async def _import_investments(
         tickers[name.strip()] = symbol.strip()
 
     file_path = Path(path)
-    text = file_path.read_text()
     try:
+        text = file_path.read_text(encoding="utf-8-sig")
         activities = parse_optum_settled_transactions(text)
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         console.print(f"[red]Parse failed:[/] {exc}")
         raise typer.Exit(code=1) from exc
 

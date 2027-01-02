@@ -5,7 +5,7 @@ profile's own STT and TTS; each call on it a ``connection``."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import replace
 import re
@@ -225,7 +225,7 @@ def _deaf(settings: Any) -> str:
 _UNSIZED = 0xFFFFFFFF
 
 
-async def pcm_at(rate: int, wav: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+async def pcm_at(rate: int, wav: AsyncIterator[bytes]) -> AsyncGenerator[bytes, None]:
     """A mono WAV's sound as PCM16 at ``rate``, passed on as it arrives in
     whole samples; one at another rate is resampled, once it is all in.
     ValueError where there is no sound to pass on: silence is a voice that

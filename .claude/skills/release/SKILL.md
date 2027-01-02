@@ -54,13 +54,12 @@ Gate-relevant files (read, not edited, unless a gate fails):
 2. Bump the version string in all five files listed above. Open each file and
    grep for the old version string to confirm the edit landed; do not assume
    a file needs changing just because a prior release touched it.
-3. Cut the changelog in `CHANGELOG.md`: identify which items under
-   `[Unreleased]` actually shipped in this release (cross-check with `git log
-   --first-parent <prev-tag>..HEAD` so nothing merged after the branch point
-   is mis-attributed), rename that content into a new dated `[X.Y.Z] -
-   YYYY-MM-DD` section, draft the section body from the PR history for this
-   range, and leave a fresh, empty `## [Unreleased]` heading above it. This
-   step is required and routinely forgotten; do not skip it.
+3. Cut the changelog: `git fetch origin main`, then `uv run python
+   scripts/changelog_cut.py X.Y.Z`. Read the whole section it writes (`git
+   diff CHANGELOG.md`): the lines are other people's words, and a description
+   can be edited after its pull request merged. Rewrite the titles it lists as
+   standing in for a missing line, and drop the ones nobody using Aegis would
+   notice. Merged or rebased main into the release branch since? Cut again.
 4. Commit the version bump and changelog cut. If the pre-commit `ty` hook
    rewrites `uv.lock` during this commit, `git add uv.lock` and commit again
    so the lockfile's own version field matches.
@@ -75,12 +74,12 @@ Gate-relevant files (read, not edited, unless a gate fails):
    recipe (see Gates, gate 3) run against the published rc rather than a
    local wheel.
 8. If the rc verification finds a problem, fix it, bump to the next rc number
-   (never reuse or re-tag a burned rc, see Pitfalls), and repeat from step 5.
+   (never reuse or re-tag a burned rc, see Pitfalls), cut the changelog again
+   (step 3: it adds what merged since), and repeat from step 4.
 9. Once an rc is clean, bump the version string from `X.Y.ZrcN` to the bare
-   `X.Y.Z` in `aegis/__init__.py`, `pyproject.toml`, and `copier.yml` (the
-   changelog section heading already says `X.Y.Z` from the cut; refresh
-   `uv.lock` via `uv lock`), commit, and tag THAT
-   commit: `git tag vX.Y.Z && git push origin vX.Y.Z`. Do not tag the rc
+   `X.Y.Z` in `aegis/__init__.py`, `pyproject.toml`, and `copier.yml` (refresh
+   `uv.lock` via `uv lock`), cut the changelog again (step 3), commit, and tag
+   THAT commit: `git tag vX.Y.Z && git push origin vX.Y.Z`. Do not tag the rc
    commit itself: the publish workflow builds whatever version
    `pyproject.toml` carries, so tagging the rc commit as `vX.Y.Z` would
    publish an `X.Y.ZrcN` wheel under a final tag. This publishes to PyPI

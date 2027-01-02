@@ -34,7 +34,7 @@ body:
     id: expected
     attributes:
       label: Expected
-      description: One checkable line per outcome. The fix is built against this list, so put everything it must include here - the behaviour, where the fix belongs if you know, the test, the changelog entry, any docs line.
+      description: One checkable line per outcome. The fix is built against this list, so put everything it must include here - the behaviour, where the fix belongs if you know, the test, the changelog line for the pull request's description, any docs line.
       value: |
         -
     validations:

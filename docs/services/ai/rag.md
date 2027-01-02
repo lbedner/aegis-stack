@@ -161,6 +161,29 @@ Score is always how near a chunk is to the question (cosine similarity, 0 to 1),
 
 The CLI, the API, Overseer and Illiana's knowledge tool all search this way; there is nothing to turn on. A name held by more than 50 chunks brings the 50 nearest of them.
 
+### rag eval
+
+Score a collection on the questions it should answer. `rag-questions.yaml`, at the project's root, holds them by collection, each with the files that answer it:
+
+```yaml
+default:
+  - question: which endpoint does a load balancer call to check the app is alive?
+    expected: [docs/health.md]
+```
+
+```bash
+# Ask every question of the default collection
+my-app rag eval
+
+# Another collection, looking further down the results
+my-app rag eval --collection code --top-k 10
+
+# Keep what each question found, one JSON line per question
+my-app rag eval --output before.jsonl
+```
+
+Each question goes through the same search as `rag search`. Hit rate is how many questions brought back a file that answers them, and MRR is how near the top it came. A rank counts files, not chunks, so three chunks of one file take one place. A new project ships two questions about its own docs: index `./docs` first, then write your own.
+
 ### rag list
 
 List all collections with document counts:

@@ -217,6 +217,10 @@ MESSAGES: dict[str, str] = {
     "rag.no_results": "未找到结果。",
     "rag.search_hint": "提示：请确认集合存在且包含文档。",
     "rag.found_results": "找到 {count} 条结果：",
+    "rag.rank_column": "Rank",
+    "rag.question_column": "Question",
+    "rag.expected_column": "Expected",
+    "rag.eval_scores": "Hit rate {hit_rate}, MRR {mrr} ({count} questions)",
     # 集合
     "rag.no_collections": "未找到任何集合。",
     "rag.create_collection_hint": "提示：使用 'rag index <路径> --collection <名称>' 创建集合。",
@@ -243,6 +247,7 @@ MESSAGES: dict[str, str] = {
     "rag.help_delete": "删除向量存储中的集合及其全部文档。",
     "rag.help_status": "查看 RAG 服务状态和配置。",
     "rag.help_install_model": "预下载嵌入模型，用于离线或隔离环境。",
+    "rag.help_eval": "Score a collection on the questions it should answer (hit rate and MRR).",
     "rag.arg_path": "要索引的文件或目录路径",
     "rag.arg_file_path": "要添加/更新的文件路径",
     "rag.arg_source_path": "要移除的文件源路径（按元数据中存储的路径）",
@@ -257,6 +262,8 @@ MESSAGES: dict[str, str] = {
     "rag.opt_content": "显示结果的完整内容",
     "rag.opt_cache_dir": "模型缓存目录（默认：系统 HuggingFace 缓存）",
     "rag.opt_model": "要下载的模型名称（默认：使用配置值）",
+    "rag.opt_questions": "YAML file of questions and the files that answer them",
+    "rag.opt_eval_output": "Write what each question found as JSON lines",
     # ── LLM ───────────────────────────────────────────────────────────
     "llm.vendor_column": "供应商",
     "llm.vendor_label": "供应商：",

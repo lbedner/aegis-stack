@@ -27,6 +27,7 @@ import importlib
 EXPECTED_COMMANDS = {
     "add",
     "delete",
+    "eval",
     "files",
     "index",
     "install-model",

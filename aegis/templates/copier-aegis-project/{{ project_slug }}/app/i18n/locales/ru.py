@@ -217,6 +217,10 @@ MESSAGES: dict[str, str] = {
     "rag.no_results": "Результаты не найдены.",
     "rag.search_hint": "Совет: убедитесь, что коллекция существует и содержит документы.",
     "rag.found_results": "Найдено {count} результатов:",
+    "rag.rank_column": "Rank",
+    "rag.question_column": "Question",
+    "rag.expected_column": "Expected",
+    "rag.eval_scores": "Hit rate {hit_rate}, MRR {mrr} ({count} questions)",
     # Коллекции
     "rag.no_collections": "Коллекции не найдены.",
     "rag.create_collection_hint": "Совет: используйте 'rag index <путь> --collection <имя>' для создания коллекции.",
@@ -243,6 +247,7 @@ MESSAGES: dict[str, str] = {
     "rag.help_delete": "Удалить коллекцию и все её документы.",
     "rag.help_status": "Показать статус и конфигурацию сервиса RAG.",
     "rag.help_install_model": "Загрузить модель embeddings для офлайн-режима.",
+    "rag.help_eval": "Score a collection on the questions it should answer (hit rate and MRR).",
     "rag.arg_path": "Путь к файлу или каталогу для индексации",
     "rag.arg_file_path": "Путь к файлу для добавления/обновления",
     "rag.arg_source_path": "Исходный путь файла для удаления (как в метаданных)",
@@ -257,6 +262,8 @@ MESSAGES: dict[str, str] = {
     "rag.opt_content": "Показать полное содержимое результатов",
     "rag.opt_cache_dir": "Каталог кеша модели (по умолчанию: системный кеш HuggingFace)",
     "rag.opt_model": "Имя модели для загрузки (по умолчанию: из настроек)",
+    "rag.opt_questions": "YAML file of questions and the files that answer them",
+    "rag.opt_eval_output": "Write what each question found as JSON lines",
     # ── LLM ───────────────────────────────────────────────────────────
     "llm.vendor_column": "Вендор",
     "llm.vendor_label": "Вендор:",

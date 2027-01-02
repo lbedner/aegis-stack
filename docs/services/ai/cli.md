@@ -44,6 +44,7 @@ my-app rag add <file>     # Add/update single file
 my-app rag remove <path>  # Remove file from index
 my-app rag files          # List indexed files
 my-app rag search <query> # Search by meaning and by exact name
+my-app rag eval           # Score a collection on its questions
 my-app rag list           # List collections
 my-app rag delete <name>  # Delete collection
 my-app rag status         # RAG configuration
@@ -559,6 +560,15 @@ my-app rag search "database connection" -c code --content
 
 # More results
 my-app rag search "error handling" -c code --top-k 10
+```
+
+### rag eval
+
+Score a collection on the questions in `rag-questions.yaml`: each one's rank, the hit rate and the MRR. See [rag eval](rag.md#rag-eval):
+
+```bash
+my-app rag eval
+my-app rag eval --collection code --top-k 10 --output before.jsonl
 ```
 
 ### rag list

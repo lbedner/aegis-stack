@@ -1208,7 +1208,7 @@ SERVICES: dict[str, ServiceSpec] = {
         template_files=[
             "app/services/insights/",
             "app/cli/insights.py",
-            "app/components/backend/api/insights/",
+            "app/components/backend/api/insights.py",
             "app/core/graphql.py",
         ],
         files=FileManifest(

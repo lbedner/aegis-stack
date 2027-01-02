@@ -43,6 +43,10 @@ typecheck: ## Run type checking with ty
 weak-tests: ## List weak tests in this suite (advice, never fails)
 	@uv run python scripts/weak_tests.py
 
+# Functions that are another's code again, whatever their names (advice)
+copied-functions: ## List functions written twice (advice, never fails)
+	@uv run python scripts/copied_functions.py
+
 # Break the code one place at a time and list what no test notices (advice).
 # ARGS narrows it: make missed-breaks ARGS="--only aegis/core --count 50"
 missed-breaks: ## List breaks in the code no test catches (advice, slow)

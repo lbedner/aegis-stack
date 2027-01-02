@@ -76,9 +76,9 @@
     },
     {
       "kind": "repeated_statement",
-      "label": "SELECT ... FROM blog_tag WHERE blog_tag.slug = :slug_1",
-      "file": "app/services/blog/domains/posts/tags.py",
-      "function": "get_or_create_tag"
+      "label": "SELECT ... FROM blog_tag WHERE blog_tag.slug IN (__[POSTCOMPILE_slug_1]) OR blog_tag.name IN (__[POSTCOMPILE_name_1])",
+      "file": "app/services/blog/queries.py",
+      "function": "tags_by_slugs_or_names"
     },
     {
       "kind": "repeated_statement",

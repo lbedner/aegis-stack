@@ -256,7 +256,7 @@
 
 {# The composer's model chip: the active model's id, opening the picker.
    Re-rendered out of band by a pick. #}
-{% macro model_chip(chip, path, oob=False) %}{{ composer_chip("chat-model", chip.label, path, "Switch the active model", "data-model", chip.model, oob) }}{% endmacro %}
+{% macro model_chip(chip, path, oob=False) %}{{ composer_chip("chat-model", chip.label, path, chip.title or "Switch the active model", "data-model", chip.model, oob) }}{% endmacro %}
 
 {# Why the voice profiles did not load at startup (``profiles.unloaded``),
    on every voice screen: .env's voice speaks meanwhile. #}
@@ -298,7 +298,7 @@
       {% if row.icon_name %}{{ avatar(row.icon_name, row.icon_url) }}{% else %}<span class="w-5 shrink-0"></span>{% endif %}
       <span class="min-w-0 flex-1">
         <span class="block text-sm text-aegis-text truncate">{{ row.title }}</span>
-        <span class="block text-xs text-aegis-muted truncate">{{ row.model_id }}</span>
+        <span class="block text-xs text-aegis-muted truncate">{{ row.subtitle if row.subtitle is defined else row.model_id }}</span>
       </span>
       {% if row.facts %}<span class="text-xs text-aegis-muted whitespace-nowrap">{{ row.facts }}</span>{% endif %}
       {% for b in row.badges or [] %}<span class="text-xs">{{ badge(b.label, b.tone) }}</span>{% endfor %}

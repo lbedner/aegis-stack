@@ -440,9 +440,15 @@ Switch to a different model:
 my-app llm use gpt-4o
 my-app llm use claude-sonnet-4-20250514
 
+# A model the catalog does not list yet: name its provider
+my-app llm use anthropic/claude-new-model
+my-app llm use openrouter/deepseek/new-model
+
 # Force any model string (skip catalog validation)
 my-app llm use my-custom-model --force
 ```
+
+With `<provider>/<model>` the provider's key is checked as usual, and the provider is saved with the model. Its cost is not known until `llm sync` lists the model. `/model` in the chat takes the same form.
 
 ### llm info
 

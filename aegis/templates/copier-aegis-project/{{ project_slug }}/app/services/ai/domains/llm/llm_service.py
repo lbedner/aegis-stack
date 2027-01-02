@@ -227,26 +227,39 @@ async def unusable_reason(vendor: str | None) -> str | None:
     return None
 
 
-async def check_model(session: AsyncSession, model_id: str) -> SetModelResult:
+def _named_provider(model_id: str) -> tuple[str, str] | None:
+    """``provider/model`` as the two, where the first is an ``AIProvider``."""
+    name, _, model = model_id.partition("/")
+    known = model and name.lower() in [p.value for p in AIProvider]
+    return (name.lower(), model) if known else None
+
+
+async def check_model(
+    session: AsyncSession, model_id: str, *, by_provider: bool = False
+) -> SetModelResult:
     """``model_id`` checked the way ``set_active_model`` checks it, with
-    nothing saved: a chat model, in the catalog or pulled into Ollama, whose
-    provider can be called. ``provider`` is the one it needs."""
+    nothing saved: a chat model in the catalog, pulled into Ollama or, where
+    ``by_provider``, named ``provider/model``, whose provider can be called."""
+    note = ""
     model = await queries.llm_with_vendor(session, model_id)
+    vendor_name = model.served_by.name if model and model.served_by else None
+    if model is None and not (vendor_name := await _local_vendor(model_id)):
+        if not by_provider or not (named := _named_provider(model_id)):
+            return _refused(
+                model_id,
+                f"Model '{model_id}' not found in catalog. Name its provider "
+                "(`llm use <provider>/<model>`), or run `llm sync`.",
+            )
+        vendor_name, model_id = named
+        if not (model := await queries.llm_with_vendor(session, model_id)):
+            note = ". It is not in the catalog: `llm sync` adds its cost once listed"
     if model and model.mode != "chat":
         # The active model answers chat; a voice kind cannot.
         return _refused(
             model_id,
             f"'{model_id}' is a {model.mode} model, not a chat model.",
-            vendor=model.served_by.name if model.served_by else None,
+            vendor=vendor_name,
         )
-    vendor_name = model.served_by.name if model and model.served_by else None
-    if model is None:
-        vendor_name = await _local_vendor(model_id)
-        if not vendor_name:
-            return _refused(
-                model_id,
-                f"Model '{model_id}' not found in catalog. Use --force to set anyway.",
-            )
     # Only a vendor that resolves to a real AIProvider names one: a display
     # name like "LLM7.io" must become "public", never a bogus AI_PROVIDER
     # that would crash config loading on the next boot.
@@ -265,7 +278,7 @@ async def check_model(session: AsyncSession, model_id: str) -> SetModelResult:
         model_id=model_id,
         vendor=vendor_name,
         provider_updated=provider is not None,
-        message="",
+        message=note,
         provider=provider,
     )
 
@@ -319,7 +332,7 @@ async def set_active_model(model_id: str, force: bool = False) -> SetModelResult
     belongs to a different vendor and current provider is not 'public'.
 
     Args:
-        model_id: The model ID to set as active
+        model_id: The model ID to set as active, or ``provider/model``
         force: Skip catalog validation and allow any model string
 
     Returns:
@@ -327,11 +340,13 @@ async def set_active_model(model_id: str, force: bool = False) -> SetModelResult
     """
     vendor_name: str | None = None
     provider_value: str | None = None
+    note = ""
     if not force:
         async with get_async_session() as session:
-            checked = await check_model(session, model_id)
+            checked = await check_model(session, model_id, by_provider=True)
         if not checked.success:
             return checked
+        model_id, note = checked.model_id, checked.message
         vendor_name, provider_value = checked.vendor, checked.provider
 
     updates: dict[str, str] = {"AI_MODEL": model_id}
@@ -356,7 +371,7 @@ async def set_active_model(model_id: str, force: bool = False) -> SetModelResult
 
     message = f"Switched to model '{model_id}'"
     if provider_updated:
-        message += f" (provider changed to '{vendor_name}')"
+        message += f" (provider changed to '{vendor_name}'){note}"
 
     return SetModelResult(
         success=True,

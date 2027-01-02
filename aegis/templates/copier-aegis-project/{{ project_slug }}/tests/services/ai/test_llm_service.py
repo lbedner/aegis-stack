@@ -318,7 +318,12 @@ class TestSetActiveModel:
         [
             # The active model answers chat.
             (VOICE, True, "realtime"),
-            ("nonexistent-model", True, "not found in catalog. Use --force"),
+            # Both ways on.
+            ("nonexistent-model", True, "`llm use <provider>/<model>`"),
+            ("nonexistent-model", True, "`llm sync`"),
+            # The name before the slash is no provider, or nothing follows it.
+            ("nobody/some-model", True, "not found in catalog"),
+            ("anthropic/", True, "not found in catalog"),
             # Set, its name went to whichever provider was active and every
             # answer 404ed.
             (UNSERVED, True, "meta"),
@@ -344,6 +349,98 @@ class TestSetActiveModel:
         assert said in result.message
         assert await self._in_effect(async_db_session) is None
         env_file.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("asked", "model", "provider"),
+        [
+            ("anthropic/claude-made-up", "claude-made-up", "anthropic"),
+            ("Anthropic/claude-made-up", "claude-made-up", "anthropic"),
+            # Only the first slash parts the two.
+            ("openrouter/deepseek/x", "deepseek/x", "openrouter"),
+        ],
+    )
+    async def test_a_model_the_catalog_lacks_is_set_on_the_provider_it_names(
+        self,
+        async_db_session: AsyncSession,
+        asked: str,
+        model: str,
+        provider: str,
+    ) -> None:
+        result = await set_active_model(asked)
+
+        assert result.success, result.message
+        assert (result.model_id, result.vendor) == (model, provider)
+        assert await self._in_effect(async_db_session) == (model, provider)
+        assert "not in the catalog" in result.message
+        assert "llm sync" in result.message
+
+    async def test_a_catalog_model_named_with_its_provider_is_that_model(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        result = await set_active_model(f"anthropic/{SONNET}")
+
+        assert result.success, result.message
+        assert await self._in_effect(async_db_session) == (SONNET, "anthropic")
+        assert "not in the catalog" not in result.message
+
+    async def test_an_id_with_a_slash_in_the_catalog_is_not_parted(
+        self, async_db_session: AsyncSession
+    ) -> None:
+        vendor = LLMOrg(slug="openrouter", name="openrouter")
+        async_db_session.add(vendor)
+        await async_db_session.flush()
+        async_db_session.add(
+            LargeLanguageModel(
+                model_id="anthropic/claude-routed",
+                title="Routed",
+                served_by_org_id=vendor.id,
+            )
+        )
+        await async_db_session.flush()
+
+        checked = await llm_service.check_model(
+            async_db_session, "anthropic/claude-routed", by_provider=True
+        )
+
+        assert (checked.model_id, checked.vendor) == (
+            "anthropic/claude-routed",
+            "openrouter",
+        )
+
+    @pytest.mark.parametrize(
+        ("asked", "said"),
+        [
+            ("anthropic/claude-made-up", "Anthropic"),
+            (f"openai/{VOICE}", "realtime"),
+        ],
+    )
+    async def test_a_named_provider_is_checked_as_the_catalogs_is(
+        self,
+        async_db_session: AsyncSession,
+        usable: list[str],
+        asked: str,
+        said: str,
+    ) -> None:
+        usable.clear()
+
+        result = await set_active_model(asked)
+
+        assert result.success is False
+        assert said in result.message
+        assert await self._in_effect(async_db_session) is None
+
+    async def test_what_needs_a_catalog_row_still_refuses_one_without(
+        self, async_db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An agent's pinned model, a run's, and a user's own."""
+        asked = "anthropic/claude-made-up"
+        monkeypatch.setattr(settings, "AI_USER_MODELS", [asked])
+
+        checked = await llm_service.check_model(async_db_session, asked)
+        chosen = await llm_service.set_user_model(async_db_session, 1, asked)
+
+        assert (checked.success, chosen.success) == (False, False)
+        assert "not found in catalog" in chosen.message
 
     @pytest.mark.parametrize("model", ["custom-model", UNSERVED, SONNET])
     async def test_force_sets_it_anyway_and_leaves_the_provider(

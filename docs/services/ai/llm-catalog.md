@@ -191,9 +191,15 @@ my-app llm use gpt-4o                    # → AI_PROVIDER=openai
 my-app llm use claude-sonnet-4-20250514  # → AI_PROVIDER=anthropic
 my-app llm use llama3.1                  # → AI_PROVIDER=ollama
 
+# A model the catalog does not list yet: name its provider
+my-app llm use anthropic/claude-new-model     # → AI_PROVIDER=anthropic
+my-app llm use openrouter/deepseek/new-model  # → AI_PROVIDER=openrouter, model deepseek/new-model
+
 # Force any model string (skip catalog validation)
 my-app llm use my-custom-model --force
 ```
+
+`<provider>/<model>` is read that way only when the catalog has no model of that whole name and no local engine serves one. The provider needs its key, as for a catalog model. The model's cost is not known until `llm sync` lists it. An agent's pinned model and a user's own model cannot be named this way.
 
 ### A model of a user's own
 

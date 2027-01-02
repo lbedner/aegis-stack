@@ -83,7 +83,7 @@ curl -H "Authorization: Bearer $TOKEN" \
   "http://localhost:8000/api/v1/scheduler/executions?status=failed&limit=20"
 ```
 
-### Job Stats
+### Job Stats (success_rate is a percentage)
 
 ```
 GET /api/v1/scheduler/jobs/{job_id}/stats

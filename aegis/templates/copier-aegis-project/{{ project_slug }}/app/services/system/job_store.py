@@ -20,6 +20,7 @@ from typing import Any
 import uuid
 
 from app.core.discovery import present
+from app.core.key_family import KeyFamily
 from app.services.system.jobs import (
     JobSnapshot,
     Report,
@@ -32,6 +33,17 @@ KEY_PREFIX = "jobs:"
 # Long enough for a client that asks after the fact, short enough that a
 # busy day of extractions does not accumulate.
 KEEP_SECONDS = 6 * 3600
+
+REDIS_KEYS = (
+    KeyFamily(
+        f"{KEY_PREFIX}*",
+        "hash",
+        "Jobs",
+        "One hash per job: its status, label, result or error; kept six hours",
+        "Jobs",
+        columns=("Field", "Value"),
+    ),
+)
 
 
 class RedisJobStore:

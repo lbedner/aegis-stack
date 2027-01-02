@@ -16,6 +16,7 @@
 
 ### Fixed
 
+- **Overseer's Redis page names the keys background jobs and API load tests write.** `job_store.py` and the API load test's `store.py` now declare their key families (`jobs:*`, `api_load_test:results:*`, `api_load_test:recent`) and are listed in `OWNERS`, so those keys no longer show as unclaimed (#2631).
 - **A hearing server with no model ready is no longer offered for a call.** `cannot_run` now reads the hearing server via `hearing_server.read`, reporting when it is downloading its first model or holds no models while keeping servers that answer without a model list runnable (#2668).
 - **`aegis update` no longer deletes plugin or custom Alembic revisions when no built-in service needs migrations.** `cleanup_components` now preserves `alembic/`, the migration tools, and the `add-model-and-migration` skill whenever `alembic/versions/` contains revision files, and template update renders keep those files so migration tools continue receiving updates (#2784).
 - Generated README project trees now use the saved project slug even when the checkout or worktree has a different name.

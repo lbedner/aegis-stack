@@ -53,7 +53,7 @@ it with `aegis add`.
 | `aegis plugins update <name>` | Re-render a plugin's files after upgrading its package (`--all` for every plugin). |
 | `aegis remove <name>` | Take the plugin out: every file it added, and its tables, after exporting their rows (see below). |
 | `aegis plugins create <name>` | Scaffold a new plugin package. See [Creating a Plugin](creating.md). |
-| `aegis plugins search` | Not available yet. Browse [aegis-stack.io/plugins](https://aegis-stack.io/plugins) instead. |
+| `aegis plugins search [keyword]` | Search the [plugin directory](https://aegis-stack.io/plugins) with an optional keyword. |
 
 `list` and `info` check each plugin against the project before you add it:
 

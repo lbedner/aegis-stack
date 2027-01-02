@@ -16,6 +16,7 @@
 
 ### Fixed
 
+- **Task history in generated apps refuses bad paging instead of answering the wrong rows.** `GET /api/v1/tasks/history/{queue}` now answers 422 for `limit=0`, a negative or over-200 limit, a negative offset, and an order that is not `asc` or `desc`; before, a negative limit reached Redis as a range from the back and a bad limit or order was quietly changed (#2918).
 - **`aegis add worker` no longer warns `Template not found for: app/services/load_test.py`.** Legacy generated-only paths now live in `LEGACY_GENERATED_ONLY_FILES` in `aegis/core/components.py`, which `ManualUpdater.add_component` skips during adds and `tests/core/test_file_mapping_derivation.py` reads directly, while `aegis remove worker` still deletes `app/services/load_test.py` from older projects (#2943).
 - **Saving a blog post in Overseer keeps multi-word tags intact.** `parse_tags` in `overseer_blog.py` now splits the editor's Tags field only on commas instead of spaces, matching how `tag_text` formats existing tags (#2808).
 - **The generated README's Configuration section covers every env group, not just the database.** `fill_readme` in `aegis/core/catalog_docs.py` now reads the project's `.env.example` `# ====` headings and prints one line per env group of the installed specs — set variables first, then the commented-out ones marked optional — and the hand-typed database variables are gone from `README.md.jinja` (#2692).

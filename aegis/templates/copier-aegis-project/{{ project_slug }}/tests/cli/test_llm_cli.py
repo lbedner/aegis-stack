@@ -112,3 +112,40 @@ def test_a_sync_is_of_the_source_asked_for(
 
     assert result.exit_code == 0, result.output
     assert [call.kwargs["source"] for call in sync.call_args_list] == [source]
+
+
+def test_list_without_filters_shows_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = MagicMock(
+        display_id="alpha",
+        vendor="demo",
+        context_window=4096,
+        input_price=None,
+        output_price=None,
+        released_on=None,
+    )
+    read = AsyncMock(return_value=[model])
+    monkeypatch.setattr(llm, "list_models", read)
+
+    result = invoke(["llm", "list"])
+    assert result.exit_code == 0
+    assert "alpha" in result.output
+    assert "--limit" not in result.output
+
+    result = invoke(["llm", "list", "--limit", "1"])
+    assert result.exit_code == 0
+    assert "--limit" not in result.output
+
+    read.return_value = [model, MagicMock(display_id="beta")]
+    result = invoke(["llm", "list", "--limit", "1"])
+    assert result.exit_code == 0
+    assert "alpha" in result.output
+    assert "beta" not in result.output
+    assert "--vendor" in result.output and "--limit" in result.output
+    assert "--modality" in result.output
+
+
+def test_list_empty_catalog_suggests_sync(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(llm, "list_models", AsyncMock(return_value=[]))
+    result = invoke(["llm", "list"])
+    assert result.exit_code == 0
+    assert "llm sync" in result.output

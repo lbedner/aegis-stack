@@ -303,7 +303,8 @@ MESSAGES: dict[str, str] = {
     "llm.modalities_title": "LLM-Modalitäten ({count} gesamt)",
     "llm.modality_column": "Modalität",
     # List
-    "llm.provide_filter": "Bitte Suchmuster oder Filter angeben.",
+    "llm.empty_catalog": "No models in the catalog. Run 'llm sync' first.",
+    "llm.more_models": "Narrow the list with a search word, --vendor or --modality, or raise --limit.",
     "llm.no_models_found": "Keine Modelle gefunden, die den Kriterien entsprechen.",
     "llm.models_title": "LLM-Modelle ({count} Ergebnisse)",
     "llm.context_column": "Kontext",
@@ -352,7 +353,7 @@ MESSAGES: dict[str, str] = {
     "llm.help_status": "LLM-Katalogstatistiken anzeigen (Anbieter, Modelle, Deployments, Preise).",
     "llm.help_vendors": "Alle LLM-Anbieter im Katalog mit Modellanzahl auflisten.",
     "llm.help_modalities": "Alle Modalitäten im Katalog mit Modellanzahl auflisten.",
-    "llm.help_list": "LLM-Modelle aus Katalog auflisten. Erfordert Suchmuster oder Filter.",
+    "llm.help_list": "LLM-Modelle aus Katalog auflisten.",
     "llm.help_current": "Aktuelle LLM-Konfiguration aus .env anzeigen, angereichert mit Katalogdaten.",
     "llm.help_use": "Zu anderem LLM-Modell wechseln. Aktualisiert AI_MODEL in .env.",
     "llm.help_info": "Detailinformationen zu einem bestimmten LLM-Modell anzeigen.",

@@ -212,7 +212,6 @@ async def modalities() -> None:
 
 @app.command("list", help=lazy_t("llm.help_list"))
 async def list_cmd(
-    ctx: typer.Context,
     pattern: Annotated[
         str | None,
         typer.Argument(
@@ -252,25 +251,23 @@ async def list_cmd(
         ),
     ] = False,
 ) -> None:
-    if not pattern and not vendor and not modality:
-        console.print(ctx.get_help())
-        console.print()
-        console.print(
-            f"[{theme.ERROR}]{t('shared.error')}[/] {t('llm.provide_filter')}"
-        )
-        raise typer.Exit(2)
-
+    browsing = not (pattern or vendor or modality)
     results = await list_models(
-            pattern=pattern,
-            vendor=vendor,
-            modality=modality,
-            limit=limit,
-            include_disabled=include_all,
-        )
+        pattern=pattern,
+        vendor=vendor,
+        modality=modality,
+        limit=limit + 1 if browsing else limit,
+        include_disabled=include_all,
+    )
 
     if not results:
-        console.print(f"[dim]{t('llm.no_models_found')}[/dim]")
+        message = t("llm.empty_catalog") if browsing else t("llm.no_models_found")
+        console.print(f"[dim]{message}[/dim]")
         return
+
+    truncated = browsing and len(results) > limit
+    if truncated:
+        results = results[:limit]
 
     table = Table(title=t("llm.models_title", count=len(results)))
     table.add_column(t("llm.model_id_column"), style=theme.ACCENT, no_wrap=True)
@@ -291,6 +288,8 @@ async def list_cmd(
         )
 
     console.print(table)
+    if truncated:
+        console.print(f"[dim]{t('llm.more_models')}[/dim]")
 
 
 @app.command(help=lazy_t("llm.help_current"))

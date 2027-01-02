@@ -124,9 +124,12 @@ my-app llm modalities
 
 ### llm list
 
-Search and filter models:
+Run `llm list` to see up to 50 models. Use `--limit` to change how many you see.
 
 ```bash
+# Browse the catalog
+my-app llm list
+
 # Search by pattern
 my-app llm list claude
 

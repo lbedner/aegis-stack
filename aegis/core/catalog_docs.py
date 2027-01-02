@@ -166,6 +166,65 @@ def parts_list(specs: list[PluginSpec]) -> str:
     return "\n".join(lines)
 
 
+def env_example_groups(text: str) -> dict[str, list[tuple[str, bool]]]:
+    """The `.env.example`'s `# ====` groups and their variables, in file
+    order. Each variable is ``(name, is_set)``: a ``NAME=value`` line is
+    set, the commented-out ``# NAME=value`` lines are optional."""
+    groups: dict[str, list[tuple[str, bool]]] = {}
+    lines = text.splitlines()
+    index = 0
+    while index + 2 < len(lines):
+        if lines[index].startswith("# ====") and lines[index + 2].startswith("# ===="):
+            name = lines[index + 1].lstrip("# ").strip()
+            index += 3
+            variables: list[tuple[str, bool]] = []
+            while index < len(lines) and not lines[index].startswith("# ===="):
+                line = lines[index]
+                if match := re.match(r"^([A-Z_][A-Z0-9_]*)=", line):
+                    variables.append((match[1], True))
+                elif match := re.match(r"^#\s*([A-Z_][A-Z0-9_]*)=", line):
+                    variables.append((match[1], False))
+                index += 1
+            groups[name] = variables
+        else:
+            index += 1
+    return groups
+
+
+def configuration_section(
+    specs: list[PluginSpec], groups: dict[str, list[tuple[str, bool]]]
+) -> str:
+    """The README's Configuration section: one line per env group the
+    selected specs name, with the variables the project's `.env.example`
+    lists under its heading — set first, then the commented-out ones as
+    optional. A group the `.env.example` does not have is left out."""
+    names: list[str] = []
+    for spec in specs:
+        for group in spec.readme.env_groups:
+            if group in groups and group not in names:
+                names.append(group)
+    if not names:
+        return ""
+    lines = [
+        "### Configuration",
+        "",
+        "Everything lives in `.env`; `.env.example` is the complete, commented "
+        "list. By group:",
+        "",
+    ]
+    for name in names:
+        set_vars = [f"`{var}`" for var, is_set in groups[name] if is_set]
+        optional = [f"`{var}`" for var, is_set in groups[name] if not is_set]
+        parts = []
+        if set_vars:
+            parts.append(f"set: {', '.join(set_vars)}")
+        if optional:
+            parts.append(f"optional: {', '.join(optional)}")
+        detail = "; ".join(parts)
+        lines.append(f"- **{name}**: {detail}" if detail else f"- **{name}**")
+    return "\n".join(lines)
+
+
 def _git_ignored(project: Path, folders: list[Path]) -> set[str]:
     """Return relative POSIX paths (without trailing slash) ignored by git."""
     if not folders:
@@ -256,6 +315,14 @@ def fill_readme(project: Path) -> None:
     listed = parts_list(specs).replace("<project_slug>", slug)
     if _wants_opening(text, answers):
         listed = f"{opening(specs, answers)}\n\n{listed}"
+    env_example = project / ".env.example"
+    groups = (
+        env_example_groups(env_example.read_text(encoding="utf-8"))
+        if env_example.exists()
+        else {}
+    )
+    if section := configuration_section(specs, groups):
+        listed += f"\n\n{section}"
     listed += f"\n\n## Project Structure\n\n```\n{project_tree(project)}\n```"
     filled = f"{PARTS_START}\n{listed}\n{PARTS_END}"
     readme.write_text(block.sub(lambda _: filled, text), encoding="utf-8")

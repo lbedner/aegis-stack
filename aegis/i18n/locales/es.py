@@ -328,12 +328,7 @@ MESSAGES: dict[str, str] = {
     "remove.scheduler_persistence_detail": (
         "Tu scheduler usa SQLite para persistencia de tareas."
     ),
-    "remove.scheduler_db_remains": (
-        "El archivo de base de datos en data/scheduler.db permanecerá."
-    ),
-    "remove.scheduler_keep_hint": (
-        "Para conservar historial de tareas: Deja el componente de base de datos"
-    ),
+    "remove.scheduler_tables_dropped": "Las tablas de tareas y de historial se exportarán a plugin-exports, en la carpeta de almacenamiento, y luego se eliminarán.",
     "remove.scheduler_remove_hint": (
         "Para eliminar todos los datos: Elimina también el componente de base de datos"
     ),

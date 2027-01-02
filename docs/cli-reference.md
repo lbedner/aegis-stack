@@ -515,7 +515,7 @@ aegis remove --interactive
 
 - **THIS OPERATION DELETES FILES** - Commit your changes to git first
 - Core components (backend, frontend) cannot be removed
-- Removing scheduler with SQLite persistence leaves `data/scheduler.db` intact
+- Removing scheduler with SQLite persistence exports its job and history tables to `plugin-exports/` under the storage folder, then drops them
 - Shared template files are regenerated (backups created automatically)
 - Redis is auto-removed when worker is removed (no standalone functionality)
 - A component an installed service requires (the database under auth, the runner under meetings) is refused, naming the service; `--force` removes it anyway

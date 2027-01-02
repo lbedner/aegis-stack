@@ -44,7 +44,7 @@ class ObservabilityCard:
         """Get Logfire cloud connection status."""
         if self.metadata.get("send_to_logfire"):
             return "Active"
-        return "Local only"
+        return "Disabled"
 
     def _format_latency(self, ms: float) -> str:
         """Format latency value for display."""

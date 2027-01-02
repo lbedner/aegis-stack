@@ -45,10 +45,10 @@ async def check_observability_health() -> ComponentStatus:
             message = "Logfire active (sending to cloud)"
         else:
             status = ComponentStatusType.INFO
-            message = "Logfire instrumented (cloud disabled -- no token)"
+            message = "Logfire instrumentation disabled (no token)"
 
         metadata: dict[str, Any] = {
-            "configured": True,
+            "configured": send_to_logfire,
             "send_to_logfire": send_to_logfire,
             "service_name": settings.PROJECT_NAME,
             "query_api_available": bool(read_token),

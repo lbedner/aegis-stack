@@ -61,6 +61,18 @@ def test_a_run_is_kept_listed_and_shown(
     assert "nope" in evals("show", run_id, "nope", fails=True)
 
 
+def test_a_note_with_square_brackets_is_listed_as_written(
+    mini: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answering(monkeypatch)
+    evals("run", "mini", "--note", "try [low] temperature")
+    evals("run", "mini", "--note", "done [/dim] x")
+
+    listed = evals("list")
+    assert "try [low] temperature" in listed
+    assert "done [/dim] x" in listed
+
+
 def test_a_failing_case_fails_the_command_and_compare_names_it(
     mini: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -222,6 +222,20 @@ async def remove_file(
                 source_path=source_path,
                 collection_name=collection,
             )
+        if result.chunk_count == 0:
+            # rag add stores absolute paths; fall back to absolute/resolved
+            # forms only when the exact text matches nothing.
+            for candidate in dict.fromkeys(
+                (str(Path(source_path).absolute()), str(Path(source_path).resolve()))
+            ):
+                if candidate == source_path:
+                    continue
+                result = await rag_service.remove_file(
+                    source_path=candidate,
+                    collection_name=collection,
+                )
+                if result.chunk_count > 0:
+                    break
 
         if result.chunk_count > 0:
             console.print(

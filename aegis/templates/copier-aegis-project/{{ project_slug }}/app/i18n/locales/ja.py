@@ -217,6 +217,10 @@ MESSAGES: dict[str, str] = {
     "rag.no_results": "結果が見つかりません。",
     "rag.search_hint": "ヒント：コレクションが存在し、ドキュメントが含まれていることを確認してください。",
     "rag.found_results": "{count} 件の結果：",
+    "rag.rank_column": "Rank",
+    "rag.question_column": "Question",
+    "rag.expected_column": "Expected",
+    "rag.eval_scores": "Hit rate {hit_rate}, MRR {mrr} ({count} questions)",
     # コレクション
     "rag.no_collections": "コレクションが見つかりません。",
     "rag.create_collection_hint": "ヒント：'rag index <パス> --collection <名前>' でコレクションを作成できます。",
@@ -243,6 +247,7 @@ MESSAGES: dict[str, str] = {
     "rag.help_delete": "コレクションと全ドキュメントをベクトルストアから削除します。",
     "rag.help_status": "RAGサービスのステータスと設定を表示します。",
     "rag.help_install_model": "オフライン/エアギャップ環境用にエンベディングモデルを事前ダウンロードします。",
+    "rag.help_eval": "Score a collection on the questions it should answer (hit rate and MRR).",
     "rag.arg_path": "インデックス対象のファイルまたはディレクトリパス",
     "rag.arg_file_path": "追加/更新するファイルパス",
     "rag.arg_source_path": "削除するファイルのソースパス（メタデータに保存された値）",
@@ -257,6 +262,8 @@ MESSAGES: dict[str, str] = {
     "rag.opt_content": "結果の全文を表示",
     "rag.opt_cache_dir": "モデルのキャッシュディレクトリ（デフォルト：システムHuggingFaceキャッシュ）",
     "rag.opt_model": "ダウンロードするモデル名（デフォルト：設定値）",
+    "rag.opt_questions": "YAML file of questions and the files that answer them",
+    "rag.opt_eval_output": "Write what each question found as JSON lines",
     # ── LLM ───────────────────────────────────────────────────────────
     "llm.vendor_column": "ベンダー",
     "llm.vendor_label": "ベンダー：",

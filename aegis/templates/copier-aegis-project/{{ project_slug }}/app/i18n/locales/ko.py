@@ -217,6 +217,10 @@ MESSAGES: dict[str, str] = {
     "rag.no_results": "결과를 찾을 수 없습니다.",
     "rag.search_hint": "팁: 컬렉션이 존재하고 문서가 포함되어 있는지 확인하세요.",
     "rag.found_results": "{count}개 결과를 찾았습니다:",
+    "rag.rank_column": "Rank",
+    "rag.question_column": "Question",
+    "rag.expected_column": "Expected",
+    "rag.eval_scores": "Hit rate {hit_rate}, MRR {mrr} ({count} questions)",
     # Collections
     "rag.no_collections": "컬렉션을 찾을 수 없습니다.",
     "rag.create_collection_hint": "팁: 'rag index <경로> --collection <이름>'으로 컬렉션을 생성하세요.",
@@ -243,6 +247,7 @@ MESSAGES: dict[str, str] = {
     "rag.help_delete": "컬렉션과 모든 문서를 벡터 저장소에서 삭제합니다.",
     "rag.help_status": "RAG 서비스 상태 및 설정을 표시합니다.",
     "rag.help_install_model": "오프라인/에어갭 환경을 위해 임베딩 모델을 미리 다운로드합니다.",
+    "rag.help_eval": "Score a collection on the questions it should answer (hit rate and MRR).",
     "rag.arg_path": "인덱싱할 파일 또는 디렉터리 경로",
     "rag.arg_file_path": "추가/업데이트할 파일 경로",
     "rag.arg_source_path": "제거할 파일의 소스 경로 (메타데이터에 저장된 경로)",
@@ -257,6 +262,8 @@ MESSAGES: dict[str, str] = {
     "rag.opt_content": "결과의 전체 내용 표시",
     "rag.opt_cache_dir": "모델 캐시 디렉터리 (기본값: 시스템 HuggingFace 캐시)",
     "rag.opt_model": "다운로드할 모델 이름 (기본값: 설정에서 지정)",
+    "rag.opt_questions": "YAML file of questions and the files that answer them",
+    "rag.opt_eval_output": "Write what each question found as JSON lines",
     # ── LLM ───────────────────────────────────────────────────────────
     "llm.vendor_column": "벤더",
     "llm.vendor_label": "벤더:",

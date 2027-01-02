@@ -7,6 +7,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- **`my-app rag eval` scores a collection on the questions it should answer.**
+  `rag-questions.yaml` holds the questions, by collection, and the files that
+  answer each. The command asks them through the search the CLI already uses, and
+  prints each question's rank, the hit rate and the MRR (#1310).
+
 ### Fixed
 
 - **A hearing server with no model ready is no longer offered for a call.** `cannot_run` now reads the hearing server via `hearing_server.read`, reporting when it is downloading its first model or holds no models while keeping servers that answer without a model list runnable (#2668).

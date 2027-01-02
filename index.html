@@ -8013,8 +8013,17 @@
 </table>
 
 <h2 id="if-its-safe-for-strangers-its-safe-for-your-team">If it's safe for strangers, it's safe for your team.</h2>
-<p>More than 40 people I've never met have shipped code to this repo, plenty of them with coding agents. Every change goes through the same checks: 40 generated apps, thousands of tests, a security pass, and me.</p>
+<p>A lot of projects are turning away AI-written code. This one doesn't have to, because looking right doesn't get you in.</p>
+<p>Every code change has to:</p>
+<ul>
+<li>Generate 40 different apps, and every one has to pass its own checks</li>
+<li>Pass thousands of tests on Aegis itself</li>
+<li>Clear a security check, and wait for me if it touches logins or secrets</li>
+<li>Get past me</li>
+</ul>
+<p>It doesn't matter if a person wrote it or an agent did. These are the ones who made it through:</p>
 <p><a href="https://github.com/lbedner/aegis-stack/graphs/contributors"><img alt="Contributors" src="https://contrib.rocks/image?repo=lbedner/aegis-stack" /></a></p>
+<p><strong>Your app starts with its own version of this.</strong> Tests, type checks, linting and CI are there from the first commit, so your team and its agents get checked too.</p>
 <p>Want in? <a href="https://github.com/lbedner/aegis-stack/blob/main/CONTRIBUTING.md">Start here</a>.</p>
 <h2 id="for-the-veterans">For The Veterans</h2>
 <video src="images/ron-swanson.mp4" aria-label="Ron Swanson" width="480" autoplay loop muted playsinline></video>

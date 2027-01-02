@@ -102,7 +102,7 @@ Response:
 {
   "job_id": "database_backup",
   "total_runs": 42,
-  "success_rate": 0.976,
+  "success_count": 41, "failure_count": 1, "success_rate": 97.6,
   "avg_duration_ms": 312.4
 }
 ```

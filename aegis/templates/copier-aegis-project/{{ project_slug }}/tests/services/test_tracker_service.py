@@ -107,6 +107,14 @@ async def test_items_are_found_by_any_of_what_they_say(svc: TrackerService) -> N
     every = await svc.items(pull_requests=True)
     rest = await svc.items(pull_requests=True, limit=2, offset=1)
     assert rest == every[1:]
+    assert await svc.count_items() == 2
+    assert await svc.count_items(pull_requests=True) == 3
+    assert await svc.count_items(state="open") == 1
+    assert await svc.count_items(label="needs decision") == 1
+    assert await svc.count_items(assignee="ada") == 1
+    assert await svc.count_items(milestone="7") == 1
+    assert await svc.count_items(text="EVERYONE") == 1
+    assert await svc.count_items(text="100%") == 0
 
 
 async def test_the_labels_are_those_of_items(svc: TrackerService) -> None:

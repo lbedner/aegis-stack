@@ -94,6 +94,70 @@ async def labels(db: AsyncSession, source_id: int | None = None) -> list[str]:
     return sorted({name for names in lists for name in json.loads(names)}, key=str.lower)
 
 
+def _item_filters(
+    *,
+    source_id: int | None = None,
+    state: State | None = None,
+    milestone: str | None = None,
+    number: int | None = None,
+    label: str | None = None,
+    assignee: str | None = None,
+    text: str | None = None,
+    pull_requests: bool = False,
+) -> list[ColumnElement[bool]]:
+    """Shared WHERE clauses for ``items`` and ``count_items``."""
+    clauses: list[ColumnElement[bool]] = []
+    if not pull_requests:
+        clauses.append(col(TrackerItem.pull_request).is_(False))
+    if source_id is not None:
+        clauses.append(col(TrackerItem.source_id) == source_id)
+    if state is not None:
+        clauses.append(col(TrackerItem.state) == state)
+    if milestone is not None:
+        clauses.append(col(TrackerItem.milestone_key) == milestone)
+    if number is not None:
+        clauses.append(col(TrackerItem.key) == str(number))
+    if label is not None:
+        clauses.append(_names(col(TrackerItem.labels), label, JOINTS))
+    if assignee is not None:
+        clauses.append(_names(col(TrackerItem.assignees), assignee))
+    if text:
+        clauses.append(
+            or_(
+                col(TrackerItem.title).icontains(text, autoescape=True),
+                col(TrackerItem.body).icontains(text, autoescape=True),
+            )
+        )
+    return clauses
+
+
+async def count_items(
+    db: AsyncSession,
+    *,
+    source_id: int | None = None,
+    state: State | None = None,
+    milestone: str | None = None,
+    number: int | None = None,
+    label: str | None = None,
+    assignee: str | None = None,
+    text: str | None = None,
+    pull_requests: bool = False,
+) -> int:
+    """How many items match the same filters ``items`` accepts."""
+    clauses = _item_filters(
+        source_id=source_id,
+        state=state,
+        milestone=milestone,
+        number=number,
+        label=label,
+        assignee=assignee,
+        text=text,
+        pull_requests=pull_requests,
+    )
+    query = select(func.count()).select_from(TrackerItem).where(*clauses)
+    return int((await db.exec(query)).one())
+
+
 async def items(
     db: AsyncSession,
     *,
@@ -114,33 +178,22 @@ async def items(
     ``milestone`` by its key, ``label`` whole but however its words are joined,
     ``text`` in a title or a body. Without ``bodies`` the long columns are left
     behind."""
+    clauses = _item_filters(
+        source_id=source_id,
+        state=state,
+        milestone=milestone,
+        number=number,
+        label=label,
+        assignee=assignee,
+        text=text,
+        pull_requests=pull_requests,
+    )
     query = select(TrackerItem)
     if not bodies:
         long = col(TrackerItem.body), col(TrackerItem.extra)
         query = query.options(*(defer(column) for column in long))
-    if not pull_requests:
-        query = query.where(col(TrackerItem.pull_request).is_(False))
-    if source_id is not None:
-        query = query.where(TrackerItem.source_id == source_id)
-    if state is not None:
-        query = query.where(TrackerItem.state == state)
-    if milestone is not None:
-        query = query.where(TrackerItem.milestone_key == milestone)
-    if number is not None:
-        query = query.where(TrackerItem.key == str(number))
-    if label is not None:
-        query = query.where(_names(col(TrackerItem.labels), label, JOINTS))
-    if assignee is not None:
-        query = query.where(_names(col(TrackerItem.assignees), assignee))
-    if text:
-        query = query.where(
-            or_(
-                col(TrackerItem.title).icontains(text, autoescape=True),
-                col(TrackerItem.body).icontains(text, autoescape=True),
-            )
-        )
     order = col(TrackerItem.updated_at).desc(), col(TrackerItem.id).desc()
-    query = query.order_by(*order).limit(limit).offset(offset)
+    query = query.where(*clauses).order_by(*order).limit(limit).offset(offset)
     return list((await db.exec(query)).all())
 
 

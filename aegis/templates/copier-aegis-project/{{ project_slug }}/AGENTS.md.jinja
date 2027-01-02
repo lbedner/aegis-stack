@@ -1,8 +1,8 @@
-# CLAUDE.md
+# AGENTS.md
 
 Guidance for coding agents working in {{ project_name }}, an application
-generated with Aegis Stack. This file loads every session; task procedures live
-in `.claude/skills/` and load on demand.
+generated with Aegis Stack. This file loads every session (`CLAUDE.md` is an
+import of it); task procedures live in `.claude/skills/` and load on demand.
 
 ## What this project is
 
@@ -116,7 +116,8 @@ after its last query, before the wait. See the `add-model-and-migration` skill.
 {% endif %}{% if include_worker %}## Worker
 
 Background jobs run on the {{ worker_backend }} backend. Enqueue long-running
-work instead of blocking a request. See the `add-background-job` skill.
+work instead of blocking a request. See the `add-background-job` skill, and
+`app/components/worker/CLAUDE.md` for how the worker is laid out.
 
 {% endif %}{% if include_scheduler %}## Scheduler
 
@@ -146,7 +147,8 @@ without a model.
 {% endif %}## Skills
 
 Task procedures live in `.claude/skills/<name>/SKILL.md` and load on demand when
-the task matches. Reach for one when adding an API endpoint, a model, a job, or
-a CLI command, or when changing the stack. Before planning any change to the
+the task matches. If your agent does not load them by itself, list that folder
+and open the one whose `description` fits. Reach for one when adding an API
+endpoint, a model, a job, or a CLI command, or when changing the stack. Before planning any change to the
 code, run it past the twin (the app's model of itself): the
 `plan-with-the-twin` skill.

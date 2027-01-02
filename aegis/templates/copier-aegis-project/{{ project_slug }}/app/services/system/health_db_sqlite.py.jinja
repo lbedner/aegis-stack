@@ -252,13 +252,10 @@ async def check_database_health() -> ComponentStatus:
                     text("PRAGMA freelist_count")
                 )).fetchone()
                 if result:
-                    freelist = result[0]
-                    comprehensive_pragma["freelist_count"] = freelist
-                    page_count = comprehensive_pragma.get("page_count", 0)
-                    if page_count > 0:
-                        efficiency = (1 - freelist / page_count) * 100
+                    freelist = comprehensive_pragma["freelist_count"] = result[0]
+                    if page_count := comprehensive_pragma.get("page_count"):
                         comprehensive_pragma["db_efficiency"] = round(
-                            efficiency, 2
+                            (1 - freelist / page_count) * 100, 2
                         )
                 enhanced_metadata["comprehensive_pragma"] = comprehensive_pragma
 

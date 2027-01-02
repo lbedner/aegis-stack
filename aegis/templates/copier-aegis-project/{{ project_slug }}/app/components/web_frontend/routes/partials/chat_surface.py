@@ -25,6 +25,7 @@ from app.components.backend.api.ai.service import ai_service, lifted_turn
 from app.components.backend.api.ai.sse import refused, turn_stream
 from app.components.web_frontend import chat_attachments
 from app.components.web_frontend import chat_surface as chat
+from app.components.web_frontend.chat_models import chooses_model
 from app.components.web_frontend.chat_surface import ChatSurface
 from app.components.web_frontend.rendering import (
     close_dialog,
@@ -32,7 +33,6 @@ from app.components.web_frontend.rendering import (
     templates,
     with_toast,
 )
-from app.core.visitor import is_guest_visitor
 from app.services.shared.deps import get_optional_owner_user_id
 
 NOTHING_HEARD = "Didn't catch anything. Try again, a little closer."
@@ -52,14 +52,6 @@ def _fragment(request: Request, name: str, **context: Any) -> HTMLResponse:
 
 def _audio(said: Any) -> Response:
     return Response(content=said.audio, media_type=said.media_type)
-
-
-def chooses_model(bound: ChatSurface, owner_user_id: int | None) -> bool:
-    """Whether this caller's turns answer on a model of their own choosing
-    (``AI_USER_MODELS``): a signed-in user of the app. A guest shares one
-    account with every other, and an operator picks the install's model."""
-    signed_in = owner_user_id is not None and not is_guest_visitor(bound.user)
-    return signed_in and not bound.operator_controls
 
 
 async def voice_for(
@@ -122,9 +114,13 @@ def chat_router(mount: ChatSurface, guard: Callable[..., Any]) -> APIRouter:
         return found
 
     @router.get("/drawer", response_class=HTMLResponse)
-    async def drawer(request: Request, bound: Mount) -> Response:
+    async def drawer(
+        request: Request,
+        bound: Mount,
+        owner_user_id: Annotated[int | None, Depends(get_optional_owner_user_id)],
+    ) -> Response:
         """The surface for a drawer: the partial a page includes."""
-        context = await chat.surface_context(bound)
+        context = await chat.surface_context(bound, owner_user_id=owner_user_id)
         return _fragment(request, "partials/chat/surface.html", **context)
 
     @router.get("/stage", response_class=HTMLResponse)
@@ -281,32 +277,57 @@ def chat_router(mount: ChatSurface, guard: Callable[..., Any]) -> APIRouter:
 
     # --- The model chip and its picker: the catalog is rows ------------------
 
-    if chat.PERSISTED and mount.operator_controls:
+    if chat.PERSISTED:
 
-        @operator.get("/models/chip", response_class=HTMLResponse)
-        async def model_chip(request: Request) -> Response:
+        @router.get("/models/chip", response_class=HTMLResponse)
+        async def model_chip(
+            request: Request,
+            bound: Mount,
+            owner_user_id: Annotated[int | None, Depends(get_optional_owner_user_id)],
+        ) -> Response:
             """The composer's chip; it loads itself, and a pick sends it back out
             of band."""
             from app.components.web_frontend import chat_models as models
 
-            chip = models.chip(await models.running_model())
+            if bound.operator_controls:
+                chip = models.chip(await models.running_model())
+            elif models.has_user_picker(bound, owner_user_id):
+                assert owner_user_id is not None
+                chosen, default = await models.user_model_state(bound, owner_user_id)
+                chip = models.chip(chosen or default, own=True)
+            else:
+                raise HTTPException(status_code=404)
             return _fragment(
                 request, MODELS_TEMPLATE, chip=chip, chip_only=True, path=models_path
             )
 
-        @operator.get("/models", response_class=HTMLResponse)
-        async def models_dialog(request: Request, q: str = "") -> Response:
+        @router.get("/models", response_class=HTMLResponse)
+        async def models_dialog(
+            request: Request,
+            bound: Mount,
+            owner_user_id: Annotated[int | None, Depends(get_optional_owner_user_id)],
+            q: str = "",
+        ) -> Response:
             """The picker, in the modal; the same route re-renders its list as
             the search changes."""
             from app.components.web_frontend import chat_models as models
 
-            current = await models.running_model()
-            picker = await models.picker(q, current, models_path)
+            if bound.operator_controls:
+                current = await models.running_model()
+                picker = await models.picker(q, current, models_path)
+            elif models.has_user_picker(bound, owner_user_id):
+                assert owner_user_id is not None
+                chosen, default = await models.user_model_state(bound, owner_user_id)
+                picker = await models.user_picker(q, chosen, default, models_path)
+            else:
+                raise HTTPException(status_code=404)
             return dialog(request, MODELS_TEMPLATE, picker=picker)
 
-        @operator.post("/models", response_class=HTMLResponse)
+        @router.post("/models", response_class=HTMLResponse)
         async def pick_model(
             request: Request,
+            bound: Mount,
+            owner_user_id: Annotated[int | None, Depends(get_optional_owner_user_id)],
             model_id: Annotated[str, Form()] = "",
             q: Annotated[str, Form()] = "",
         ) -> Response:
@@ -315,9 +336,19 @@ def chat_router(mount: ChatSurface, guard: Callable[..., Any]) -> APIRouter:
             band; a refused pick says why and changes nothing."""
             from app.components.web_frontend import chat_models as models
 
-            refused = await models.switch(model_id)
-            current = await models.running_model()
-            picker = await models.picker(q, current, models_path)
+            if bound.operator_controls:
+                refused = await models.switch(model_id)
+                current = await models.running_model()
+                picker = await models.picker(q, current, models_path)
+                chip = models.chip(current)
+            elif models.has_user_picker(bound, owner_user_id):
+                assert owner_user_id is not None
+                refused = await models.user_switch(owner_user_id, model_id or None)
+                chosen, default = await models.user_model_state(bound, owner_user_id)
+                picker = await models.user_picker(q, chosen, default, models_path)
+                chip = models.chip(chosen or default, own=True)
+            else:
+                raise HTTPException(status_code=404)
             if refused:
                 return with_toast(
                     dialog(request, MODELS_TEMPLATE, picker=picker),
@@ -328,7 +359,7 @@ def chat_router(mount: ChatSurface, guard: Callable[..., Any]) -> APIRouter:
                 request,
                 MODELS_TEMPLATE,
                 picker=picker,
-                chip=models.chip(current),
+                chip=chip,
                 chip_oob=True,
             )
 

@@ -71,6 +71,11 @@ _SERVICES_HELP = lazy_t(
 )
 
 
+def _project_slug(project_name: str) -> str:
+    """Return the directory name used by the generator."""
+    return project_name.lower().replace(" ", "-").replace("_", "-")
+
+
 def _is_reparse_point(path: Path) -> bool:
     """Return True if *path* is a symlink or Windows directory junction."""
     if path.is_symlink():
@@ -349,6 +354,10 @@ def init_command(
         brand.error(rule, err=True)
         raise typer.Exit(1)
 
+    base_output_dir = Path(output_dir) if output_dir else Path.cwd()
+    project_slug = _project_slug(project_name)
+    project_path = base_output_dir / project_slug
+
     if from_answers is not None:
         if (
             components is not None
@@ -390,10 +399,6 @@ def init_command(
             raise typer.Exit(1) from None
 
         brand.accent(t("init.title"), bold=True)
-
-        base_output_dir = Path(output_dir) if output_dir else Path.cwd()
-        project_slug = project_name.lower().replace(" ", "-").replace("_", "-")
-        project_path = base_output_dir / project_slug
 
         typer.echo(f"{brand.muted_text(t('init.location'))} {project_path.resolve()}")
         typer.echo(
@@ -495,10 +500,6 @@ def init_command(
         return
 
     brand.accent(t("init.title"), bold=True)
-
-    # Determine output directory
-    base_output_dir = Path(output_dir) if output_dir else Path.cwd()
-    project_path = base_output_dir / project_name
 
     typer.echo(f"{brand.muted_text(t('init.location'))} {project_path.resolve()}")
 
@@ -624,8 +625,6 @@ def init_command(
             # DONE card. Same engine, same resolution, same generation —
             # only the rendering differs. A compact receipt persists in
             # normal scrollback afterwards.
-            project_path = base_output_dir / project_name
-
             from ..core.build_reporter import BuildReporter
 
             def _guided_builder(plan: "BuildPlan", reporter: BuildReporter) -> Path:
@@ -721,7 +720,6 @@ def init_command(
     )
 
     # Handle force overwrite by completely removing existing directory
-    project_path = base_output_dir / project_name
     if force and project_path.exists():
         _remove_existing_project(project_path)
 

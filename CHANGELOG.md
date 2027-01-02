@@ -22,6 +22,7 @@
 
 ### Fixed
 
+- **`finance import` names a missing or unreadable path in one line instead of a traceback, and its table counts ignored rows.** `_import_file` in `app/cli/finance.py` now reads the file inside the same "Import failed" handling as every other error and exits with code 1, and the result table gains the `rows_ignored` row the API already reports (#2838).
 - **`ai evals list` and `ai evals show` print notes, errors and names as written.** A note or case error holding square brackets, such as `[low]` or `[/dim]`, is escaped before it goes into the table, so it is no longer dropped or made `ai evals list` fail (#2857).
 - **`aegis add worker` no longer warns `Template not found for: app/services/load_test.py`.** Legacy generated-only paths now live in `LEGACY_GENERATED_ONLY_FILES` in `aegis/core/components.py`, which `ManualUpdater.add_component` skips during adds and `tests/core/test_file_mapping_derivation.py` reads directly, while `aegis remove worker` still deletes `app/services/load_test.py` from older projects (#2943).
 - **Saving a blog post in Overseer keeps multi-word tags intact.** `parse_tags` in `overseer_blog.py` now splits the editor's Tags field only on commas instead of spaces, matching how `tag_text` formats existing tags (#2808).

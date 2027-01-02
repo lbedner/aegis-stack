@@ -136,6 +136,7 @@ class TestImport:
     ) -> None:
         counts = {"rows_total": 91, "rows_inserted": 82, "rows_updated": 73}
         counts |= {"rows_duplicate": 64, "rows_skipped": 55, "rows_error": 46}
+        counts |= {"rows_ignored": 28}
         lane = stub(self.LANE, SimpleNamespace(batch_id=37, **counts))
 
         said = _finance("import", str(file), "-a", "7", "-u", "1")
@@ -156,6 +157,20 @@ class TestImport:
 
         assert "needs an account" in _finance("import", str(file), code=1)
         session.commit.assert_not_awaited()
+
+    @pytest.mark.parametrize("where", ["missing.csv", ""])
+    def test_a_path_that_is_not_a_file_names_it_and_fails(
+        self, stub: Stub, tmp_path: Path, where: str
+    ) -> None:
+        lane = stub(self.LANE, None)
+        path = tmp_path / where
+
+        said = _finance("import", str(path), code=1)
+
+        assert "Import failed" in said
+        assert path.name in said.replace("\n", "")
+        assert "Traceback" not in said
+        lane.assert_not_awaited()
 
 
 class TestImportInvestments:

@@ -119,13 +119,10 @@ my-app ai chat "Explain async/await in Python"
 | Flag | Description |
 |------|-------------|
 | `--stream / --no-stream` | Enable/disable streaming (default: enabled) |
-| `--conversation-id, -c` | Continue an existing conversation |
+| `--conversation-id, -c` | Continue an existing conversation (default: the most recent one) |
+| `--new, -n` | Start a fresh conversation instead of resuming the most recent one |
 | `--user-id, -u` | User identifier (default: cli-user) |
 | `--verbose, -v` | Show conversation metadata |
-| `--rag` | Enable RAG context |
-| `--collection` | RAG collection to search |
-| `--top-k` | Number of RAG results (default: 5) |
-| `--sources` | Show source file references |
 
 **Examples:**
 
@@ -136,9 +133,8 @@ my-app ai chat "What is this project's architecture?"
 # Continue a conversation
 my-app ai chat -c abc123 "Tell me more about that"
 
-# Chat with codebase context (RAG)
-my-app ai chat --rag --collection code --top-k 20 --sources \
-  "How does the auth service work?"
+# Start a fresh conversation
+my-app ai chat --new "How does the auth service work?"
 ```
 
 **Interactive Mode** (no message argument):

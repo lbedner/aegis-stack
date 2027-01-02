@@ -25,7 +25,7 @@
   {% call field("Slug") %}{{ text_input("slug", "", placeholder="From the title when blank") }}{% endcall %}
   {% endif %}
   {% call field("Excerpt") %}{{ text_input("excerpt", post.excerpt if post else "", placeholder="One line for cards and the meta description") }}{% endcall %}
-  {% call field("Tags") %}{{ text_input("tags", tags, placeholder="Comma or space separated") }}{% endcall %}
+  {% call field("Tags") %}{{ text_input("tags", tags, placeholder="Comma separated") }}{% endcall %}
   {% endcall %}
   {% call form_section("Content", "Markdown") %}{{ textarea("content", post.content if post else "", rows=20, placeholder="Markdown", attrs='aria-label="Content"') }}{% endcall %}
   {{ form_footer("Save" if post else "Create draft", attrs="data-write") }}

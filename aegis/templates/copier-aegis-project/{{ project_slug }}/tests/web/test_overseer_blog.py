@@ -13,6 +13,7 @@ import pytest
 
 pytest.importorskip("app.services.blog", reason="no blog service in this stack")
 
+from app.components.web_frontend.overseer_blog import parse_tags  # noqa: E402
 from app.services.system.models import ComponentStatus  # noqa: E402
 from tests.web.dom import figures, location, one, select, text, triggers  # noqa: E402
 from tests.web.overseer import page_html, sign_in, status_with  # noqa: E402
@@ -110,7 +111,7 @@ def test_the_editor_saves_to_its_post(blog: TestClient) -> None:
 
 
 def test_the_editor_opens_a_post_with_its_values(blog: TestClient) -> None:
-    post = _create(blog, "Edit me", tags="release-notes python", content="Body text")
+    post = _create(blog, "Edit me", tags="release-notes, python", content="Body text")
     html = _drawer(blog, post)
     assert one(html, "input[name=title]").get("value") == "Edit me"
     assert "Body text" in text(one(html, "textarea[name=content]"))
@@ -136,9 +137,24 @@ def test_a_post_needs_a_title(blog: TestClient) -> None:
 
 
 def test_tags_typed_in_the_editor_become_tags(blog: TestClient) -> None:
-    _create(blog, "Tagged", tags="python release-notes")
+    assert parse_tags("Machine Learning, python") == ["Machine Learning", "python"]
+    _create(blog, "Tagged", tags="python, release-notes")
     rows = select(_get(blog, "tags"), "#blog-tags tbody tr")
     assert [text(select(r, "td")[0]) for r in rows] == ["python", "release-notes"]
+
+
+def test_saving_a_post_preserves_multi_word_tags(blog: TestClient) -> None:
+    post = _create(blog, "Multi-word tag", tags="Machine Learning")
+    html = _drawer(blog, post)
+    tags_value = one(html, "input[name=tags]").get("value") or ""
+    assert tags_value == "Machine Learning"
+    response = blog.post(
+        f"{PARTIALS}/posts/{post}",
+        data={"title": "Multi-word tag", "tags": tags_value, "content": "Hello"},
+    )
+    assert response.status_code == 200
+    rows = select(_get(blog, "tags"), "#blog-tags tbody tr")
+    assert [text(select(r, "td")[0]) for r in rows] == ["Machine Learning"]
 
 
 def test_a_tag_can_be_added_and_deleted(blog: TestClient) -> None:

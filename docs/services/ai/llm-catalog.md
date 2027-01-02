@@ -224,6 +224,9 @@ await set_user_model(db, user.id, None)  # back to the agent's or the install's
   `set_user_model` for one.
 - Overseer's chat, the API, the CLI, live calls and background jobs answer as
   before.
+- Signed-in users on that page see the model chip in the composer while
+  `AI_USER_MODELS` is non-empty, listing only callable models from it (no
+  prices or install-wide recents) plus `Default` to clear their choice.
 - A choice that has since left the list is ignored until it is back.
 
 ### llm info

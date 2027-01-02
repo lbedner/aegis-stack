@@ -5,8 +5,11 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 import pytest
 
+from app.components.backend.api import task_history as history_api
 from app.components.worker.task_history import (
     clear_queue_history,
     get_queue_stats,
@@ -23,6 +26,7 @@ from app.components.worker.task_history.shared import (
     resolve_arq_task_name,
 )
 from app.core.config import settings
+from app.services.shared.deps import get_admin_reader
 from tests._fake_redis import FakeRedis
 
 INDEX = f"{_QUEUE_INDEX_PREFIX}system"
@@ -190,3 +194,41 @@ def test_a_record_says_its_task_and_what_it_does(
     _enrich_mapping(mapping, name)
 
     assert mapping == kept
+
+
+def _task_history_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    """The history route on its own app, admin check passed, Redis faked."""
+
+    async def fake_redis() -> FakeRedis:
+        return FakeRedis()
+
+    monkeypatch.setattr(history_api, "_get_redis", fake_redis)
+    app = FastAPI()
+    app.include_router(history_api.router, prefix="/api/v1")
+    app.dependency_overrides[get_admin_reader] = lambda: None
+    return TestClient(app)
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["limit=0", "limit=-3", "limit=201", "offset=-1", "order=sideways"],
+)
+def test_task_history_refuses_bad_pagination(
+    monkeypatch: pytest.MonkeyPatch, query: str
+) -> None:
+    """A negative limit reached Redis as a range from the back and answered
+    the wrong rows with a 200; bad paging is refused, not quietly changed."""
+    client = _task_history_client(monkeypatch)
+    assert client.get(f"/api/v1/tasks/history/system?{query}").status_code == 422
+
+
+@pytest.mark.parametrize("query", ["", "?limit=1", "?limit=200", "?offset=0&order=asc"])
+def test_task_history_accepts_pagination_within_limits(
+    monkeypatch: pytest.MonkeyPatch, query: str
+) -> None:
+    """The default, both ends of the limit range, and ascending order still
+    answer, so the new bounds refuse only what is out of range."""
+    client = _task_history_client(monkeypatch)
+    response = client.get(f"/api/v1/tasks/history/system{query}")
+    assert response.status_code == 200
+    assert response.json()["total"] == 0

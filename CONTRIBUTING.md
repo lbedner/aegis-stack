@@ -27,8 +27,7 @@ make install
 
 1. Write a test that fails.
 2. Fix it.
-3. Add a line under `[Unreleased]` in `CHANGELOG.md`, if someone using Aegis would notice the change.
-4. Run the quick checks, which take seconds, and the tests for what you touched:
+3. Run the quick checks, which take seconds, and the tests for what you touched:
 
 ```bash
 make fix
@@ -61,9 +60,15 @@ The skills I use are in `.claude/skills/`. Claude Code picks them up on its own.
 /execute-issue https://github.com/lbedner/aegis-stack/issues/1234
 ```
 
-Using a different agent? They're plain Markdown, so point it at that folder and at `CLAUDE.md`.
+Using Codex or another agent? The rules are in `AGENTS.md`, and the same skills are in `.agents/skills/`. If yours doesn't pick them up, tell it to read `AGENTS.md` first.
 
-Either way, tell it to skip what `CLAUDE.md` says about a live `my-app`. That's my machine, not yours.
+Before you open the pull request, have it do a dry run:
+
+```
+/dry
+```
+
+Agents love writing a helper that's already three folders away. This one reads your change, finds what's there twice, and fixes it. `/execute-issue` does it for you. Not using Claude Code? Say "follow `.claude/skills/dry/SKILL.md`".
 
 Read what it wrote before you open the pull request. You don't have to be an expert, but if I ask a question, a person should answer.
 
@@ -71,9 +76,12 @@ Read what it wrote before you open the pull request. You don't have to be an exp
 
 - One issue per pull request, with `Fixes #1234` in the description
 - A few lines on what changed and how you tested it
+- Under "Changelog", one line on what someone using Aegis will notice, or "none". It goes into `CHANGELOG.md` at the next release, so leave that file alone and it can't conflict with anyone else's.
 - If something didn't work or you're not sure, say so. That's helpful, not a problem.
 
 If it's your first one, GitHub waits for me to approve the checks, so nothing will happen right away. That's normal.
+
+CI also lists any function you added that's a copy of one we have. It's a heads-up and never blocks you.
 
 One of the checks is called Illiana. She reads your change against the rules every generated app follows. She can't comment on a pull request from a fork, so if she's red, open the check to see what she found.
 
@@ -84,7 +92,7 @@ I may push a small fix onto your branch instead of asking for another round. You
 Passing checks aren't enough for these:
 
 - The checks themselves: CI workflows, baselines, and the tests that guard the rest
-- Scripts, and what an agent reads: `.claude/` and `CLAUDE.md`
+- Scripts, and what an agent reads: `.claude/`, `AGENTS.md` and `CLAUDE.md`
 - Code that decides who gets in and what they can see: sign-in, admins, and what an outside agent can reach
 - Code that holds keys, moves money, sends messages, or deploys
 - New dependencies

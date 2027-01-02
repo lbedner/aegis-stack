@@ -35,7 +35,7 @@ from app.services.ai.models import (
 )
 from app.services.shared.deps import get_optional_owner_user_id
 from tests._pages import LANDING
-from tests.web.dom import none, one, select
+from tests.web.dom import none, one, select, text, triggers
 
 MOUNT = ChatSurface(path="/chat", user="", surface="metrics", agent_slug="illiana")
 
@@ -321,16 +321,12 @@ async def test_two_users_reading_aloud_at_once_keep_their_own_voice(
     monkeypatch.setattr(
         "app.services.ai.domains.voice.tts.service.get_tts_provider", fake_provider
     )
-    monkeypatch.setattr(
-        TTSService, "_record_usage", lambda *_, **__: asyncio.sleep(0)
-    )
+    monkeypatch.setattr(TTSService, "_record_usage", lambda *_, **__: asyncio.sleep(0))
     monkeypatch.setattr(app_settings, "AI_USER_VOICES", ["Nova", "Kore"])
     monkeypatch.setattr(app_settings, "TTS_VOICE", "alloy")
 
     async def bound(request: Request) -> ChatSurface:
-        return replace(
-            MOUNT, user=request.headers["x-user"], operator_controls=False
-        )
+        return replace(MOUNT, user=request.headers["x-user"], operator_controls=False)
 
     async def owner(request: Request) -> int:
         return int(request.headers["x-user"])
@@ -623,3 +619,272 @@ def test_every_link_on_a_mount_leads_back_to_it(
     form = one(client.get("/chat/drawer").text, "form[hx-post]")
     assert form.get("hx-post") == "/chat/turns"
     assert client.get("/chat/messages/mine/a1/agent").status_code == 404
+
+
+def test_without_a_catalog_nobody_has_a_model_chip_or_routes(
+    turns: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if chat_surface.PERSISTED:
+        pytest.skip("memory-backend stacks have no catalog")
+    monkeypatch.setattr(settings, "AI_USER_MODELS", ["llama3"])
+    client = _mounted(replace(MOUNT, user="7", operator_controls=False))
+    client.app.dependency_overrides[get_optional_owner_user_id] = lambda: 7  # type: ignore[attr-defined]
+
+    none(client.get("/chat/drawer").text, "#chat-model")
+    assert client.get("/chat/models/chip").status_code == 404
+    assert client.get("/chat/models").status_code == 404
+    assert client.post("/chat/models", data={"model_id": "llama3"}).status_code == 404
+
+
+@pytest.mark.skipif(not chat_surface.PERSISTED, reason="the picker reads the catalog")
+class TestUserModelPicker:
+    """A signed-in non-guest user on a non-operator mount picks from
+    ``AI_USER_MODELS`` when non-empty; an operator on the same mount keeps
+    the install-wide picker; guests and empty allowlists see none."""
+
+    @pytest.fixture(autouse=True)
+    async def setup(
+        self,
+        async_db_session: Any,
+        turns: list[dict[str, Any]],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from app.components.web_frontend import chat_models as models
+        from app.services.ai.domains.chat.agent_loader import invalidate_agent_cache
+        from app.services.ai.domains.llm import llm_service
+        from app.services.ai.models import AIProvider
+        from tests._session import opens
+        from tests.services.ai._catalog import listed
+
+        invalidate_agent_cache()
+        monkeypatch.setattr("app.core.db.get_async_session", opens(async_db_session))
+
+        await listed(async_db_session, "llama3", "ollama")
+        await listed(async_db_session, "claude-x", "anthropic")
+        await listed(async_db_session, "extra-model", "openai")
+        await listed(async_db_session, "unkeyed-model", "groq")
+
+        async def usable_providers(_settings: Any) -> list[str]:
+            return [
+                AIProvider.OLLAMA.value,
+                AIProvider.ANTHROPIC.value,
+                AIProvider.OPENAI.value,
+            ]
+
+        async def catalog(mode: str | None = "chat") -> list[dict[str, Any]]:
+            return [
+                {
+                    "model_id": "llama3",
+                    "title": "Llama 3",
+                    "vendor": "Ollama",
+                    "context_window": 8192,
+                },
+                {
+                    "model_id": "claude-x",
+                    "title": "Claude X",
+                    "vendor": "Anthropic",
+                    "context_window": 200000,
+                    "input_price": 3.0,
+                    "output_price": 15.0,
+                },
+                {
+                    "model_id": "extra-model",
+                    "title": "Extra Model",
+                    "vendor": "OpenAI",
+                    "context_window": 128000,
+                    "input_price": 1.0,
+                    "output_price": 2.0,
+                },
+            ]
+
+        async def running() -> str:
+            return "llama3"
+
+        async def recent() -> list[str]:
+            return ["extra-model"]
+
+        async def icons(listed_models: list[dict[str, Any]]) -> dict[str, str]:
+            vendors = {m.get("vendor") for m in listed_models}
+            return {"Anthropic": "/icons/Anthropic"} if "Anthropic" in vendors else {}
+
+        monkeypatch.setattr(llm_service, "usable_providers", usable_providers)
+        monkeypatch.setattr(models, "catalog", catalog)
+        monkeypatch.setattr(models, "running_model", running)
+        monkeypatch.setattr(models, "recent_ids", recent)
+        monkeypatch.setattr(models, "vendor_icons", icons)
+        monkeypatch.setattr(
+            settings, "AI_USER_MODELS", ["llama3", "claude-x", "unkeyed-model"]
+        )
+
+    def _bound_app(self) -> FastAPI:
+        async def bind_request(request: Request) -> ChatSurface:
+            return replace(
+                MOUNT,
+                user=request.headers["x-user"],
+                operator_controls=request.headers.get("x-operator") == "yes",
+            )
+
+        async def owner(request: Request) -> int | None:
+            raw = request.headers.get("x-owner")
+            return int(raw) if raw is not None else None
+
+        app = FastAPI()
+        app.include_router(
+            chat_router(
+                replace(MOUNT, operator_controls=False, bind=bind_request), allow
+            )
+        )
+        app.dependency_overrides[get_optional_owner_user_id] = owner
+        return app
+
+    def test_chip_and_dialog_for_a_user_without_and_with_agent_pin(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from app.services.ai.domains.chat import agent_loader
+
+        client = TestClient(self._bound_app(), headers={"x-user": "7", "x-owner": "7"})
+
+        loader = one(client.get("/chat/drawer").text, "#chat-model")
+        assert loader.get("hx-get") == "/chat/models/chip"
+        assert loader.get("hx-target") == "this"
+
+        chip = one(client.get("/chat/models/chip").text, "#chat-model")
+        assert text(one(chip, "[data-model]")) == "llama3"
+        assert "whole app" not in (chip.get("title") or "").lower()
+        assert "active model" not in (chip.get("title") or "").lower()
+
+        picker = client.get("/chat/models").text
+        one(picker, "#model-picker")
+        assert "whole app" not in text(one(picker, "#model-picker h2 + p")).lower()
+        none(picker, "[data-recent]")
+
+        rows = [b.get("data-model-id") for b in select(picker, "[data-model-id]")]
+        assert rows[0] == ""
+        assert text(one(picker, '[data-model-id=""]')) == "Default llama3"
+        assert set(rows[1:]) == {"llama3", "claude-x"}
+        assert "extra-model" not in rows
+        assert "unkeyed-model" not in rows
+        assert "$" not in picker and "Free" not in picker
+        assert [b.get("data-model-id") for b in select(picker, "[aria-current]")] == [
+            ""
+        ]
+
+        # Search uses the same mechanism over the allowed models only.
+        searched = client.get("/chat/models", params={"q": "claude"}).text
+        assert [
+            b.get("data-model-id") for b in select(searched, "[data-model-id]")
+        ] == ["claude-x"]
+        assert (
+            "No models match." in client.get("/chat/models", params={"q": "extra"}).text
+        )
+
+        # Without a user choice, an agent's pinned model answers them and leads chip.
+        async def pinned_agent(slug: str = "assistant", *, session: Any = None) -> Any:
+            return SimpleNamespace(slug=slug, name="Illiana", model_id="claude-x")
+
+        monkeypatch.setattr(agent_loader, "resolve_agent", pinned_agent)
+        chip = one(client.get("/chat/models/chip").text, "#chat-model")
+        assert text(one(chip, "[data-model]")) == "claude-x"
+        picker = client.get("/chat/models").text
+        assert "claude-x" in text(one(picker, '[data-model-id=""]'))
+
+    def test_picking_default_and_refusal_are_isolated_per_user(self) -> None:
+        app = self._bound_app()
+        user7 = TestClient(app, headers={"x-user": "7", "x-owner": "7"})
+        user8 = TestClient(app, headers={"x-user": "8", "x-owner": "8"})
+
+        picked = user7.post("/chat/models", data={"model_id": "claude-x"})
+        assert picked.status_code == 200
+        chip = one(picked.text, "#chat-model")
+        assert chip.get("hx-swap-oob") == "true"
+        assert text(one(chip, "[data-model]")) == "claude-x"
+        assert "active model" not in (chip.get("title") or "").lower()
+        assert [
+            b.get("data-model-id") for b in select(picked.text, "[aria-current]")
+        ] == ["claude-x"]
+
+        # Another user's chip and dialog are untouched.
+        other_chip = one(user8.get("/chat/models/chip").text, "#chat-model")
+        assert text(one(other_chip, "[data-model]")) == "llama3"
+        assert [
+            b.get("data-model-id")
+            for b in select(user8.get("/chat/models").text, "[aria-current]")
+        ] == [""]
+
+        # Refused pick explains why in a toast and keeps user 7's choice.
+        refused = user7.post("/chat/models", data={"model_id": "extra-model"})
+        toast = triggers(refused)["toast"]
+        assert toast["tone"] == "error" and "on offer" in toast["text"]
+        assert (
+            text(one(user7.get("/chat/models/chip").text, "#chat-model [data-model]"))
+            == "claude-x"
+        )
+
+        # Default removes user 7's choice.
+        reset = user7.post("/chat/models", data={"model_id": ""})
+        assert reset.status_code == 200
+        chip = one(reset.text, "#chat-model")
+        assert text(one(chip, "[data-model]")) == "llama3"
+        assert [
+            b.get("data-model-id") for b in select(reset.text, "[aria-current]")
+        ] == [""]
+
+    def test_request_dispatch_for_operator_guest_and_empty_allowlist(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from app.components.web_frontend import chat_models as models
+
+        switched: list[str] = []
+
+        async def switch(model_id: str) -> str | None:
+            switched.append(model_id)
+            return None
+
+        monkeypatch.setattr(models, "switch", switch)
+        app = self._bound_app()
+
+        # Operator on the same mount gets the full install picker even with empty list.
+        operator = TestClient(
+            app, headers={"x-user": "1", "x-owner": "1", "x-operator": "yes"}
+        )
+        guest = TestClient(app, headers={"x-user": "guest:abc", "x-owner": "7"})
+        anon = TestClient(app, headers={"x-user": "7"})
+        user7 = TestClient(app, headers={"x-user": "7", "x-owner": "7"})
+
+        one(operator.get("/chat/drawer").text, "#chat-model")
+        op_picker = operator.get("/chat/models").text
+        one(op_picker, "[data-recent]")
+        assert "whole app" in text(one(op_picker, "#model-picker h2 + p")).lower()
+        assert "$" in op_picker
+        assert "" not in [
+            b.get("data-model-id") for b in select(op_picker, "[data-model-id]")
+        ]
+        assert (
+            operator.post("/chat/models", data={"model_id": "extra-model"}).status_code
+            == 200
+        )
+        assert switched == ["extra-model"]
+
+        # Guest and anonymous have no chip and get 404 on all three routes.
+        for no_choice in (guest, anon):
+            none(no_choice.get("/chat/drawer").text, "#chat-model")
+            assert no_choice.get("/chat/models/chip").status_code == 404
+            assert no_choice.get("/chat/models").status_code == 404
+            assert (
+                no_choice.post(
+                    "/chat/models", data={"model_id": "claude-x"}
+                ).status_code
+                == 404
+            )
+
+        assert user7.get("/chat/models").status_code == 200
+
+        # Empty allowlist removes the user's chip and routes, while operator keeps theirs.
+        monkeypatch.setattr(settings, "AI_USER_MODELS", [])
+        none(user7.get("/chat/drawer").text, "#chat-model")
+        assert user7.get("/chat/models/chip").status_code == 404
+        assert user7.get("/chat/models").status_code == 404
+        assert (
+            user7.post("/chat/models", data={"model_id": "claude-x"}).status_code == 404
+        )
+        assert operator.get("/chat/models").status_code == 200

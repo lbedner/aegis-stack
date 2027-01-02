@@ -9,6 +9,12 @@
 
 ### Added
 
+- **An app's own users see the model chip in chat when `AI_USER_MODELS` is set.**
+  Signed-in non-guest users on a chat mount without operator controls get a
+  model chip (naming their choice, or the agent's/install's model) and a dialog
+  listing only callable models from `AI_USER_MODELS` without prices or
+  install-wide recents, led by `Default` to clear their choice; guests and
+  empty allowlists see none (#2726).
 - **`my-app rag eval` scores a collection on the questions it should answer.**
   `rag-questions.yaml` holds the questions, by collection, and the files that
   answer each. The command asks them through the search the CLI already uses, and
@@ -17,6 +23,9 @@
 ### Fixed
 
 - **`ai evals list` and `ai evals show` print notes, errors and names as written.** A note or case error holding square brackets, such as `[low]` or `[/dim]`, is escaped before it goes into the table, so it is no longer dropped or made `ai evals list` fail (#2857).
+- **`aegis add worker` no longer warns `Template not found for: app/services/load_test.py`.** Legacy generated-only paths now live in `LEGACY_GENERATED_ONLY_FILES` in `aegis/core/components.py`, which `ManualUpdater.add_component` skips during adds and `tests/core/test_file_mapping_derivation.py` reads directly, while `aegis remove worker` still deletes `app/services/load_test.py` from older projects (#2943).
+- **Saving a blog post in Overseer keeps multi-word tags intact.** `parse_tags` in `overseer_blog.py` now splits the editor's Tags field only on commas instead of spaces, matching how `tag_text` formats existing tags (#2808).
+- **The generated README's Configuration section covers every env group, not just the database.** `fill_readme` in `aegis/core/catalog_docs.py` now reads the project's `.env.example` `# ====` headings and prints one line per env group of the installed specs — set variables first, then the commented-out ones marked optional — and the hand-typed database variables are gone from `README.md.jinja` (#2692).
 - **Overseer's Redis page names the keys background jobs and API load tests write.** `job_store.py` and the API load test's `store.py` now declare their key families (`jobs:*`, `api_load_test:results:*`, `api_load_test:recent`) and are listed in `OWNERS`, so those keys no longer show as unclaimed (#2631).
 - **A hearing server with no model ready is no longer offered for a call.** `cannot_run` now reads the hearing server via `hearing_server.read`, reporting when it is downloading its first model or holds no models while keeping servers that answer without a model list runnable (#2668).
 - **`aegis update` no longer deletes plugin or custom Alembic revisions when no built-in service needs migrations.** `cleanup_components` now preserves `alembic/`, the migration tools, and the `add-model-and-migration` skill whenever `alembic/versions/` contains revision files, and template update renders keep those files so migration tools continue receiving updates (#2784).

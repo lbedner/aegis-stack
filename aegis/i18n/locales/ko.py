@@ -511,8 +511,8 @@ MESSAGES: dict[str, str] = {
     "add_service.ai_set_provider": (
         "   1. .env에 {env_var} 설정 (openai, anthropic, google, groq)"
     ),
-    "add_service.ai_set_api_key": "   2. 제공자 API 키 설정 ({env_var} 등)",
-    "add_service.ai_test_cli": "   3. CLI로 테스트: {cmd}",
+    "add_service.ai_set_api_key": "   {step}. 제공자 API 키 설정 ({env_var} 등)",
+    "add_service.ai_test_cli": "   {step}. CLI로 테스트: {cmd}",
     # ── Remove-service command ─────────────────────────────────────────
     "remove_service.title": "Aegis Stack - 서비스 제거",
     "remove_service.project": "프로젝트: {path}",

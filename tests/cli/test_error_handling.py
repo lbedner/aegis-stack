@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from aegis.constants import ComponentNames
+from aegis.constants import AnswerKeys, ComponentNames
+from aegis.core import copier_manager
 from aegis.core.components import COMPONENTS
 
 from .conftest import GenerationCalls
@@ -83,12 +84,13 @@ def test_what_is_let_pass(
     assert asked.components == ["backend", "frontend", *built]
 
 
+@pytest.mark.parametrize(("name", "slug"), [("demo", "demo"), ("demo_app", "demo-app")])
 def test_a_directory_that_exists_is_left_alone(
-    tmp_path: Path, init_without_generation: GenerationCalls
+    name: str, slug: str, tmp_path: Path, init_without_generation: GenerationCalls
 ) -> None:
-    project = tmp_path / "demo"
+    project = tmp_path / slug
     project.mkdir()
-    result = run_aegis_init("demo", output_dir=tmp_path, force=False)
+    result = run_aegis_init(name, output_dir=tmp_path, force=False)
 
     assert result.returncode == 1
     assert strip_ansi_codes(result.stderr).splitlines() == [
@@ -97,6 +99,47 @@ def test_a_directory_that_exists_is_left_alone(
     ]
     assert project.is_dir()
     assert init_without_generation == []
+
+
+def test_location_names_the_generated_folder(
+    tmp_path: Path, init_without_generation: GenerationCalls
+) -> None:
+    result = run_aegis_init("Demo_App", output_dir=tmp_path, force=False)
+
+    assert result.returncode == 0
+    assert (
+        f"Location: {tmp_path.resolve() / 'demo-app'}"
+        in strip_ansi_codes(result.stdout).splitlines()
+    )
+    [(asked, _)] = init_without_generation
+    assert asked.project_name == "Demo_App"
+
+
+def test_force_replaces_only_the_generated_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        copier_manager, "run_post_generation_tasks", lambda *a, **kw: None
+    )
+    project = tmp_path / "demo-app"
+    project.mkdir()
+    stale_file = project / "stale.txt"
+    stale_file.touch()
+    unrelated = tmp_path / "demo_app"
+    unrelated.mkdir()
+    unrelated_file = unrelated / "keep.txt"
+    unrelated_file.write_text("keep me", encoding="utf-8")
+
+    result = run_aegis_init("demo_app", output_dir=tmp_path, force=True, dev=True)
+
+    assert result.success, f"{result.stdout}\n{result.stderr}"
+    assert (
+        f"Removing existing directory: {project}"
+        in strip_ansi_codes(result.stdout).splitlines()
+    )
+    assert not stale_file.exists()
+    assert (project / AnswerKeys.ANSWERS_FILENAME).is_file()
+    assert unrelated_file.read_text(encoding="utf-8") == "keep me"
 
 
 def test_help_names_the_commands_and_the_components() -> None:

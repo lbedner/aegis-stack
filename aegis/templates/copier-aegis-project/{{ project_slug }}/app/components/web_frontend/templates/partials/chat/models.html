@@ -21,7 +21,8 @@
 {% if chip_only %}{{ model_chip(chip, path) }}{% else %}
 {% if chip_oob %}{{ model_chip(chip, picker.path, oob=True) }}{% endif %}
 <div id="model-picker">
-  {{ dialog_title("Models", "What the assistant writes with, for the whole app. A pick takes effect on the next message.") }}
+  {% set subtitle = "What the assistant writes with for you. A pick saves for you alone and takes effect on the next message." if picker.own else "What the assistant writes with, for the whole app. A pick takes effect on the next message." %}
+  {{ dialog_title("Models", subtitle) }}
   {{ model_search(picker.path, "model-list", picker.query) }}
   <div id="model-list" class="mt-3 h-[60vh] overflow-y-auto divide-y divide-aegis-border/60" data-models>
     {% if picker.empty %}

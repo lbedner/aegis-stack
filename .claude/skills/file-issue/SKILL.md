@@ -63,7 +63,9 @@ filing by hand; a change to the sections here is made there too.
      not in each", "one helper should cover both, not a second copy". This is
      how a contributor learns the standard without reading it.
    - The test that proves it ("a test that the default targets follow it").
-   - The changelog entry and any docs line, by name.
+   - The changelog line, in these words: "A line under "Changelog" in the
+     pull request's description." (`CHANGELOG.md` itself is written at the
+     release), or "No changelog line is needed." Any docs line, by name.
 
 6. **Say what was verified and what was not.** "Confirmed by calling
    `resolve_service_dependencies` directly, not through the CLI end to end."

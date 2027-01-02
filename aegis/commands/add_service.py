@@ -58,6 +58,44 @@ from ..core.version_compatibility import validate_version_compatibility
 from ..i18n import lazy_t, t
 from .add_service_finish import finish_add
 
+_PROVIDER_API_KEY_ENV_VARS: dict[str, str] = {
+    AIProviders.OPENAI: "OPENAI_API_KEY",
+    AIProviders.ANTHROPIC: "ANTHROPIC_API_KEY",
+    AIProviders.GOOGLE: "GOOGLE_API_KEY",
+    AIProviders.GROQ: "GROQ_API_KEY",
+    AIProviders.MISTRAL: "MISTRAL_API_KEY",
+    AIProviders.COHERE: "COHERE_API_KEY",
+}
+
+
+def _print_ai_setup(project_slug: str, providers: list[str]) -> None:
+    """Print numbered AI setup steps tailored to the selected providers."""
+    brand.accent(f"\n{t('add_service.ai_setup')}", bold=True)
+    step = 1
+    if not providers:
+        typer.echo(
+            t(
+                "add_service.ai_set_provider",
+                env_var=typer.style("AI_PROVIDER", bold=True),
+            )
+        )
+        step += 1
+        key_vars = ["OPENAI_API_KEY"]
+    else:
+        key_vars = list(
+            dict.fromkeys(
+                _PROVIDER_API_KEY_ENV_VARS[p]
+                for p in providers
+                if p in _PROVIDER_API_KEY_ENV_VARS
+            )
+        )
+    if key_vars:
+        env_var = typer.style(", ".join(key_vars), bold=True)
+        typer.echo(t("add_service.ai_set_api_key", step=step, env_var=env_var))
+        step += 1
+    cmd = typer.style(f"{project_slug} ai chat", bold=True)
+    typer.echo(t("add_service.ai_test_cli", step=step, cmd=cmd))
+
 
 def _translated_component_desc(name: str, fallback: str) -> str:
     """Get translated description for a component, with fallback."""
@@ -389,10 +427,9 @@ def add_service_command(
     if missing_components:
         brand.warn(f"\n{t('add_service.required_components')}")
         for component in missing_components:
-            if component in COMPONENTS:
-                desc = _translated_component_desc(
-                    component, COMPONENTS[component].description
-                )
+            base = extract_base_component_name(component)
+            if base in COMPONENTS:
+                desc = _translated_component_desc(base, COMPONENTS[base].description)
                 typer.echo(f"   • {component}: {desc}")
 
     if enabled_components:
@@ -646,21 +683,13 @@ def add_service_command(
 
         if AnswerKeys.SERVICE_AI in base_services:
             project_slug = existing_answers.get(AnswerKeys.PROJECT_SLUG, "my-project")
-            brand.accent(f"\n{t('add_service.ai_setup')}", bold=True)
-            typer.echo(
-                t(
-                    "add_service.ai_set_provider",
-                    env_var=typer.style("AI_PROVIDER", bold=True),
-                )
+            raw_providers = ai_config.get("providers")
+            chosen_providers = (
+                [str(p).lower() for p in raw_providers if p]
+                if isinstance(raw_providers, list)
+                else []
             )
-            typer.echo(
-                t(
-                    "add_service.ai_set_api_key",
-                    env_var=typer.style("OPENAI_API_KEY", bold=True),
-                )
-            )
-            cmd = typer.style(f"{project_slug} ai chat", bold=True)
-            typer.echo(t("add_service.ai_test_cli", cmd=cmd))
+            _print_ai_setup(project_slug, chosen_providers)
 
         succeeded = True
     except typer.Exit:

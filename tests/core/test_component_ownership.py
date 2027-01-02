@@ -42,6 +42,7 @@ SHARED = {
     "app/core/config.py",
     "app/components/backend/api/deps.py",
     "app/components/backend/api/routing.py",
+    "AGENTS.md",
     "CLAUDE.md",
     "README.md",
     "Dockerfile",

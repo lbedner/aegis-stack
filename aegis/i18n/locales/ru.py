@@ -514,8 +514,8 @@ MESSAGES: dict[str, str] = {
     "add_service.ai_set_provider": (
         "   1. Укажите {env_var} в .env (openai, anthropic, google, groq)"
     ),
-    "add_service.ai_set_api_key": "   2. Укажите API-ключ провайдера ({env_var} и т.д.)",
-    "add_service.ai_test_cli": "   3. Проверка через CLI: {cmd}",
+    "add_service.ai_set_api_key": "   {step}. Укажите API-ключ провайдера ({env_var} и т.д.)",
+    "add_service.ai_test_cli": "   {step}. Проверка через CLI: {cmd}",
     # ── Команда remove-service ─────────────────────────────────────────
     "remove_service.title": "Aegis Stack — Удаление сервисов",
     "remove_service.project": "Проект: {path}",

@@ -12,7 +12,7 @@ from aegis.core.component_files import (
     get_component_files,
     get_template_path,
 )
-from aegis.core.components import COMPONENTS
+from aegis.core.components import COMPONENTS, LEGACY_GENERATED_ONLY_FILES
 from aegis.core.self_ontology import (
     SCHEMA_VERSION,
     Edge,
@@ -24,13 +24,12 @@ from aegis.core.self_ontology import (
     node_id,
 )
 from aegis.core.services import SERVICES
-from tests.core.test_file_mapping_derivation import _LEGACY_GENERATED_ONLY
 
 
 def _claimed(name: str) -> set[str]:
     """The files spec ``name`` says it ships, less those only older projects have."""
     files = get_component_files(name, full=True)
-    return {p.replace("\\", "/") for p in files} - _LEGACY_GENERATED_ONLY
+    return {p.replace("\\", "/") for p in files} - LEGACY_GENERATED_ONLY_FILES
 
 
 def test_models_are_frozen_and_forbid_unknown_fields() -> None:

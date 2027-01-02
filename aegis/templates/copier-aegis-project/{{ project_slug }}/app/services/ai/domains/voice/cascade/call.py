@@ -4,8 +4,9 @@ profile's own STT and TTS; each call on it a ``connection``."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import replace
 import re
 from typing import Any
@@ -20,6 +21,7 @@ from pydantic_ai.models import Model, ModelRequestParameters
 from pydantic_ai.realtime import RealtimeModel
 from pydantic_ai.realtime.profiles import RealtimeModelProfile
 
+from app.core import speech_server
 from app.services.ai.models.provider_names import LOCAL_PROVIDERS
 from app.services.ai.models.providers import AIProvider
 
@@ -35,6 +37,8 @@ SYSTEM = "cascade"
 
 # What the call hears in (Silero and Smart Turn's rate).
 INPUT_RATE = turns.RATE
+# How long one spoken turn waits to be heard before counting as an outage.
+HEAR_SECONDS = 30.0
 
 Hear = Callable[[bytes], Awaitable[str]]
 
@@ -169,11 +173,22 @@ async def for_call(
             format=AudioFormat.WAV,
             sample_rate=INPUT_RATE,
         )
-        return (await ai.stt.transcribe(audio, user_id=user_id)).text
+        async with asyncio.timeout(HEAR_SECONDS):
+            return (await ai.stt.transcribe(audio, user_id=user_id)).text
 
-    def say(sentence: str) -> AsyncIterator[bytes]:
+    async def say(sentence: str) -> AsyncIterator[bytes]:
         line = SpeechRequest(text=sentence, format=AudioFormat.WAV)
-        return pcm_at(OUTPUT_RATE, (tts or ai.tts).synthesize_stream(line, user_id))
+        async with aclosing(
+            pcm_at(OUTPUT_RATE, (tts or ai.tts).synthesize_stream(line, user_id))
+        ) as pieces:
+            try:
+                async with asyncio.timeout(speech_server.SAY_SECONDS):
+                    first = await anext(pieces)
+            except StopAsyncIteration:
+                return
+            yield first
+            async for piece in pieces:
+                yield piece
 
     return CascadeRealtimeModel(
         brain,

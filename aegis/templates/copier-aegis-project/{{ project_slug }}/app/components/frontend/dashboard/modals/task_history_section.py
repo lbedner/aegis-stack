@@ -38,6 +38,9 @@ COL_WIDTH_DURATION = 80
 COL_WIDTH_ENQUEUED = 150
 COL_WIDTH_STATUS = 80
 
+# The most rows the history API answers in one request
+API_MAX_LIMIT = 200
+
 # Status filter options: (label, api_value, color)
 _STATUS_FILTER_OPTIONS: list[FilterOption] = [
     ("All", "all", Theme.Colors.PRIMARY),
@@ -192,7 +195,8 @@ class TaskHistorySection(PaginatedHistorySection):
         queue = self.filters["queue"].value
 
         if queue == "all":
-            # Fetch from all queues and merge, newest first.
+            # Read each queue up to this page's end, merge newest first, then
+            # cut the page out: any queue may own any row before it.
             all_tasks: list[dict[str, Any]] = []
             total = 0
             try:
@@ -201,13 +205,24 @@ class TaskHistorySection(PaginatedHistorySection):
                 queues = get_available_queues()
             except Exception:
                 queues = []
+            end = offset + limit
             for q in queues:
-                data = await api.get(f"/api/v1/tasks/history/{q}", params=params)
-                if isinstance(data, dict):
-                    all_tasks.extend(data.get("tasks", []))
-                    total += data.get("total", 0)
+                for start in range(0, end, API_MAX_LIMIT):
+                    size = min(API_MAX_LIMIT, end - start)
+                    data = await api.get(
+                        f"/api/v1/tasks/history/{q}",
+                        params={**params, "offset": start, "limit": size},
+                    )
+                    if not isinstance(data, dict):
+                        break
+                    tasks = data.get("tasks", [])
+                    all_tasks.extend(tasks)
+                    if start == 0:
+                        total += data.get("total", 0)
+                    if len(tasks) < size:
+                        break
             all_tasks.sort(key=lambda t: t.get("enqueued_at", ""), reverse=True)
-            return all_tasks[:limit], total
+            return all_tasks[offset:end], total
 
         data = await api.get(f"/api/v1/tasks/history/{queue}", params=params)
         if isinstance(data, dict):

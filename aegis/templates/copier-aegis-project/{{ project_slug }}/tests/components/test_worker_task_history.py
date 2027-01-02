@@ -10,6 +10,9 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.components.backend.api import task_history as history_api
+from app.components.frontend.dashboard.modals.task_history_section import (
+    TaskHistorySection,
+)
 from app.components.worker.task_history import (
     clear_queue_history,
     get_queue_stats,
@@ -232,3 +235,44 @@ def test_task_history_accepts_pagination_within_limits(
     response = client.get(f"/api/v1/tasks/history/system{query}")
     assert response.status_code == 200
     assert response.json()["total"] == 0
+
+
+@pytest.mark.parametrize("page_size", [10, 150])
+async def test_all_queues_pages_show_every_task_once(
+    monkeypatch: pytest.MonkeyPatch, page_size: int
+) -> None:
+    """Page two of "All" started each queue further down, so the rows page
+    one had dropped were never shown. The API takes at most 200 a request."""
+    queues = {
+        name: [
+            {"job_id": f"{name}-{i}", "enqueued_at": f"{i:04d}-{name}"}
+            for i in reversed(range(size))
+        ]
+        for name, size in (("load_test", 450), ("system", 20))
+    }
+
+    async def get(url: str, params: dict[str, Any]) -> dict[str, Any]:
+        assert params["limit"] <= 200
+        tasks = queues[url.rsplit("/", 1)[-1]]
+        page = tasks[params["offset"] : params["offset"] + params["limit"]]
+        return {"tasks": page, "total": len(tasks)}
+
+    monkeypatch.setattr("app.core.config.get_available_queues", lambda: list(queues))
+    section = SimpleNamespace(
+        filters={
+            "status": SimpleNamespace(value="all"),
+            "queue": SimpleNamespace(value="all"),
+        },
+        api_client=lambda: SimpleNamespace(get=get),
+    )
+
+    seen: list[str] = []
+    for offset in range(0, 470, page_size):
+        rows, total = await TaskHistorySection.fetch(section, offset, page_size)
+        assert total == 470
+        assert len(rows) == min(page_size, 470 - offset)
+        seen += [row["job_id"] for row in rows]
+
+    every = [task for tasks in queues.values() for task in tasks]
+    every.sort(key=lambda task: task["enqueued_at"], reverse=True)
+    assert seen == [task["job_id"] for task in every]

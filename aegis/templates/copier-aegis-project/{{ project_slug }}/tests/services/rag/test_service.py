@@ -102,6 +102,54 @@ async def test_a_folder_is_indexed_searched_and_deleted(
     assert await rag_service.list_collections() == []
 
 
+async def test_a_missing_path_keeps_the_index(
+    rag_service: RAGService, sample_codebase: Path
+) -> None:
+    await rag_service.refresh_index(sample_codebase, "code")
+
+    with pytest.raises(LoaderError):
+        await rag_service.refresh_index(sample_codebase / "typo", "code")
+
+    results = await rag_service.search("calculate the sum of numbers", "code")
+    assert {hit.metadata["file_name"] for hit in results} == {"main.py", "README.md"}
+
+
+async def test_no_matching_files_reports_the_existing_count(
+    rag_service: RAGService, sample_codebase: Path
+) -> None:
+    original = await rag_service.refresh_index(sample_codebase, "code")
+
+    stats = await rag_service.refresh_index(
+        sample_codebase, "code", extensions=[".nope"]
+    )
+
+    assert stats.documents_added == 0
+    assert stats.total_documents == original.total_documents > 0
+    assert await rag_service.list_collections() == ["code"]
+
+
+async def test_no_matching_files_does_not_create_a_collection(
+    rag_service: RAGService, sample_codebase: Path
+) -> None:
+    stats = await rag_service.refresh_index(
+        sample_codebase, "code", extensions=[".nope"]
+    )
+
+    assert stats.documents_added == stats.total_documents == 0
+    assert await rag_service.list_collections() == []
+
+
+async def test_a_valid_refresh_replaces_the_previous_files(
+    rag_service: RAGService, sample_codebase: Path
+) -> None:
+    await rag_service.refresh_index(sample_codebase, "code", extensions=[".py"])
+
+    await rag_service.refresh_index(sample_codebase, "code", extensions=[".md"])
+
+    results = await rag_service.search("calculator", "code")
+    assert {hit.metadata["file_name"] for hit in results} == {"README.md"}
+
+
 def test_the_status_is_how_it_is_set_up(rag_service: RAGService) -> None:
     status = rag_service.get_service_status()
 

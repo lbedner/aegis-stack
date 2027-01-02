@@ -28,7 +28,7 @@ Only the meeting's owner, unless the agent's **Answers anyone** switch is on (Ov
 
 - **Short by default.** One sentence, with the count, name or time behind it. Ask for more and she goes as deep as you ask.
 - **Live** where the stack has a live voice engine: you hear her as she makes the answer. Otherwise she answers in a chat turn and the bot says it a sentence at a time.
-- **Her card**: see [Its card and its voice](bot.md#its-card-and-its-voice).
+- **Her card**: when she draws a card, she says the one figure that answers the question aloud and leaves the rest of the card unsaid. See [Its card and its voice](bot.md#its-card-and-its-voice).
 - **The chat** gets every answer too.
 - **Earlier meetings** she reads back with one tool, `meetings`: asked nothing, every series' headline and the latest meetings; a series in full (what keeps coming up, what is settled and still open); a meeting in full (its notes and every line said); or a search of the words said. A **Meetings** [context module](../ai/context-modules.md) tells her how to read them; edit it in Overseer > AI > Memory.
 

@@ -138,43 +138,6 @@ docker compose --profile prod up
 
 ## Configuration
 
-### Database Settings
-{%- if database_engine == "postgres" %}
-{%- if postgres_provider == "neon" %}
-
-This project uses Neon serverless Postgres. Development runs a local `postgres:16` container; production points at Neon's cloud (no database container).
-
-```bash
-# Development (.env): local container
-DATABASE_URL=postgresql://postgres:postgres@postgres:5432/{{ project_slug }}
-
-# Production (.env.deploy): Neon cloud. Runtime uses the pooled endpoint;
-# migrations use the direct (unpooled) endpoint.
-# DATABASE_URL=postgresql://user:pass@ep-xxxx-pooler.region.aws.neon.tech/dbname
-# DATABASE_URL_UNPOOLED=postgresql://user:pass@ep-xxxx.region.aws.neon.tech/dbname
-DATABASE_ENGINE_ECHO=false                  # Enable SQL query logging
-```
-{%- else %}
-
-The database component uses PostgreSQL with the following default configuration:
-
-```bash
-# Environment variables (add to .env file)
-DATABASE_URL=postgresql://postgres:postgres@postgres:5432/{{ project_slug }}
-DATABASE_ENGINE_ECHO=false                  # Enable SQL query logging
-```
-{%- endif %}
-{%- else %}
-
-The database component uses SQLite with the following default configuration:
-
-```bash
-# Environment variables (add to .env file)
-DATABASE_URL=sqlite:///data/app.db          # Database file location
-DATABASE_ENGINE_ECHO=false                  # Enable SQL query logging
-```
-{%- endif %}
-
 ### Database Usage
 
 ```python

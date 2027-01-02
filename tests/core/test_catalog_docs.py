@@ -16,7 +16,7 @@ from aegis.constants import STOCK_DESCRIPTION
 from aegis.core import catalog_docs
 from aegis.core.components import COMPONENTS
 from aegis.core.services import SERVICES
-from tests.core._templates import APP
+from tests.core._templates import APP, PROJECT
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -351,3 +351,104 @@ def test_project_tree_skips_gitignored_folders(tmp_path: Path) -> None:
     assert "app/" in tree
     for ignored in ("data/", "node_modules/", "htmlcov/", "site/"):
         assert ignored not in tree
+
+
+ENV_EXAMPLE_TWO_GROUPS = """\
+# Example environment
+
+# =============================================================================
+# COMPONENT SETTINGS
+# =============================================================================
+
+# Database settings
+DATABASE_URL=sqlite:///./data/app.db
+# DATABASE_ENGINE_ECHO=false  # Set to true to log all SQL queries (debugging)
+
+# =============================================================================
+# FINANCE SERVICE CONFIGURATION
+# =============================================================================
+
+# Reporting currency for net-worth rollups (ISO-4217, lowercase).
+FINANCE_DEFAULT_CURRENCY=usd
+# FINANCE_RULES_LOOKBACK_DAYS=31
+"""
+
+
+def test_env_example_groups_read_headings_and_variables() -> None:
+    """`# ====` headings name the groups; a `NAME=value` line is set, the
+    commented-out `# NAME=value` lines optional, plain comments ignored."""
+    groups = catalog_docs.env_example_groups(ENV_EXAMPLE_TWO_GROUPS)
+    assert list(groups) == ["COMPONENT SETTINGS", "FINANCE SERVICE CONFIGURATION"]
+    assert groups["COMPONENT SETTINGS"] == [
+        ("DATABASE_URL", True),
+        ("DATABASE_ENGINE_ECHO", False),
+    ]
+    assert groups["FINANCE SERVICE CONFIGURATION"] == [
+        ("FINANCE_DEFAULT_CURRENCY", True),
+        ("FINANCE_RULES_LOOKBACK_DAYS", False),
+    ]
+
+
+def test_every_env_group_name_is_a_heading_in_the_env_example() -> None:
+    """A renamed heading in `.env.example.jinja` fails here, so the README's
+    Configuration section cannot point at a group that no longer exists."""
+    headings = set(
+        catalog_docs.env_example_groups((PROJECT / ".env.example.jinja").read_text())
+    )
+    for spec in [*COMPONENTS.values(), *SERVICES.values()]:
+        for group in spec.readme.env_groups:
+            assert group in headings, (
+                f"{spec.name}: {group!r} is no heading in .env.example.jinja"
+            )
+
+
+def test_configuration_section_covers_a_stack_with_two_groups() -> None:
+    """One line per env group the selected specs name: the variables set in
+    `.env.example` first, then the commented-out ones marked optional."""
+    specs = [COMPONENTS["database"], SERVICES["finance"]]
+    section = catalog_docs.configuration_section(
+        specs, catalog_docs.env_example_groups(ENV_EXAMPLE_TWO_GROUPS)
+    )
+    assert (
+        "- **COMPONENT SETTINGS**: set: `DATABASE_URL`; "
+        "optional: `DATABASE_ENGINE_ECHO`" in section
+    )
+    assert (
+        "- **FINANCE SERVICE CONFIGURATION**: set: `FINANCE_DEFAULT_CURRENCY`; "
+        "optional: `FINANCE_RULES_LOOKBACK_DAYS`" in section
+    )
+
+
+def test_configuration_section_is_absent_for_a_stack_with_no_groups() -> None:
+    """Blog declares no env groups, so no Configuration section prints."""
+    groups = catalog_docs.env_example_groups(ENV_EXAMPLE_TWO_GROUPS)
+    assert catalog_docs.configuration_section([SERVICES["blog"]], groups) == ""
+
+
+def test_a_projects_readme_configuration_lists_its_env_groups(tmp_path: Path) -> None:
+    """The managed block's Configuration section is read from the project's
+    own `.env.example`, one line per env group of the installed specs."""
+    project = _project(tmp_path, {"include_database": True, "include_finance": True})
+    (project / ".env.example").write_text(ENV_EXAMPLE_TWO_GROUPS)
+    catalog_docs.fill_readme(project)
+    readme = (project / "README.md").read_text()
+    assert (
+        "- **COMPONENT SETTINGS**: set: `DATABASE_URL`; "
+        "optional: `DATABASE_ENGINE_ECHO`" in readme
+    )
+    assert (
+        "- **FINANCE SERVICE CONFIGURATION**: set: `FINANCE_DEFAULT_CURRENCY`; "
+        "optional: `FINANCE_RULES_LOOKBACK_DAYS`" in readme
+    )
+    # The core parts' APPLICATION SETTINGS group is not in this `.env.example`:
+    # left out of the section, not an error.
+    assert "APPLICATION SETTINGS" not in readme
+
+
+def test_no_configuration_section_when_no_group_matches(tmp_path: Path) -> None:
+    """An `.env.example` without any of the specs' headings prints no
+    Configuration section at all."""
+    project = _project(tmp_path, {"include_finance": True})
+    (project / ".env.example").write_text("# nothing here yet\n")
+    catalog_docs.fill_readme(project)
+    assert "### Configuration" not in (project / "README.md").read_text()

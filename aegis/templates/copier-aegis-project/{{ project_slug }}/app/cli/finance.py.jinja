@@ -335,18 +335,13 @@ async def _import_file(
     from app.services.finance.adapters.importers import imports
 
     file_path = Path(path)
-    try:
-        data = file_path.read_bytes()
-    except OSError as exc:
-        console.print(f"[red]Import failed:[/] cannot read {path!r}: {exc.strerror}")
-        raise typer.Exit(code=1) from exc
     async with get_async_session() as session:
         try:
             result = await imports.import_file(
                 session,
                 owner_user_id=owner_user_id,
                 file_name=file_path.name,
-                file_bytes=data,
+                file_bytes=file_path.read_bytes(),
                 account_id=account_id,
             )
             await session.commit()

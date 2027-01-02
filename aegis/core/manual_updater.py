@@ -499,6 +499,12 @@ class ManualUpdater:
                     )
                 ]
 
+            from .components import LEGACY_GENERATED_ONLY_FILES
+
+            component_files = [
+                f for f in component_files if f not in LEGACY_GENERATED_ONLY_FILES
+            ]
+
             # Some components (like Redis) have no template files - they only
             # configure Docker services and dependencies via shared files
             rendered_files: dict[Path, str | bytes] = {}

@@ -44,8 +44,8 @@ request's branch, which could have changed it. `scripts/sensitive_files.py`
 3. **Name the sensitive files it touches**, by `GROUPS` and `PLACES`, and what
    each change does. Look at these hardest:
    - a check, baseline or guarding test made looser, or a test removed;
-   - `.claude/`, `CLAUDE.md`, `Makefile`, `conftest.py`: they run, or steer an
-     agent, as soon as the branch is opened;
+   - `.claude/`, `AGENTS.md`, `CLAUDE.md`, `Makefile`, `conftest.py`: they run,
+     or steer an agent, as soon as the branch is opened;
    - a new dependency or a lock entry from another index: is it the package it
      looks like, and does the change need it;
    - in a template, a new network call, subprocess, `eval` or address: it ships

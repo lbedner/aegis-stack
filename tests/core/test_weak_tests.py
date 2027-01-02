@@ -1,9 +1,7 @@
 """This suite's own weak tests, by the rules a generated project's are read
 by (``scripts/weak_tests.py``): said, and never in the way."""
 
-import os
-import subprocess
-import sys
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -11,8 +9,9 @@ import pytest
 from tests._files import write_tree
 from tests._git import git
 from tests._git import repo as committed
+from tests.core._advice import said
 
-SCRIPT = Path(__file__).parents[2] / "scripts/weak_tests.py"
+_said = partial(said, "weak_tests")
 KNOWN = """
 def test_health(client):
     assert client.get("/health").status_code in [200, 503]
@@ -21,20 +20,6 @@ ADDED = """
 def test_adds(run):
     assert "redis" in run("add") or "added" in run("add")
 """
-
-
-def _said(root: Path, *args: str, **env: str) -> list[str]:
-    """What it prints; a finding is never a failure."""
-    outside = {k: v for k, v in os.environ.items() if k != "GITHUB_ACTIONS"}
-    done = subprocess.run(
-        [sys.executable, str(SCRIPT), *args],
-        cwd=root,
-        env=outside | env,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return done.stdout.splitlines()
 
 
 def _places(said: list[str]) -> list[str]:

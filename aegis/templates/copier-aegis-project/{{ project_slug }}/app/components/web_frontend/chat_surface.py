@@ -37,6 +37,7 @@ from app.core.chat_transcript import (
 from app.core.pages import Page
 
 from .chat_attachments import attachment_url, paste_chips
+from .chat_models import has_picker
 from .main import CHANGES
 
 # What this stack has: a database for the catalog, conversations and every row
@@ -423,25 +424,24 @@ def approvals_url(chat: ChatSurface) -> str | None:
     return CARDS.PATH if CARDS and chat.approvals else None
 
 
-async def surface_context(chat: ChatSurface) -> dict[str, Any]:
-    """The surface, wherever it is mounted: it opens on the most recent
-    conversation, blank only when there is none."""
+async def surface_context(
+    chat: ChatSurface, owner_user_id: int | None = None
+) -> dict[str, Any]:
+    """The surface, wherever it is mounted: opens on the latest conversation."""
     from app.services.ai.service import composer
 
     latest = next(iter(await conversations(chat)), None)
     thread = await transcript(chat, latest)
-    return (
-        thread
-        | _call_context(chat)
-        | {
-            "section_subtitle": f"Ask {thread['assistant']} anything",
-            "composer": composer(),
-            "picker": PERSISTED and chat.operator_controls,
-            # Voice profiles are rows: the voice chip needs a database.
-            "voices": HAS_VOICE and PERSISTED and chat.operator_controls,
-            "agent_url": agent_url(chat),
-        }
-    )
+    return {
+        **thread,
+        **_call_context(chat),
+        "section_subtitle": f"Ask {thread['assistant']} anything",
+        "composer": composer(),
+        "picker": has_picker(chat, owner_user_id),
+        # Voice profiles are rows: the voice chip needs a database.
+        "voices": HAS_VOICE and PERSISTED and chat.operator_controls,
+        "agent_url": agent_url(chat),
+    }
 
 
 def _call_context(chat: ChatSurface) -> dict[str, Any]:

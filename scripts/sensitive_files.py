@@ -36,8 +36,8 @@ GROUPS = {
     r"|^tests/.*test_(ci_|\w*(budget|workflow|weak|pattern|sensitive))",
     # A file here can take over another: make reads ``GNUmakefile`` first.
     "the project's own files": r"^(?!(README|CHANGELOG|LICENSE|CONTRIBUTING)\b)[^/]+$"
-    r"|(^|/)\.git\w+$|^\.(?!github/|claude/)[^/]+/",
-    "what an agent reads": r"(^|/)\.claude/|(^|/)(CLAUDE|AGENTS)\.md|\.mcp\.json",
+    r"|(^|/)\.git\w+$|^\.(?!github/|claude/|agents/)[^/]+/",
+    "what an agent reads": r"(^|/)\.(claude|agents)/|(^|/)(CLAUDE|AGENTS)\.md|\.mcp\.json",
     "scripts and images": r"^scripts/|\.sh(\.jinja)?$|Dockerfile|docker-compose",
     "dependencies": r"(^|/)(pyproject\.toml|uv\.lock|package(-lock)?\.json|copier\.yml)",
     "migrations": r"alembic|migrat",

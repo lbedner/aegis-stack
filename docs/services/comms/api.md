@@ -27,8 +27,8 @@ POST /api/v1/comms/email/send
   "from_email": "custom@yourdomain.com",
   "cc": ["cc@example.com"],
   "bcc": ["bcc@example.com"],
-  "reply_to": "support@example.com",
-  "tags": [{"name": "category", "value": "welcome"}]
+  "reply_to": ["support@example.com"],
+  "tags": ["welcome"]
 }
 ```
 
@@ -41,8 +41,8 @@ POST /api/v1/comms/email/send
 | `from_email` | `string` | No | Override default sender |
 | `cc` | `array[string]` | No | CC recipients |
 | `bcc` | `array[string]` | No | BCC recipients |
-| `reply_to` | `string` | No | Reply-to address |
-| `tags` | `array[object]` | No | Email tags for analytics |
+| `reply_to` | `array[string]` | No | Reply-to addresses |
+| `tags` | `array[string]` | No | Email tags for analytics |
 
 *Either `text` or `html` is required.
 
@@ -62,7 +62,7 @@ POST /api/v1/comms/email/send
 | Code | Description |
 |------|-------------|
 | 200 | Email sent successfully |
-| 400 | Invalid request (missing fields, invalid email) |
+| 422 | Invalid request (missing fields, invalid email) |
 | 502 | Email provider error |
 | 503 | Email service not configured |
 
@@ -122,7 +122,7 @@ POST /api/v1/comms/sms/send
 | Code | Description |
 |------|-------------|
 | 200 | SMS sent successfully |
-| 400 | Invalid request (invalid phone number, message too long) |
+| 422 | Invalid request (invalid phone number, message too long) |
 | 502 | SMS provider error |
 | 503 | SMS service not configured |
 
@@ -205,7 +205,7 @@ POST /api/v1/comms/call/make
 | Code | Description |
 |------|-------------|
 | 200 | Call initiated successfully |
-| 400 | Invalid request (invalid phone number, invalid URL) |
+| 422 | Invalid request (invalid phone number, invalid URL) |
 | 502 | Voice provider error |
 | 503 | Voice service not configured |
 
@@ -365,12 +365,20 @@ All error responses follow this format:
 }
 ```
 
-**400 Bad Request**
+**422 Unprocessable Entity**
 ```json
 {
-  "detail": "Either text or html content is required"
+  "detail": [
+    {
+      "type": "list_type",
+      "loc": ["body", "reply_to"],
+      "msg": "Input should be a valid list"
+    }
+  ]
 }
 ```
+
+Request validation failures (invalid email address, invalid phone number, message too long) return `422` with a list of the offending fields in `detail`.
 
 ## Python Client Examples
 

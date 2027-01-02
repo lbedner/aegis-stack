@@ -7,6 +7,7 @@ import yaml
 from aegis.cli.interactive import set_auth_level_selection
 from aegis.constants import AnswerKeys
 from aegis.core.component_files import get_template_path
+from aegis.core.components import COMPONENTS
 from aegis.core.service_resolver import ServiceResolver
 from aegis.core.services import SERVICES
 from aegis.core.template_generator import TemplateGenerator
@@ -276,3 +277,23 @@ def test_htmx_is_always_asked_for_and_off_by_default() -> None:
     questions = get_template_path().parents[2] / "copier.yml"
     asked = yaml.safe_load(questions.read_text())[AnswerKeys.HTMX]
     assert asked == {"type": "bool", "default": False, "help": asked["help"]}
+
+
+def test_template_files_entries_exist_in_template() -> None:
+    """Every ``template_files`` preview path must resolve in the template tree,
+    with entries ending in ``/`` pointing at a directory."""
+    root = get_template_path() / "{{ project_slug }}"
+    missing: list[tuple[str, str]] = []
+    for name, spec in {**COMPONENTS, **SERVICES}.items():
+        for entry in spec.template_files:
+            is_dir_entry = entry.endswith("/")
+            candidate = root / entry.rstrip("/")
+            if is_dir_entry:
+                if not candidate.is_dir():
+                    missing.append((name, entry))
+            elif not (
+                candidate.exists()
+                or candidate.with_name(f"{candidate.name}.jinja").exists()
+            ):
+                missing.append((name, entry))
+    assert missing == []

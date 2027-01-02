@@ -36,15 +36,15 @@ from pydantic_ai.models.function import (
 )
 import pytest
 
-from app.core import steps
+from app.core import speech_server, steps
 from app.core.speech_server import SpeechServerError
 from app.services.ai.domains.voice.call_turns import as_heard
 from app.services.ai.domains.voice.cascade import call, connection, voice
 from app.services.ai.domains.voice.cascade.call import CascadeRealtimeModel, for_call
 from app.services.ai.domains.voice.models import AudioFormat
 from app.services.ai.domains.voice.tts import realtime
-from tests._realtime import until
 from tests._cascade import ask, chain, ear, hear, said, say
+from tests._realtime import until
 
 ANSWER = "Your checking has 42 dollars. Nothing else moved."
 
@@ -998,7 +998,9 @@ async def test_a_chain_call_speaks_in_the_calls_voice_not_the_installs(
             heard_tts.append((self._voice, line.text, user_id))
             yield realtime.wav(bytes(2 * 12_000), 12_000)
 
-    async def install_tts(line: Any, user_id: str | None = None) -> AsyncIterator[bytes]:
+    async def install_tts(
+        line: Any, user_id: str | None = None
+    ) -> AsyncIterator[bytes]:
         heard_tts.append(("install", line.text, user_id))
         yield realtime.wav(bytes(2 * 12_000), 12_000)
 
@@ -1036,3 +1038,86 @@ async def test_a_chain_call_speaks_in_the_calls_voice_not_the_installs(
         ("install", "Three.", "u3"),
     }
     assert settings.TTS_VOICE != "nova"
+
+
+async def test_a_silent_hearing_server_times_out_as_an_outage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hearing server that holds a turn forever fails at ``HEAR_SECONDS``
+    and reaches the caller in ``_deaf``'s words instead of staying silent."""
+    assert call.HEAR_SECONDS == 30.0
+    monkeypatch.setattr(call, "HEAR_SECONDS", 0.05)
+
+    async def hangs(audio: Any, user_id: str | None = None) -> Any:
+        await asyncio.Future()
+
+    ai = SimpleNamespace(
+        stt=SimpleNamespace(transcribe=hangs),
+        tts=SimpleNamespace(),
+    )
+    model = await for_call(ai, "ollama:qwen3.8:27b", user_id="u1")
+    model._ear = ear
+
+    told: list[str] = []
+    with voice.notices.watching(told.append):
+        async with Agent().realtime(model).session() as session:
+            await ask(session)
+            await until(lambda: bool(told))
+
+    assert told == [model.deaf]
+
+
+async def test_a_silent_speech_server_times_out_as_an_outage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A speech server that never sends its first audio fails at
+    ``speech_server.SAY_SECONDS`` and tells the caller in ``_down``'s words."""
+    monkeypatch.setattr(speech_server, "SAY_SECONDS", 0.05)
+
+    async def hangs(line: Any, user_id: str | None = None) -> AsyncIterator[bytes]:
+        await asyncio.Future()
+        yield b""
+
+    ai = SimpleNamespace(
+        stt=SimpleNamespace(),
+        tts=SimpleNamespace(synthesize_stream=hangs),
+    )
+    model = await for_call(ai, "ollama:qwen3.8:27b", user_id="u1")
+
+    told: list[str] = []
+    said_lines: list[str] = []
+    with voice.notices.watching(told.append):
+        async with asyncio.timeout(1.0):
+            await voice.Voice(model._say, lambda _: None, model.down).say(
+                "Hello.", said_lines
+            )
+
+    assert told == [model.down]
+    assert said_lines == ["Hello."]
+
+
+async def test_a_slow_sentence_finishes_once_its_first_audio_arrives(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Once a sentence's first audio arrives, the rest of the stream has no
+    timeout limit."""
+    monkeypatch.setattr(speech_server, "SAY_SECONDS", 0.05)
+    first, second = b"\x01\x02" * 8, b"\x03\x04" * 8
+
+    async def slow(line: Any, user_id: str | None = None) -> AsyncIterator[bytes]:
+        yield realtime.wav(first, streamed=True)
+        await asyncio.sleep(0.15)
+        yield second
+
+    ai = SimpleNamespace(
+        stt=SimpleNamespace(),
+        tts=SimpleNamespace(synthesize_stream=slow),
+    )
+    model = await for_call(ai, "ollama:qwen3.8:27b", user_id="u1")
+
+    told: list[str] = []
+    with voice.notices.watching(told.append):
+        pieces = [piece async for piece in model._say("Hello.")]
+
+    assert told == []
+    assert b"".join(pieces) == first + second

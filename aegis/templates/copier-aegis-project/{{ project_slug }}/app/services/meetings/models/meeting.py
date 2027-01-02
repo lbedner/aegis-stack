@@ -74,6 +74,11 @@ class Meeting(SQLModel, table=True):
         """When the bot joined, or when it was asked to if it never joined."""
         return self.joined_at or self.created_at
 
+    @property
+    def name(self) -> str:
+        """What the call is called: its title, else ``Meeting <id>``."""
+        return self.title or f"Meeting {self.id}"
+
 
 class MeetingParticipant(SQLModel, table=True):
     """A person as one call named them while the bot was in it."""

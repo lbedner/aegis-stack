@@ -42,7 +42,10 @@ async def choose_context(svc: PagesService) -> dict[str, Any]:
     return {
         "pages": await svc.pages(),
         "meetings": [
-            {"id": m.id, "name": f"Meeting {m.id}: {m.title or m.url}"}
+            {
+                "id": m.id,
+                "name": f"Meeting {m.id}: {m.name}" if m.title else m.name,
+            }
             for m in meetings
         ],
         "seconds": PAGE_SECONDS,

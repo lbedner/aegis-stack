@@ -169,6 +169,31 @@ JOINED = datetime(2026, 11, 16, 18)
 
 
 @pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        (None, "Meeting 7"),
+        ("", "Meeting 7"),
+        ("Weekly sync", "Weekly sync"),
+    ],
+)
+def test_meeting_name_falls_back_to_its_number(
+    title: str | None, expected: str
+) -> None:
+    """A meeting is called by its title, else ``Meeting <id>``."""
+    from app.services.meetings.models import Meeting
+
+    meeting = Meeting(
+        id=7,
+        url="https://meet.google.com/abc-defg-hij",
+        title=title,
+        platform="meet",
+        bot_name="Notes",
+    )
+
+    assert meeting.name == expected
+
+
+@pytest.mark.parametrize(
     ("called", "joined", "source"),
     [
         (None, JOINED, "Meeting {id}"),

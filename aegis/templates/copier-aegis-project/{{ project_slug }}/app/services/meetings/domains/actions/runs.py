@@ -8,7 +8,6 @@ background; one that runs on a runner waits to be claimed.
 """
 
 import asyncio
-from datetime import datetime
 
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -25,6 +24,7 @@ from app.services.meetings.domains.actions.registry import Action, action_named
 from app.services.meetings.models import (
     IN_THE_APP,
     MOMENT,
+    Meeting,
     MeetingMoment,
     moment_of,
     subjects,
@@ -47,14 +47,14 @@ class MomentNotFoundError(LookupError):
 MOST_NAME = MOST_TITLE - len("Meeting ·  · 0000-00-00")
 
 
-def _place(meeting_id: int, called: str | None, held: datetime) -> str:
+def _place(meeting: Meeting) -> str:
     """Where a run about one of a meeting's moments was asked: by its
     calendar's name for it and its day (UTC; one held every week is called
     the same each time, and a list of runs folds by place), else as its
     page is headed. A long name is cut so its day always fits."""
-    if not called:
-        return f"Meeting {meeting_id}"
-    return f"Meeting · {called[:MOST_NAME]} · {held:%Y-%m-%d}"
+    if not meeting.title:
+        return meeting.name
+    return f"Meeting · {meeting.name[:MOST_NAME]} · {meeting.held_at:%Y-%m-%d}"
 
 
 async def ask(
@@ -79,7 +79,7 @@ async def ask(
     found = await queries.moment(db, moment_id, owner_user_id, meeting_id)
     if found is None:
         raise MomentNotFoundError(moment_id)
-    moment, owner, called, held = found
+    moment, meeting = found
     card = [moment, *(together or [])]
     ids = subjects(m.id or 0 for m in card)
     going = await runs.going(db, MOMENT, ids, action.name)
@@ -87,13 +87,13 @@ async def ask(
         return going
     run = await runs.ask(
         db,
-        owner_user_id=owner,
+        owner_user_id=meeting.owner_user_id,
         kind=MOMENT,
         subject_id=ids[0],
         action=action.name,
         # What a list of runs calls it: its card's topic, else the question.
         title=moment.topic or moment.text,
-        source=_place(moment.meeting_id, called, held),
+        source=_place(meeting),
         prompt=action.frame(await excerpt(db, card)),
         replacing=ids,
     )

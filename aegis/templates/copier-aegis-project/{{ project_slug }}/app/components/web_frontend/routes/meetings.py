@@ -73,11 +73,11 @@ def row_of(meeting: Meeting, url: str) -> dict[str, Any]:
     Overseer's)."""
     return {
         "id": meeting.id,
-        # Its calendar's name for it, the link under it; else the link.
+        # Its name (calendar title, else Meeting <id>), the link under it.
         "meeting": {
-            "label": meeting.title or meeting.url,
+            "label": meeting.name,
             "url": url,
-            "sub": meeting.url if meeting.title else None,
+            "sub": meeting.url,
         },
         "requested": format_relative_time(meeting.created_at),
         "status": status_of(meeting),

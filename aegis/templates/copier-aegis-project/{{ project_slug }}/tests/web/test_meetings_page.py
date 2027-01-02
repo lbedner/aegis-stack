@@ -103,6 +103,60 @@ async def test_the_list_shows_each_meeting_and_how_many_items_are_mine(
     assert one(row, "a").get("href") == f"/meetings/{meeting_id}"
 
 
+async def test_a_meeting_row_names_untitled_calls_by_id_with_link_under_it(
+    authenticated_client: TestClient,
+    async_db_session: AsyncSession,
+    acting_owner_user_id: int | None,
+) -> None:
+    """Every meeting row shows the meeting's name (its title, else
+    ``Meeting <id>``) with its link underneath."""
+    svc = MeetingsService(async_db_session, acting_owner_user_id)
+    named = await svc.request(MEET, "Notes")
+    named.title = "Weekly sync"
+    async_db_session.add(named)
+    await async_db_session.commit()
+    unnamed = await svc.request(OTHER, "Notes")
+
+    assert meetings_routes.row_of(unnamed, f"/meetings/{unnamed.id}")["meeting"] == {
+        "label": f"Meeting {unnamed.id}",
+        "url": f"/meetings/{unnamed.id}",
+        "sub": OTHER,
+    }
+    assert meetings_routes.row_of(named, f"/meetings/{named.id}")["meeting"] == {
+        "label": "Weekly sync",
+        "url": f"/meetings/{named.id}",
+        "sub": MEET,
+    }
+
+    html = page_html(authenticated_client, "/meetings")
+    unnamed_cell = text(one(html, f"#meeting-{unnamed.id} td:first-child"))
+    named_cell = text(one(html, f"#meeting-{named.id} td:first-child"))
+    assert f"Meeting {unnamed.id}" in unnamed_cell and OTHER in unnamed_cell
+    assert "Weekly sync" in named_cell and MEET in named_cell
+
+
+async def test_choose_context_names_untitled_meetings_without_repeating_their_url(
+    async_db_session: AsyncSession,
+) -> None:
+    """A meeting option in Overseer > Meetings > Pages reads ``Meeting <id>``
+    when untitled and ``Meeting <id>: <title>`` when titled."""
+    from app.components.web_frontend.meeting_pages import choose_context
+    from app.services.meetings.service import PagesService
+
+    svc = MeetingsService(async_db_session, None)
+    named = await svc.request(MEET, "Notes")
+    named.title = "Weekly sync"
+    async_db_session.add(named)
+    await async_db_session.commit()
+    unnamed = await svc.request(OTHER, "Notes")
+
+    context = await choose_context(PagesService(async_db_session, None))
+
+    by_id = {item["id"]: item["name"] for item in context["meetings"]}
+    assert by_id[unnamed.id] == f"Meeting {unnamed.id}"
+    assert by_id[named.id] == f"Meeting {named.id}: Weekly sync"
+
+
 def test_sending_the_bot_starts_it_and_opens_its_page(
     authenticated_client: TestClient, started: list[int]
 ) -> None:

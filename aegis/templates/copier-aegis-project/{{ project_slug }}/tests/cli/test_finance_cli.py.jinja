@@ -188,6 +188,36 @@ class TestImportInvestments:
         assert lane.await_args.kwargs["security_tickers"] == {"Total Market": "VTI"}
         session.commit.assert_awaited_once()
 
+    @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+    def test_a_header_first_ledger_imports_with_or_without_a_bom(
+        self, stub: Stub, tmp_path: Path, encoding: str
+    ) -> None:
+        ledger = tmp_path / "export.tsv"
+        _, _, rows = self.LEDGER.read_text(encoding="utf-8").partition("\n")
+        ledger.write_text(rows, encoding=encoding)
+        stub(
+            self.LANE,
+            SimpleNamespace(
+                trades_inserted=7,
+                trades_updated=0,
+                securities_created=0,
+                securities_matched=0,
+            ),
+        )
+
+        assert "Activities parsed" in self._import(path=ledger)
+
+    def test_a_missing_ledger_says_which_file_and_fails(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, session: AsyncMock
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+
+        said = self._import(path=Path("missing.tsv"), code=1)
+
+        assert "Parse failed" in said and "missing.tsv" in said
+        assert "Traceback" not in said
+        session.commit.assert_not_awaited()
+
     def test_what_it_cannot_take_says_why_and_fails(
         self, stub: Stub, session: AsyncMock, tmp_path: Path
     ) -> None:

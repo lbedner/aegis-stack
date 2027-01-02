@@ -229,6 +229,10 @@ dependencies = [
     # chromadb leaves it open; 1.0.0 shipped with no x86_64 Linux wheel or
     # sdist. Drop the cap once PyPI has one.
     "tokenizers<1",
+{%- if not (include_ai and ai_framework == "pydantic-ai" and ai_voice and ("ollama" in ai_providers or "llamacpp" in ai_providers or "splash" in ai_providers)) %}
+    # In-process ONNX cross-encoder reranker (app/services/rag/reranking.py).
+    "onnxruntime>=1.32,<2",
+{%- endif %}
 {%- if not ai_rag_embed_server %}
     "sentence-transformers>=3.0.0,<7",  # Local embeddings
     "torch>=2.0.0,<3",  # Explicit dep for CPU-only override (see [tool.uv.sources])

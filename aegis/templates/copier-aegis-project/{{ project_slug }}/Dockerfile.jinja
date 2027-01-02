@@ -106,7 +106,7 @@ ENV PYTHONUNBUFFERED=1 \
 {%- if include_ai %}
 
 # Nothing in the image reports home or asks for its own updates.
-ENV PYDANTIC_AI_NO_VERSION_CHECK=1{% if ai_voice %} ORT_DISABLE_TELEMETRY=1{% endif %}
+ENV PYDANTIC_AI_NO_VERSION_CHECK=1{% if ai_voice or ai_rag %} ORT_DISABLE_TELEMETRY=1{% endif %}
 {%- endif %}
 
 WORKDIR /code

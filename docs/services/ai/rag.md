@@ -59,7 +59,7 @@ graph LR
 2. **Chunking** - `DocumentChunker` splits documents into configurable-size chunks with overlap, preserving line numbers
 3. **Embedding** - Text chunks are converted to vectors by the configured provider: in the app, by Ollama, or by OpenAI
 4. **Indexing** - Vectors are stored in ChromaDB with metadata for retrieval
-5. **Search** - Query text is embedded and compared against stored vectors using cosine similarity. Any name the query spells out is also looked for as written (see [Exact names](#exact-names))
+5. **Search** - Query text is embedded and compared against stored vectors using cosine similarity. Any name the query spells out is also looked for as written (see [Exact names](#exact-names)), and when `RAG_RERANK_MODEL` is set, an in-process ONNX cross-encoder reranks the remaining candidates
 
 ---
 
@@ -160,6 +160,12 @@ A name is a word no sentence has: one with an underscore, a digit or a dot insid
 Score is always how near a chunk is to the question (cosine similarity, 0 to 1), never a blend. A chunk found by name says which names it holds: beside its score on the CLI and the dashboard's search preview, `matched` in the API and the knowledge tool, and the Holds column in Overseer > AI > Search. Chat's minimum score (`RAG_CHAT_MIN_SCORE`) does not drop a chunk found by name.
 
 The CLI, the API, Overseer and Illiana's knowledge tool all search this way; there is nothing to turn on. A name held by more than 50 chunks brings the 50 nearest of them.
+
+#### Reranking
+
+Vector search ranks chunks by topic proximity, so a chunk that discusses the same subject can come before the one that directly answers the question. Setting `RAG_RERANK_MODEL` to a Hugging Face cross-encoder repository that ships `onnx/model.onnx` and `tokenizer.json` (for example, `cross-encoder/ms-marco-MiniLM-L6-v2`) enables an in-process ONNX reranker with no PyTorch or `sentence-transformers` dependency and without rebuilding the index.
+
+When `RAG_RERANK_MODEL` is set, each search fetches four times `top_k` candidates, keeps chunks matched by exact name first, scores the remaining candidates against the query, and returns the top `top_k`. Multi-collection searches (`search_scoped`) rerank once over the merged results. The model is downloaded into `RAG_MODEL_CACHE_DIR` (using `HF_TOKEN` when set) and cached per process; if loading or inference fails, the search logs a warning and falls back to vector order. When `RAG_RERANK_MODEL` is empty (the default), searches behave identically to vector-only ranking.
 
 ### rag eval
 
@@ -455,6 +461,7 @@ Environment variables for RAG:
 | `RAG_CHUNK_SIZE` | `2000` | Characters per chunk |
 | `RAG_CHUNK_OVERLAP` | `400` | Overlap between chunks |
 | `RAG_DEFAULT_TOP_K` | `15` | Default search results count |
+| `RAG_RERANK_MODEL` | empty (off) | Hugging Face cross-encoder repo with `onnx/model.onnx` and `tokenizer.json` (tested with `cross-encoder/ms-marco-MiniLM-L6-v2`) |
 
 ---
 
@@ -485,6 +492,7 @@ When RAG is enabled, search results are injected into Illiana's system prompt:
 | `app/services/rag/embedders.py` | Who embeds: in the app, or a server asked over HTTP; what each collection records of it |
 | `app/services/rag/separators.py` | Where the chunker cuts, by language |
 | `app/services/rag/vectorstore.py` | ChromaDB wrapper |
+| `app/services/rag/reranking.py` | In-process ONNX cross-encoder reranker |
 | `app/services/rag/shaping.py` | Metadata, filters, dedup |
 | `app/services/rag/sources.py` | Sources added (uploads kept beside the index, server files or folders) or replacing a collection, every source read again |
 | `app/services/rag/uploads.py` | Where an uploaded source is kept (never anywhere else), and letting kept ones go with their source or collection |

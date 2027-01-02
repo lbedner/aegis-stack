@@ -648,6 +648,7 @@ class Settings(
     RAG_CHUNK_OVERLAP: Annotated[int, Field(ge=0, le=1000), Configurable("service_ai", "Characters each chunk shares with the next")] = 400
     RAG_DEFAULT_TOP_K: Annotated[int, Field(gt=0, le=50), Configurable("service_ai", "Chunks a search returns by default")] = 15
     RAG_CHAT_TOP_K: Annotated[int, Field(gt=0, le=50), Configurable("service_ai", "Chunks a chat answer draws on")] = 15
+    RAG_RERANK_MODEL: Annotated[str, Configurable("service_ai", "Hugging Face cross-encoder repo (onnx/model.onnx) to rerank results; empty is off")] = ""
 {% endif %}
 
     @staticmethod

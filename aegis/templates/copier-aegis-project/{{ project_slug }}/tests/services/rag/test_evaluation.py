@@ -83,3 +83,58 @@ def test_a_file_that_asks_nothing_is_said(
 def test_the_shipped_questions_name_files_the_project_has() -> None:
     for asked in load_questions(Path(QUESTIONS_FILE), "default"):
         assert all(Path(name).is_file() for name in asked.expected)
+
+
+async def test_reranking_raises_mean_reciprocal_rank(tmp_path: Path) -> None:
+    """When the answering file sits at rank 3 in vector order, reranking moves
+    it to rank 1 and raises MRR."""
+    from app.services.rag.config import RAGServiceConfig
+    from app.services.rag.models import Document
+    from app.services.rag.reranking import Reranker
+
+    def embed(texts: list[str], question: bool = False) -> list[list[float]]:
+        vectors = []
+        for text in texts:
+            if "decoy-one" in text:
+                vectors.append([0.96, 0.28])
+            elif "decoy-two" in text:
+                vectors.append([0.92, 0.39])
+            elif "answering-doc" in text:
+                vectors.append([0.80, 0.60])
+            else:
+                vectors.append([1.0, 0.0])
+        return vectors
+
+    config = RAGServiceConfig(
+        persist_directory=str(tmp_path / "chromadb"),
+        default_top_k=3,
+    )
+    service = RAGService(config)
+    service.vectorstore._create_embedding_function = (  # type: ignore[method-assign]
+        lambda key: embed
+    )
+    await service.vectorstore.add_documents(
+        [
+            Document(content="decoy-one subject match", metadata={"source": "a.md"}),
+            Document(content="decoy-two subject match", metadata={"source": "b.md"}),
+            Document(
+                content="answering-doc direct answer", metadata={"source": "c.md"}
+            ),
+        ],
+        "default",
+        metadata_fields=["source"],
+    )
+
+    questions = _ask("c.md")
+    before = await evaluate(service, "default", questions, top_k=3)
+
+    service.reranker = Reranker(
+        model="cross-encoder/ms-marco-MiniLM-L6-v2",
+        scorer=lambda q, texts: [10.0 if "answering-doc" in t else 0.0 for t in texts],
+    )
+    after = await evaluate(service, "default", questions, top_k=3)
+
+    assert before.answers[0].rank == 3
+    assert after.answers[0].rank == 1
+    assert after.mrr > before.mrr
+    assert (before.mrr, after.mrr) == (pytest.approx(1 / 3), 1.0)

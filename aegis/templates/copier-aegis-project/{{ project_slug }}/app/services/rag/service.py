@@ -20,6 +20,7 @@ from .config import RAGServiceConfig
 from .ids import get_file_hash
 from .loaders import CodebaseLoader
 from .models import Document, FileIndexResult, IndexedFile, IndexStats, SearchResult
+from .reranking import Reranker
 from .shaping import deduplicate_results
 from .uploads import forget_kept, kept_folder
 from .vectorstore import EmbedderChangedError, VectorStoreManager
@@ -28,25 +29,17 @@ from .vectorstore import EmbedderChangedError, VectorStoreManager
 class RAGServiceError(Exception):
     """Base exception for RAG service errors."""
 
-    pass
-
 
 class LoaderError(RAGServiceError, ValueError):
     """Exception raised when document loading fails."""
-
-    pass
 
 
 class IndexingError(RAGServiceError):
     """Exception raised when indexing fails."""
 
-    pass
-
 
 class SearchError(RAGServiceError):
     """Exception raised when search fails."""
-
-    pass
 
 
 class RAGService:
@@ -89,6 +82,7 @@ class RAGService:
             api_key=self.config.embedding_key,
             model_cache_dir=self.config.model_cache_dir,
         )
+        self.reranker = Reranker(self.config.rerank_model, self.config.model_cache_dir)
         self._last_activity: datetime | None = None
 
     # ============================================
@@ -202,8 +196,14 @@ class RAGService:
         try:
             k = top_k or self.config.default_top_k
             results = await self.vectorstore.search(
-                query, collection_name, k, filter_metadata, vector=vector
+                query,
+                collection_name,
+                k,
+                filter_metadata,
+                vector=vector,
+                fetch_k=self.reranker.fetch_k(k),
             )
+            results = await self.reranker.order(query, results, k)
             self._last_activity = datetime.now(UTC)
             return results
         except EmbedderChangedError:
@@ -218,44 +218,31 @@ class RAGService:
         top_k: int | None = None,
         filter_metadata: dict[str, Any] | None = None,
     ) -> list[SearchResult]:
-        """
-        Search across an agent's allowed collections, merged and ranked.
-
-        Each collection is searched independently; results are merged,
-        and end as one search's do (``deduplicate_results``: one per place
-        in a file, ranked, cut to top_k overall). A missing
-        or failing collection is skipped with a warning so a stale scope
-        entry degrades that one collection, never the whole request.
-
-        Args:
-            query: Search query text
-            allowed_collections: Collection names the caller may search
-            top_k: Number of results overall (default from config)
-            filter_metadata: Optional metadata filter
-
-        Returns:
-            list[SearchResult]: Ranked results from allowed collections
-        """
+        """Search across allowed collections, merged, deduplicated, and reranked."""
         k = top_k or self.config.default_top_k
+        candidate_k = self.reranker.candidate_k(k)
         merged: list[SearchResult] = []
         try:  # embedded once, whatever the number of collections
             vector = await self.vectorstore.question(query)
         except Exception as e:
             raise SearchError(f"Failed to search: {e}") from e
-        for collection_name in allowed_collections:
-            try:
-                merged.extend(
-                    await self.search(
-                        query, collection_name, k, filter_metadata, vector
+        with self.reranker.defer():
+            for collection_name in allowed_collections:
+                try:
+                    merged.extend(
+                        await self.search(
+                            query, collection_name, candidate_k, filter_metadata, vector
+                        )
                     )
-                )
-            except (SearchError, EmbedderChangedError) as e:
-                logger.warning(
-                    "rag.search_scoped.collection_skipped",
-                    collection=collection_name,
-                    error=str(e),
-                )
-        return deduplicate_results(merged, k)
+                except (SearchError, EmbedderChangedError) as e:
+                    logger.warning(
+                        "rag.search_scoped.collection_skipped",
+                        collection=collection_name,
+                        error=str(e),
+                    )
+        return await self.reranker.rerank(
+            query, deduplicate_results(merged, candidate_k), k
+        )
 
     async def refresh_index(
         self,

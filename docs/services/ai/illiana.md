@@ -95,27 +95,17 @@ Illiana: I can see your system is running with...
 
 ### With Codebase Context
 
-Index your code so Illiana can reference specific files and line numbers:
+Index your code into the `default` collection, the one her knowledge tool searches:
 
 ```bash
 # Index your codebase
-my-app rag index ./app --collection code --extensions .py
+my-app rag index ./app --extensions .py
 
-# Chat with RAG enabled
-my-app ai chat --rag --collection code --top-k 20 --sources
+# Ask about it
+my-app ai chat "How does the auth service validate tokens?"
 ```
 
-Now she answers from your actual code instead of generic knowledge:
-
-```
-You: How does the auth service validate tokens?
-Illiana: Based on your codebase, token validation happens in
-app/services/auth/service.py [1]. The validate_token() method...
-
-Sources:
-[1] app/services/auth/service.py:42
-[2] app/components/backend/api/auth/router.py:15
-```
+`ai chat` needs no extra flag: she searches the collection when a question calls for it.
 
 ## Slash Commands
 
@@ -204,20 +194,6 @@ Features:
 - Streaming responses
 - Slash commands
 - Tab completion for models and collections
-
-### With RAG
-
-```bash
-my-app ai chat --rag --collection code --top-k 20 --sources \
-  "How does the scheduler component work?"
-```
-
-| Flag | Description |
-|------|-------------|
-| `--rag` | Enable RAG context |
-| `--collection` | Collection to search |
-| `--top-k` | Number of search results to include |
-| `--sources` | Show source file references after response |
 
 ## API Access
 

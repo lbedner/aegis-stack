@@ -122,9 +122,9 @@ my-app ai chat
 # Single message
 my-app ai chat "Explain the architecture of this project"
 
-# Chat with RAG (codebase-aware)
-my-app rag index ./app --collection code
-my-app ai chat --rag --collection code "How does authentication work?"
+# Index your codebase, then ask about it (with RAG)
+my-app rag index ./app
+my-app ai chat "How does authentication work?"
 ```
 
 ### 3. Explore the LLM Catalog

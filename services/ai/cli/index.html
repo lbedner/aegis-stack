@@ -4237,6 +4237,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#rag-eval" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        rag eval
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#rag-list" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -8045,6 +8056,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#rag-eval" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        rag eval
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#rag-list" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -8166,10 +8188,11 @@
 </span><span id="__span-0-35"><a id="__codelineno-0-35" name="__codelineno-0-35" href="#__codelineno-0-35"></a>my-app<span class="w"> </span>rag<span class="w"> </span>remove<span class="w"> </span>&lt;path&gt;<span class="w">  </span><span class="c1"># Remove file from index</span>
 </span><span id="__span-0-36"><a id="__codelineno-0-36" name="__codelineno-0-36" href="#__codelineno-0-36"></a>my-app<span class="w"> </span>rag<span class="w"> </span>files<span class="w">          </span><span class="c1"># List indexed files</span>
 </span><span id="__span-0-37"><a id="__codelineno-0-37" name="__codelineno-0-37" href="#__codelineno-0-37"></a>my-app<span class="w"> </span>rag<span class="w"> </span>search<span class="w"> </span>&lt;query&gt;<span class="w"> </span><span class="c1"># Search by meaning and by exact name</span>
-</span><span id="__span-0-38"><a id="__codelineno-0-38" name="__codelineno-0-38" href="#__codelineno-0-38"></a>my-app<span class="w"> </span>rag<span class="w"> </span>list<span class="w">           </span><span class="c1"># List collections</span>
-</span><span id="__span-0-39"><a id="__codelineno-0-39" name="__codelineno-0-39" href="#__codelineno-0-39"></a>my-app<span class="w"> </span>rag<span class="w"> </span>delete<span class="w"> </span>&lt;name&gt;<span class="w">  </span><span class="c1"># Delete collection</span>
-</span><span id="__span-0-40"><a id="__codelineno-0-40" name="__codelineno-0-40" href="#__codelineno-0-40"></a>my-app<span class="w"> </span>rag<span class="w"> </span>status<span class="w">         </span><span class="c1"># RAG configuration</span>
-</span><span id="__span-0-41"><a id="__codelineno-0-41" name="__codelineno-0-41" href="#__codelineno-0-41"></a>my-app<span class="w"> </span>rag<span class="w"> </span>install-model<span class="w">  </span><span class="c1"># Pre-download embedding model</span>
+</span><span id="__span-0-38"><a id="__codelineno-0-38" name="__codelineno-0-38" href="#__codelineno-0-38"></a>my-app<span class="w"> </span>rag<span class="w"> </span><span class="nb">eval</span><span class="w">           </span><span class="c1"># Score a collection on its questions</span>
+</span><span id="__span-0-39"><a id="__codelineno-0-39" name="__codelineno-0-39" href="#__codelineno-0-39"></a>my-app<span class="w"> </span>rag<span class="w"> </span>list<span class="w">           </span><span class="c1"># List collections</span>
+</span><span id="__span-0-40"><a id="__codelineno-0-40" name="__codelineno-0-40" href="#__codelineno-0-40"></a>my-app<span class="w"> </span>rag<span class="w"> </span>delete<span class="w"> </span>&lt;name&gt;<span class="w">  </span><span class="c1"># Delete collection</span>
+</span><span id="__span-0-41"><a id="__codelineno-0-41" name="__codelineno-0-41" href="#__codelineno-0-41"></a>my-app<span class="w"> </span>rag<span class="w"> </span>status<span class="w">         </span><span class="c1"># RAG configuration</span>
+</span><span id="__span-0-42"><a id="__codelineno-0-42" name="__codelineno-0-42" href="#__codelineno-0-42"></a>my-app<span class="w"> </span>rag<span class="w"> </span>install-model<span class="w">  </span><span class="c1"># Pre-download embedding model</span>
 </span></code></pre></div>
 <hr />
 <h2 id="ai-commands">AI Commands</h2>
@@ -8622,48 +8645,53 @@
 </span><span id="__span-38-10"><a id="__codelineno-38-10" name="__codelineno-38-10" href="#__codelineno-38-10"></a><span class="c1"># More results</span>
 </span><span id="__span-38-11"><a id="__codelineno-38-11" name="__codelineno-38-11" href="#__codelineno-38-11"></a>my-app<span class="w"> </span>rag<span class="w"> </span>search<span class="w"> </span><span class="s2">&quot;error handling&quot;</span><span class="w"> </span>-c<span class="w"> </span>code<span class="w"> </span>--top-k<span class="w"> </span><span class="m">10</span>
 </span></code></pre></div>
+<h3 id="rag-eval">rag eval</h3>
+<p>Score a collection on the questions in <code>rag-questions.yaml</code>: each one's rank, the hit rate and the MRR. See <a href="../rag/#rag-eval">rag eval</a>:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-39-1"><a id="__codelineno-39-1" name="__codelineno-39-1" href="#__codelineno-39-1"></a>my-app<span class="w"> </span>rag<span class="w"> </span><span class="nb">eval</span>
+</span><span id="__span-39-2"><a id="__codelineno-39-2" name="__codelineno-39-2" href="#__codelineno-39-2"></a>my-app<span class="w"> </span>rag<span class="w"> </span><span class="nb">eval</span><span class="w"> </span>--collection<span class="w"> </span>code<span class="w"> </span>--top-k<span class="w"> </span><span class="m">10</span><span class="w"> </span>--output<span class="w"> </span>before.jsonl
+</span></code></pre></div>
 <h3 id="rag-list">rag list</h3>
 <p>List all collections:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-39-1"><a id="__codelineno-39-1" name="__codelineno-39-1" href="#__codelineno-39-1"></a>my-app<span class="w"> </span>rag<span class="w"> </span>list
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-40-1"><a id="__codelineno-40-1" name="__codelineno-40-1" href="#__codelineno-40-1"></a>my-app<span class="w"> </span>rag<span class="w"> </span>list
 </span></code></pre></div>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-40-1"><a id="__codelineno-40-1" name="__codelineno-40-1" href="#__codelineno-40-1"></a>RAG Collections
-</span><span id="__span-40-2"><a id="__codelineno-40-2" name="__codelineno-40-2" href="#__codelineno-40-2"></a>┏━━━━━━━━━━━━━┳━━━━━━━━━━━┓
-</span><span id="__span-40-3"><a id="__codelineno-40-3" name="__codelineno-40-3" href="#__codelineno-40-3"></a>┃ Collection  ┃ Documents ┃
-</span><span id="__span-40-4"><a id="__codelineno-40-4" name="__codelineno-40-4" href="#__codelineno-40-4"></a>┡━━━━━━━━━━━━━╇━━━━━━━━━━━┩
-</span><span id="__span-40-5"><a id="__codelineno-40-5" name="__codelineno-40-5" href="#__codelineno-40-5"></a>│ code        │ 1,523     │
-</span><span id="__span-40-6"><a id="__codelineno-40-6" name="__codelineno-40-6" href="#__codelineno-40-6"></a>│ docs        │ 342       │
-</span><span id="__span-40-7"><a id="__codelineno-40-7" name="__codelineno-40-7" href="#__codelineno-40-7"></a>└─────────────┴───────────┘
+<div class="language-text highlight"><pre><span></span><code><span id="__span-41-1"><a id="__codelineno-41-1" name="__codelineno-41-1" href="#__codelineno-41-1"></a>RAG Collections
+</span><span id="__span-41-2"><a id="__codelineno-41-2" name="__codelineno-41-2" href="#__codelineno-41-2"></a>┏━━━━━━━━━━━━━┳━━━━━━━━━━━┓
+</span><span id="__span-41-3"><a id="__codelineno-41-3" name="__codelineno-41-3" href="#__codelineno-41-3"></a>┃ Collection  ┃ Documents ┃
+</span><span id="__span-41-4"><a id="__codelineno-41-4" name="__codelineno-41-4" href="#__codelineno-41-4"></a>┡━━━━━━━━━━━━━╇━━━━━━━━━━━┩
+</span><span id="__span-41-5"><a id="__codelineno-41-5" name="__codelineno-41-5" href="#__codelineno-41-5"></a>│ code        │ 1,523     │
+</span><span id="__span-41-6"><a id="__codelineno-41-6" name="__codelineno-41-6" href="#__codelineno-41-6"></a>│ docs        │ 342       │
+</span><span id="__span-41-7"><a id="__codelineno-41-7" name="__codelineno-41-7" href="#__codelineno-41-7"></a>└─────────────┴───────────┘
 </span></code></pre></div>
 <h3 id="rag-delete">rag delete</h3>
 <p>Delete a collection:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-41-1"><a id="__codelineno-41-1" name="__codelineno-41-1" href="#__codelineno-41-1"></a>my-app<span class="w"> </span>rag<span class="w"> </span>delete<span class="w"> </span>code
-</span><span id="__span-41-2"><a id="__codelineno-41-2" name="__codelineno-41-2" href="#__codelineno-41-2"></a>my-app<span class="w"> </span>rag<span class="w"> </span>delete<span class="w"> </span>code<span class="w"> </span>--force
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-42-1"><a id="__codelineno-42-1" name="__codelineno-42-1" href="#__codelineno-42-1"></a>my-app<span class="w"> </span>rag<span class="w"> </span>delete<span class="w"> </span>code
+</span><span id="__span-42-2"><a id="__codelineno-42-2" name="__codelineno-42-2" href="#__codelineno-42-2"></a>my-app<span class="w"> </span>rag<span class="w"> </span>delete<span class="w"> </span>code<span class="w"> </span>--force
 </span></code></pre></div>
 <h3 id="rag-status">rag status</h3>
 <p>Show RAG service status and configuration:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-42-1"><a id="__codelineno-42-1" name="__codelineno-42-1" href="#__codelineno-42-1"></a>my-app<span class="w"> </span>rag<span class="w"> </span>status
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-43-1"><a id="__codelineno-43-1" name="__codelineno-43-1" href="#__codelineno-43-1"></a>my-app<span class="w"> </span>rag<span class="w"> </span>status
 </span></code></pre></div>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-43-1"><a id="__codelineno-43-1" name="__codelineno-43-1" href="#__codelineno-43-1"></a>╭──────── RAG Service Status ────────╮
-</span><span id="__span-43-2"><a id="__codelineno-43-2" name="__codelineno-43-2" href="#__codelineno-43-2"></a>│ Enabled: Yes                       │
-</span><span id="__span-43-3"><a id="__codelineno-43-3" name="__codelineno-43-3" href="#__codelineno-43-3"></a>│ Persist Directory: .chromadb       │
-</span><span id="__span-43-4"><a id="__codelineno-43-4" name="__codelineno-43-4" href="#__codelineno-43-4"></a>│ Embedding Model: all-MiniLM-L6-v2 │
-</span><span id="__span-43-5"><a id="__codelineno-43-5" name="__codelineno-43-5" href="#__codelineno-43-5"></a>│ Model Status: Installed            │
-</span><span id="__span-43-6"><a id="__codelineno-43-6" name="__codelineno-43-6" href="#__codelineno-43-6"></a>│ Chunk Size: 1000                   │
-</span><span id="__span-43-7"><a id="__codelineno-43-7" name="__codelineno-43-7" href="#__codelineno-43-7"></a>│ Chunk Overlap: 200                 │
-</span><span id="__span-43-8"><a id="__codelineno-43-8" name="__codelineno-43-8" href="#__codelineno-43-8"></a>│ Default Top K: 5                   │
-</span><span id="__span-43-9"><a id="__codelineno-43-9" name="__codelineno-43-9" href="#__codelineno-43-9"></a>│ Collections: 2                     │
-</span><span id="__span-43-10"><a id="__codelineno-43-10" name="__codelineno-43-10" href="#__codelineno-43-10"></a>╰────────────────────────────────────╯
+<div class="language-text highlight"><pre><span></span><code><span id="__span-44-1"><a id="__codelineno-44-1" name="__codelineno-44-1" href="#__codelineno-44-1"></a>╭──────── RAG Service Status ────────╮
+</span><span id="__span-44-2"><a id="__codelineno-44-2" name="__codelineno-44-2" href="#__codelineno-44-2"></a>│ Enabled: Yes                       │
+</span><span id="__span-44-3"><a id="__codelineno-44-3" name="__codelineno-44-3" href="#__codelineno-44-3"></a>│ Persist Directory: .chromadb       │
+</span><span id="__span-44-4"><a id="__codelineno-44-4" name="__codelineno-44-4" href="#__codelineno-44-4"></a>│ Embedding Model: all-MiniLM-L6-v2 │
+</span><span id="__span-44-5"><a id="__codelineno-44-5" name="__codelineno-44-5" href="#__codelineno-44-5"></a>│ Model Status: Installed            │
+</span><span id="__span-44-6"><a id="__codelineno-44-6" name="__codelineno-44-6" href="#__codelineno-44-6"></a>│ Chunk Size: 1000                   │
+</span><span id="__span-44-7"><a id="__codelineno-44-7" name="__codelineno-44-7" href="#__codelineno-44-7"></a>│ Chunk Overlap: 200                 │
+</span><span id="__span-44-8"><a id="__codelineno-44-8" name="__codelineno-44-8" href="#__codelineno-44-8"></a>│ Default Top K: 5                   │
+</span><span id="__span-44-9"><a id="__codelineno-44-9" name="__codelineno-44-9" href="#__codelineno-44-9"></a>│ Collections: 2                     │
+</span><span id="__span-44-10"><a id="__codelineno-44-10" name="__codelineno-44-10" href="#__codelineno-44-10"></a>╰────────────────────────────────────╯
 </span></code></pre></div>
 <h3 id="rag-install-model">rag install-model</h3>
 <p>Fetch the embedding model: downloaded for the in-process embedder, pulled by Ollama for <code>RAG_EMBEDDING_PROVIDER=ollama</code>:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-44-1"><a id="__codelineno-44-1" name="__codelineno-44-1" href="#__codelineno-44-1"></a><span class="c1"># Download to default location</span>
-</span><span id="__span-44-2"><a id="__codelineno-44-2" name="__codelineno-44-2" href="#__codelineno-44-2"></a>my-app<span class="w"> </span>rag<span class="w"> </span>install-model
-</span><span id="__span-44-3"><a id="__codelineno-44-3" name="__codelineno-44-3" href="#__codelineno-44-3"></a>
-</span><span id="__span-44-4"><a id="__codelineno-44-4" name="__codelineno-44-4" href="#__codelineno-44-4"></a><span class="c1"># Custom cache directory</span>
-</span><span id="__span-44-5"><a id="__codelineno-44-5" name="__codelineno-44-5" href="#__codelineno-44-5"></a>my-app<span class="w"> </span>rag<span class="w"> </span>install-model<span class="w"> </span>--cache-dir<span class="w"> </span>/path/to/models
-</span><span id="__span-44-6"><a id="__codelineno-44-6" name="__codelineno-44-6" href="#__codelineno-44-6"></a>
-</span><span id="__span-44-7"><a id="__codelineno-44-7" name="__codelineno-44-7" href="#__codelineno-44-7"></a><span class="c1"># Specific model</span>
-</span><span id="__span-44-8"><a id="__codelineno-44-8" name="__codelineno-44-8" href="#__codelineno-44-8"></a>my-app<span class="w"> </span>rag<span class="w"> </span>install-model<span class="w"> </span>--model<span class="w"> </span>sentence-transformers/all-MiniLM-L6-v2
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-45-1"><a id="__codelineno-45-1" name="__codelineno-45-1" href="#__codelineno-45-1"></a><span class="c1"># Download to default location</span>
+</span><span id="__span-45-2"><a id="__codelineno-45-2" name="__codelineno-45-2" href="#__codelineno-45-2"></a>my-app<span class="w"> </span>rag<span class="w"> </span>install-model
+</span><span id="__span-45-3"><a id="__codelineno-45-3" name="__codelineno-45-3" href="#__codelineno-45-3"></a>
+</span><span id="__span-45-4"><a id="__codelineno-45-4" name="__codelineno-45-4" href="#__codelineno-45-4"></a><span class="c1"># Custom cache directory</span>
+</span><span id="__span-45-5"><a id="__codelineno-45-5" name="__codelineno-45-5" href="#__codelineno-45-5"></a>my-app<span class="w"> </span>rag<span class="w"> </span>install-model<span class="w"> </span>--cache-dir<span class="w"> </span>/path/to/models
+</span><span id="__span-45-6"><a id="__codelineno-45-6" name="__codelineno-45-6" href="#__codelineno-45-6"></a>
+</span><span id="__span-45-7"><a id="__codelineno-45-7" name="__codelineno-45-7" href="#__codelineno-45-7"></a><span class="c1"># Specific model</span>
+</span><span id="__span-45-8"><a id="__codelineno-45-8" name="__codelineno-45-8" href="#__codelineno-45-8"></a>my-app<span class="w"> </span>rag<span class="w"> </span>install-model<span class="w"> </span>--model<span class="w"> </span>sentence-transformers/all-MiniLM-L6-v2
 </span></code></pre></div>
 <div class="admonition note">
 <p class="admonition-title">Note</p>

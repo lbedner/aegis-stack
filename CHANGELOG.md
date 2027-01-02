@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- **The generated README's Configuration section covers every env group, not just the database.** `fill_readme` in `aegis/core/catalog_docs.py` now reads the project's `.env.example` `# ====` headings and prints one line per env group of the installed specs — set variables first, then the commented-out ones marked optional — and the hand-typed database variables are gone from `README.md.jinja` (#2692).
 - **A hearing server with no model ready is no longer offered for a call.** `cannot_run` now reads the hearing server via `hearing_server.read`, reporting when it is downloading its first model or holds no models while keeping servers that answer without a model list runnable (#2668).
 - **`aegis update` no longer deletes plugin or custom Alembic revisions when no built-in service needs migrations.** `cleanup_components` now preserves `alembic/`, the migration tools, and the `add-model-and-migration` skill whenever `alembic/versions/` contains revision files, and template update renders keep those files so migration tools continue receiving updates (#2784).
 - Generated README project trees now use the saved project slug even when the checkout or worktree has a different name.

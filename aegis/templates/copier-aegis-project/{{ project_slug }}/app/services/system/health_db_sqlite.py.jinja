@@ -154,9 +154,9 @@ async def check_database_health() -> ComponentStatus:
                         "pragma_settings"
                     ]
                     enhanced_metadata["wal_enabled"] = _pragma_cache["wal_enabled"]
-                    enhanced_metadata["comprehensive_pragma"] = _pragma_cache[
-                        "comprehensive_pragma"
-                    ]
+                    enhanced_metadata["comprehensive_pragma"] = dict(
+                        _pragma_cache["comprehensive_pragma"]
+                    )
                 else:
                     try:
                         pragma_settings: dict[str, Any] = {}
@@ -220,27 +220,6 @@ async def check_database_health() -> ComponentStatus:
                         if result:
                             comprehensive_pragma["busy_timeout"] = result[0]
 
-                        result = (await session.execute(
-                            text("PRAGMA page_count")
-                        )).fetchone()
-                        if result:
-                            comprehensive_pragma["page_count"] = result[0]
-
-                        result = (await session.execute(
-                            text("PRAGMA freelist_count")
-                        )).fetchone()
-                        if result:
-                            freelist = result[0]
-                            comprehensive_pragma["freelist_count"] = freelist
-                            page_count = comprehensive_pragma.get("page_count", 0)
-                            if page_count > 0:
-                                efficiency = (
-                                    (1 - freelist / page_count) * 100
-                                )
-                                comprehensive_pragma["db_efficiency"] = round(
-                                    efficiency, 2
-                                )
-
                         _pragma_cache = {
                             "pragma_settings": pragma_settings,
                             "wal_enabled": wal_enabled,
@@ -258,6 +237,30 @@ async def check_database_health() -> ComponentStatus:
                             "Failed to collect PRAGMA settings",
                             exc_info=True,
                         )
+
+                # --- Always live: page statistics follow the data ---
+                comprehensive_pragma = dict(
+                    enhanced_metadata.get("comprehensive_pragma", {})
+                )
+                result = (await session.execute(
+                    text("PRAGMA page_count")
+                )).fetchone()
+                if result:
+                    comprehensive_pragma["page_count"] = result[0]
+
+                result = (await session.execute(
+                    text("PRAGMA freelist_count")
+                )).fetchone()
+                if result:
+                    freelist = result[0]
+                    comprehensive_pragma["freelist_count"] = freelist
+                    page_count = comprehensive_pragma.get("page_count", 0)
+                    if page_count > 0:
+                        efficiency = (1 - freelist / page_count) * 100
+                        comprehensive_pragma["db_efficiency"] = round(
+                            efficiency, 2
+                        )
+                enhanced_metadata["comprehensive_pragma"] = comprehensive_pragma
 
             # --- Cached: table schemas, indexes, foreign keys ---
             if db_url.startswith("sqlite:///") and table_info:

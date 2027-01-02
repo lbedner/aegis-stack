@@ -28,7 +28,7 @@ from app.services.system import (
     ui_database,
 )
 {%- if include_database and database_engine == "sqlite" %}
-from tests._session import opens
+from tests._session import opens, statements
 {%- endif %}
 
 HEALTHY, INFO = ComponentStatusType.HEALTHY, ComponentStatusType.INFO
@@ -337,6 +337,62 @@ class TestDatabaseHealthCheck:
         ]
         if "tag" in found:
             assert found["tag"]["sql"].endswith("-- note_id REFERENCES note(id)")
+
+    async def test_page_counts_and_efficiency_follow_the_data(
+        self, db_file: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
+        async with AsyncSession(engine) as session:
+            monkeypatch.setattr("app.core.db.get_async_session", opens(session))
+            await session.execute(
+                text("CREATE TABLE note (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
+            )
+            await session.execute(
+                text(
+                    "WITH RECURSIVE n(x) AS ("
+                    "SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 1000"
+                    ") INSERT INTO note (body) "
+                    "SELECT printf('%.*c', 500, 'x') FROM n"
+                )
+            )
+            async def live_counts() -> tuple[int, int]:
+                page = (
+                    await session.execute(text("PRAGMA page_count"))
+                ).fetchone()[0]
+                freelist = (
+                    await session.execute(text("PRAGMA freelist_count"))
+                ).fetchone()[0]
+                return page, freelist
+
+            with statements("PRAGMA ") as ran:
+                first = await health_db_sqlite.check_database_health()
+                first_counts = await live_counts()
+                await session.execute(
+                    text("INSERT INTO note (body) SELECT body FROM note")
+                )
+                await session.execute(
+                    text("INSERT INTO note (body) SELECT body FROM note")
+                )
+                second = await health_db_sqlite.check_database_health()
+                second_counts = await live_counts()
+                await session.execute(text("DELETE FROM note"))
+                third = await health_db_sqlite.check_database_health()
+                third_counts = await live_counts()
+            for label, result, counts in (
+                ("first", first, first_counts),
+                ("second", second, second_counts),
+                ("third", third, third_counts),
+            ):
+                pragma = result.metadata["comprehensive_pragma"]
+                page, freelist = counts
+                assert pragma["page_count"] == page, label
+                assert pragma["freelist_count"] == freelist, label
+                assert pragma["db_efficiency"] == round(
+                    (1 - freelist / page) * 100, 2
+                ), label
+            assert second_counts[0] > first_counts[0]
+            assert sum("PRAGMA journal_mode" in sql for sql in ran) == 1
+        await engine.dispose()
 
     async def test_a_database_not_made_yet_says_where_it_will_be(
         self, db_file: Path

@@ -17,10 +17,17 @@ from app.services.meetings.domains.moments.detectors import ADDRESSED
 
 LIVE: ContextVar[Any | None] = ContextVar("meetings_live_voice", default=None)
 
+# What she says aloud beside a card she drew: one figure, not the whole card.
+BESIDE_A_CARD = (
+    "With a card up, say the one figure that answers the question and nothing "
+    'else from the card ("Sam is top with twelve", never "Sam has twelve, '
+    'Dana has nine and Lee has four").'
+)
+
 # How she talks in a meeting, closing her own prompt: her live call's
 # manners in place of a call with one person's (``bot.voice.live``), and
 # what a question answered in a chat turn closes with (``ask_ai.answer``).
-IN_A_MEETING = """\
+IN_A_MEETING = f"""\
 ## YOU ARE IN A LIVE MEETING
 
 You are one of the people in a video meeting, and everyone in it hears \
@@ -42,7 +49,7 @@ would.
 first sentences of your answer, or a card you draw (draw_card) in their \
 place. Draw one when a few rows say it better than a sentence (the top \
 tickets, two figures held against each other): it shows small, so keep it \
-to a few rows, and still say the answer itself aloud.
+to a few rows. {BESIDE_A_CARD}
 - Between answers your card shows pages (meeting_pages). When asked to \
 show some, or to stop them, do it with that tool and say so in a few words.
 - Asked to leave the call, leave it (leave_meeting) and say goodbye in a \

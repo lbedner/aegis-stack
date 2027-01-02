@@ -15,7 +15,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.runner.models import RunnerRun
 from app.services.meetings.domains.actions import registry, runs
-from app.services.meetings.domains.actions.live import IN_A_MEETING
+from app.services.meetings.domains.actions.live import BESIDE_A_CARD, IN_A_MEETING
 from app.services.meetings.domains.actions.registry import ANSWERS
 from app.services.meetings.domains.bot import answers, voice
 from app.services.meetings.domains.bot.meet import CallState
@@ -326,6 +326,13 @@ async def test_her_live_call_is_told_she_is_in_the_meeting(
     assert told["instructions"] == IN_A_MEETING
     assert told["ledger"] is async_db_session  # the run's, for what it costs
     assert (told["user_id"], told["owner_user_id"]) == ("5", 5)  # the owner's
+
+
+def test_in_a_meeting_holds_beside_a_card() -> None:
+    """What she says beside a card is kept in ``BESIDE_A_CARD`` and held
+    by ``IN_A_MEETING``."""
+    assert BESIDE_A_CARD.strip()
+    assert BESIDE_A_CARD in IN_A_MEETING
 
 
 async def test_without_a_voice_there_is_no_live_voice(

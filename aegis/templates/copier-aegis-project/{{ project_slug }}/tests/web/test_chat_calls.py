@@ -13,7 +13,7 @@ import pytest
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.components.web_frontend import chat_calls, chat_surface
-from app.core import speech_server
+from app.core import hearing_server
 from app.core.config import settings
 from app.services.ai.domains.voice import (
     call_setup,
@@ -351,26 +351,34 @@ class TestCalls:
         assert not select(html, "[data-call-summary]")
         assert not select(html, "[data-call-model][aria-current=true]")
 
-    @pytest.mark.parametrize("answers", [True, False])
+    @pytest.mark.parametrize(
+        ("reading", "offered"),
+        [
+            (dict(available=True, models=[PARAKEET]), True),
+            (dict(available=True, models=[]), False),
+            (dict(available=False, error="ConnectError('refused')"), False),
+        ],
+    )
     def test_a_server_of_yours_is_offered_only_while_it_answers(
         self,
         hx: TestClient,
         calls: list[str],
         monkeypatch: pytest.MonkeyPatch,
-        answers: bool,
+        reading: dict[str, Any],
+        offered: bool,
     ) -> None:
         asked: list[str] = []
 
-        async def answering(url: str) -> bool:
+        async def reading_server(url: str) -> hearing_server.HearingServerReading:
             asked.append(url)
-            return answers
+            return hearing_server.HearingServerReading(base_url=url, **reading)
 
         monkeypatch.setattr(settings, "HEARING_BASE_URL", "http://server:5092/v1")
-        monkeypatch.setattr(speech_server, "answers", answering)
+        monkeypatch.setattr(hearing_server, "read", reading_server)
         calls.append(LOCAL)
         url = chat_calls.address(VOICES, chat_calls.CHAIN, chat_calls.HEARS)
 
-        assert (PARAKEET in _hearing(hx.get(url).text)) is answers
+        assert (PARAKEET in _hearing(hx.get(url).text)) is offered
         assert asked  # asked only for the list on show
 
     @pytest.mark.parametrize("key", ["sk-test", None])

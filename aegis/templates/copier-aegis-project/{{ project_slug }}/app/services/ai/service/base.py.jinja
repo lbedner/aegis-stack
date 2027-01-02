@@ -98,6 +98,65 @@ def provider_error_for(
     )
 
 
+class ContextLengthExceededError(ProviderError):
+    """What was sent does not fit the model's context window.
+
+    Its text is ours, not the provider's, so it is safe to show anywhere.
+    """
+
+    def __init__(
+        self,
+        prompt_tokens: int | None = None,
+        context_tokens: int | None = None,
+    ) -> None:
+        sizes = (
+            f" ({prompt_tokens:,} tokens vs {context_tokens:,} context)"
+            if prompt_tokens is not None and context_tokens is not None
+            else ""
+        )
+        super().__init__(
+            f"The conversation does not fit the model's context{sizes}. "
+            "Pick a model with a larger context or start a new conversation."
+        )
+        self.prompt_tokens = prompt_tokens
+        self.context_tokens = context_tokens
+
+    @property
+    def user_message(self) -> str:
+        return str(self)
+
+
+_CONTEXT_EXCEEDED = re.compile(
+    r"\b(?:exceed_context_size_error|context_length_exceeded)\b"
+)
+_PROMPT_TOKENS = re.compile(r"""['"]?n_prompt_tokens['"]?\s*[:=]\s*['"]?(\d+)['"]?""")
+_CONTEXT_TOKENS = re.compile(r"""['"]?n_ctx['"]?\s*[:=]\s*['"]?(\d+)['"]?""")
+
+
+def context_length_error_for(
+    exc: BaseException,
+) -> ContextLengthExceededError | None:
+    """Return a context-length error when ``exc`` reports context overflow."""
+    text = str(exc)
+    marker_text = " ".join(
+        part
+        for part in (
+            text,
+            getattr(exc, "provider_error_type", None),
+            getattr(exc, "provider_error_code", None),
+        )
+        if isinstance(part, str)
+    )
+    if _CONTEXT_EXCEEDED.search(marker_text) is None:
+        return None
+    prompt_match = _PROMPT_TOKENS.search(text)
+    context_match = _CONTEXT_TOKENS.search(text)
+    return ContextLengthExceededError(
+        prompt_tokens=int(prompt_match.group(1)) if prompt_match else None,
+        context_tokens=int(context_match.group(1)) if context_match else None,
+    )
+
+
 class ConversationError(AIServiceError):
     """Exception raised when conversation management fails."""
 

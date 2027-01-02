@@ -59,6 +59,7 @@ from app.services.ai.models import (
 {%- if ai_framework == "pydantic-ai" %}
 from app.services.ai.service.base import (
     AIServiceError,
+    context_length_error_for,
     provider_error_for,
 )
 from app.services.ai.service.chat import ChatMixin
@@ -71,7 +72,7 @@ from app.services.ai.service.trace import (
 )
 {%- else %}
 from app.services.ai.service import langchain_turn
-from app.services.ai.service.base import AIServiceError
+from app.services.ai.service.base import AIServiceError, context_length_error_for
 from app.services.ai.service.chat import ChatMixin
 from app.services.ai.service.trace import record_call, record_result, tool_notice
 {%- endif %}
@@ -469,6 +470,9 @@ class StreamingMixin(ChatMixin):
             # would collapse that distinction.
             raise
         except Exception as e:
+            if (context_err := context_length_error_for(e)) is not None:
+                logger.error(f"AI provider context length error: {e}")
+                raise context_err from e
             error_msg = f"Streaming failed: {e}"
             logger.exception(error_msg)
             raise AIServiceError(error_msg) from e

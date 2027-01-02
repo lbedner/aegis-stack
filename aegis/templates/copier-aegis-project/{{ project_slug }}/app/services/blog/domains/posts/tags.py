@@ -1,6 +1,7 @@
 """Attaching tags to a post, creating the ones that are new."""
 
-from sqlmodel import delete, select
+from sqlalchemy import or_
+from sqlmodel import col, delete, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.services.blog.models import (
@@ -13,12 +14,19 @@ from .slugs import slugify
 
 async def get_or_create_tag(db: AsyncSession, raw_slug: str) -> BlogTag:
     slug = slugify(raw_slug)
-    result = await db.exec(select(BlogTag).where(BlogTag.slug == slug))
-    existing = result.first()
+    name = raw_slug.strip() or slug.replace("-", " ").title()
+    stmt = select(BlogTag).where(
+        or_(col(BlogTag.slug) == slug, col(BlogTag.name) == name)
+    )
+    result = await db.exec(stmt)
+    matches = result.all()
+    existing = next(
+        (tag for tag in matches if tag.slug == slug),
+        matches[0] if matches else None,
+    )
     if existing:
         return existing
 
-    name = raw_slug.strip() or slug.replace("-", " ").title()
     tag = BlogTag(name=name, slug=slug)
     db.add(tag)
     await db.flush()

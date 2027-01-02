@@ -16,7 +16,6 @@ from pydantic import AfterValidator
 
 from app.components.backend.api.finance.base import _NOT_FOUND
 from app.services.finance.deps import get_finance_service
-from app.services.finance.domains.planning.budgets.queries import month_bounds
 from app.services.finance.schemas import (
     BudgetLineResponse,
     BudgetLineUpsert,
@@ -30,7 +29,7 @@ from app.services.finance.schemas import (
     SuggestionDismissResult,
     SuggestionRestoreResult,
 )
-from app.services.finance.service import FinanceService
+from app.services.finance.service import FinanceService, month_bounds
 from app.services.shared.deps import get_owner_user_id
 
 router = APIRouter()

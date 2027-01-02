@@ -5,7 +5,7 @@ Backend-agnostic — reads directly from Redis Hashes and Sorted Sets
 written by the task_history module.
 """
 
-from typing import Any
+from typing import Annotated, Any, Literal
 
 import redis.asyncio as aioredis
 from app.components.backend.api.models import (
@@ -20,7 +20,7 @@ from app.components.worker.task_history import (
 from app.core.config import settings
 from app.core.log import logger
 from app.services.shared.deps import get_admin_reader
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 # An admin's, with auth: task records can contain serialized arguments with
 # user IDs, emails, or PII. Plus the clear-queue action is destructive.
@@ -47,17 +47,12 @@ async def _get_redis() -> aioredis.Redis:
 @router.get("/{queue_name}", response_model=TaskHistoryListResponse)
 async def list_task_history(
     queue_name: str,
-    offset: int = 0,
-    limit: int = 50,
-    order: str = "desc",
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    order: Literal["asc", "desc"] = "desc",
     status: str | None = None,
 ) -> TaskHistoryListResponse:
     """List task history for a queue with pagination and optional status filter."""
-    if limit > 200:
-        limit = 200
-    if order not in ("asc", "desc"):
-        order = "desc"
-
     r = await _get_redis()
     tasks, total = await list_tasks_by_queue(
         r, queue_name, offset, limit, order, status=status

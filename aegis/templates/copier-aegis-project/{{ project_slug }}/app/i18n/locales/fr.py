@@ -217,6 +217,10 @@ MESSAGES: dict[str, str] = {
     "rag.no_results": "Aucun résultat trouvé.",
     "rag.search_hint": "Astuce : vérifiez que la collection existe et contient des documents.",
     "rag.found_results": "{count} résultats trouvés :",
+    "rag.rank_column": "Rank",
+    "rag.question_column": "Question",
+    "rag.expected_column": "Expected",
+    "rag.eval_scores": "Hit rate {hit_rate}, MRR {mrr} ({count} questions)",
     # Collections
     "rag.no_collections": "Aucune collection trouvée.",
     "rag.create_collection_hint": "Astuce : utilisez 'rag index <chemin> --collection <nom>' pour créer une collection.",
@@ -243,6 +247,7 @@ MESSAGES: dict[str, str] = {
     "rag.help_delete": "Supprimer une collection et tous ses documents du magasin vectoriel.",
     "rag.help_status": "Afficher le statut et la configuration du service RAG.",
     "rag.help_install_model": "Pré-télécharger le modèle d'embedding pour une utilisation hors ligne.",
+    "rag.help_eval": "Score a collection on the questions it should answer (hit rate and MRR).",
     "rag.arg_path": "Chemin du fichier ou répertoire à indexer",
     "rag.arg_file_path": "Chemin du fichier à ajouter/mettre à jour",
     "rag.arg_source_path": "Chemin source du fichier à supprimer (tel que stocké dans les métadonnées)",
@@ -257,6 +262,8 @@ MESSAGES: dict[str, str] = {
     "rag.opt_content": "Afficher le contenu complet des résultats",
     "rag.opt_cache_dir": "Répertoire de cache du modèle (défaut : cache HuggingFace système)",
     "rag.opt_model": "Nom du modèle à télécharger (défaut : depuis les paramètres)",
+    "rag.opt_questions": "YAML file of questions and the files that answer them",
+    "rag.opt_eval_output": "Write what each question found as JSON lines",
     # ── LLM ───────────────────────────────────────────────────────────
     "llm.vendor_column": "Fournisseur",
     "llm.vendor_label": "Fournisseur :",

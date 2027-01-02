@@ -710,6 +710,7 @@ SERVICES: dict[str, ServiceSpec] = {
                     "app/cli/rag",
                     "tests/services/rag",
                     "tests/cli/test_rag_cli_registration.py",
+                    "rag-questions.yaml",
                     # RAG-gated, so it belongs here rather than ``primary`` —
                     # otherwise the retrofit copies it even with ``ai_rag``
                     # off, rendering a dead RAG tab (issue #814). The modal's

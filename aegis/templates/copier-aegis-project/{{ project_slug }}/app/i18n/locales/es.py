@@ -217,6 +217,10 @@ MESSAGES: dict[str, str] = {
     "rag.no_results": "Sin resultados.",
     "rag.search_hint": "Tip: Asegúrate de que la colección exista y contenga documentos.",
     "rag.found_results": "Encontrados {count} resultados:",
+    "rag.rank_column": "Rank",
+    "rag.question_column": "Question",
+    "rag.expected_column": "Expected",
+    "rag.eval_scores": "Hit rate {hit_rate}, MRR {mrr} ({count} questions)",
     # Colecciones
     "rag.no_collections": "Sin colecciones.",
     "rag.create_collection_hint": "Tip: Usa 'rag index <ruta> --collection <nombre>' para crear una colección.",
@@ -243,6 +247,7 @@ MESSAGES: dict[str, str] = {
     "rag.help_delete": "Eliminar una colección y todos sus documentos del vector store.",
     "rag.help_status": "Mostrar estado y configuración del servicio RAG.",
     "rag.help_install_model": "Pre-descargar modelo de embedding para operación offline/air-gapped.",
+    "rag.help_eval": "Score a collection on the questions it should answer (hit rate and MRR).",
     "rag.arg_path": "Ruta de archivo o directorio a indexar",
     "rag.arg_file_path": "Ruta de archivo a agregar/actualizar",
     "rag.arg_source_path": "Ruta origen del archivo a eliminar (como se almacenó en metadatos)",
@@ -257,6 +262,8 @@ MESSAGES: dict[str, str] = {
     "rag.opt_content": "Mostrar contenido completo de resultados",
     "rag.opt_cache_dir": "Directorio para caché del modelo (por defecto: caché HuggingFace del sistema)",
     "rag.opt_model": "Nombre del modelo a descargar (por defecto: desde configuración)",
+    "rag.opt_questions": "YAML file of questions and the files that answer them",
+    "rag.opt_eval_output": "Write what each question found as JSON lines",
     # ── LLM ───────────────────────────────────────────────────────────
     "llm.vendor_column": "Proveedor",
     "llm.vendor_label": "Proveedor:",

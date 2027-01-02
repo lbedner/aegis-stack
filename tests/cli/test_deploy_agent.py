@@ -44,6 +44,7 @@ from tests.cli.test_utils import strip_ansi_codes
 SENT_TOKEN = "dop_v1_sent-by-the-app-wxyz"  # one the Overseer sends
 PK, SK = "pk1_" + "c" * 24 + "pkey", "sk1_" + "d" * 24 + "skey"  # Porkbun's
 SYSTEM = get_template_path() / PROJECT_SLUG_PLACEHOLDER / "app" / "services" / "system"
+CORE = get_template_path() / PROJECT_SLUG_PLACEHOLDER / "app" / "core"
 FAKE_AEGIS = """\
 import os, sys
 print("ran " + " ".join(sys.argv[1:]))
@@ -170,6 +171,7 @@ def app_store(monkeypatch: pytest.MonkeyPatch) -> Any:
     discovery = types.ModuleType("app.core.discovery")
     discovery.present = lambda _module: False  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "app.core.discovery", discovery)
+    _load("app.core.key_family", CORE / "key_family.py", monkeypatch)
     _load("app.services.system.jobs", SYSTEM / "jobs.py", monkeypatch)
     return _load(
         "app.services.system.job_store", SYSTEM / "job_store.py", monkeypatch

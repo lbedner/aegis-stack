@@ -1,25 +1,14 @@
 """The template's own Python, read without generating a project."""
 
 import ast
-import re
 from collections.abc import Iterator
 from pathlib import Path
 
 from aegis.core.component_files import PROJECT_SLUG_PLACEHOLDER, get_template_path
+from scripts.template_text import without_jinja
 
 PROJECT = get_template_path() / PROJECT_SLUG_PLACEHOLDER
 APP = PROJECT / "app"
-
-
-def without_jinja(text: str) -> str:
-    """Jinja blanked in place, so that a ``.py.jinja`` parses as Python and
-    its lines keep their numbers."""
-
-    def blank(tag: re.Match[str]) -> str:
-        return "\n" * tag[0].count("\n")
-
-    text = re.sub(r"\{#.*?#\}|\{%.*?%\}", blank, text, flags=re.S)
-    return re.sub(r"\{\{.*?\}\}", "JINJA", text, flags=re.S)
 
 
 def modules(root: Path = APP) -> Iterator[tuple[Path, ast.Module]]:

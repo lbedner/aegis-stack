@@ -38,7 +38,7 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         persist-credentials: false
-        fetch-depth: 2  # the base too: ``lint`` says which weak tests are new
+        fetch-depth: 2  # the base too: ``lint`` says what a change adds
 
     - name: Copy the commit for the other jobs
       run: tar -cf "$RUNNER_TEMP/repo.tar" .
@@ -86,6 +86,12 @@ jobs:
       if: github.event_name == 'pull_request'
       continue-on-error: true
       run: uv run python scripts/weak_tests.py --since HEAD^1
+
+    # Advice too: functions this change adds that are another's code again.
+    - name: New copied functions
+      if: github.event_name == 'pull_request'
+      continue-on-error: true
+      run: uv run python scripts/copied_functions.py --since HEAD^1
 
   typecheck:
     needs: repo
